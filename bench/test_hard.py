@@ -136,6 +136,12 @@ class Judging(unittest.TestCase):
         with self.assertRaises(SystemExit):
             hard.add_rules('[rules]\nallow = ["cargo"]')
 
+    def test_other_agents_can_work_inside_the_box(self):
+        env = {"OPENCODE_CONFIG_CONTENT": json.dumps({"permission": {"bash": "allow", "external_directory": "deny"}})}
+        hard.open_up(env, pathlib.Path("/box/home"), "/box/tmp")
+        self.assertEqual((env["HOME"], env["CLAUDE_CODE_TMPDIR"]), ("/box/home", "/box/tmp"))
+        self.assertEqual(json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"], {"bash": "allow", "external_directory": "allow"})
+
 
 class Tasks(unittest.TestCase):
     def test_every_task_is_complete(self):

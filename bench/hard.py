@@ -522,6 +522,16 @@ def boxed(agent, cmd, write):
     return ["/usr/bin/sandbox-exec", "-p", profile(write, False) + f"(deny file-read* (subpath {json.dumps(str(CACHE / 'vault'))}))\n", *cmd]
 
 
+def open_up(env, home, tmp):
+    """The box is the only limit, so an agent's own settings must not add another one. Claude Code does not follow TMPDIR
+    and cannot run a single command without its folder; OpenCode refuses the temporary folder unless it is told."""
+    env.update(HOME=str(home), CLAUDE_CODE_TMPDIR=tmp)
+    if "OPENCODE_CONFIG_CONTENT" in env:
+        conf = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        conf["permission"]["external_directory"] = "allow"
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(conf)
+
+
 def run_one(task, n, o, port, prices):
     run = f"{o.agent}-{task.name}-{n}"
     place = CACHE / "runs" / f"{os.getpid()}-{hashlib.sha256(run.encode()).hexdigest()[:10]}"
@@ -543,7 +553,8 @@ def run_one(task, n, o, port, prices):
         with short_tmp() as tmp:
             env["TMPDIR"] = tmp + "/"
             if o.agent != "touchdown" and not o.fake:
-                cmd, env["HOME"] = boxed(o.agent, cmd, [place, pathlib.Path(tmp)]), str(home)
+                cmd = boxed(o.agent, cmd, [place, pathlib.Path(tmp)])
+                open_up(env, home, tmp)
             code, out, err, secs = execute(cmd, work, env, o.timeout)
         b = dict(compare.bills.get(run) or {"calls": 0, "input": 0, "cached": 0, "output": 0, "model_seconds": 0, "ends": {}})
         changed = put_back(task, work)
