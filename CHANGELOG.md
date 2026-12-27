@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - `↑` brings back what you sent before, also in earlier conversations of the project
 - `Ctrl+R` searches in your earlier messages
+- `Ctrl+V` adds a screenshot from the clipboard, on macOS and Linux
+- A model that cannot see pictures gets the message without them, and you are told
+- New conversation files can be read only by you
 
 ## 0.4.2 - 2026-12-26
 
