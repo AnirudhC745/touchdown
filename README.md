@@ -43,17 +43,9 @@ After another coding agent, or you, changed something, let the ref look at it. I
 npx @deepvariance/touchdown ref
 ```
 
-This is its answer in a small sample project, where one test had failed all along and we broke another on purpose:
+These are two real runs in a small sample project, where we broke one line on purpose and then corrected it:
 
-```
-  ━━━━━━━━━━━━●──────────────────────────┃
-  NO GOOD
-  1 test fails that passed at your last commit, 0e0f7de. 1 more failed there
-  too.
-  ✗ takes off a discount
-  ✗ before too: shows cents
-  npm test · 0.9s · in a sandbox, without internet
-```
+<img src="assets/ref.gif" alt="A terminal runs npx @deepvariance/touchdown ref. The first answer is NO GOOD: 1 test fails, takes off a discount, and the same check passed at the last commit. One line of code is corrected. The second run answers TOUCHDOWN: 3 tests pass." width="820">
 
 If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. It can also run [on every pull request](docs/guide.md#in-a-pull-request). [More about the ref](docs/guide.md#the-ref).
 
