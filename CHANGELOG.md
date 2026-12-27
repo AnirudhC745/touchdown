@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Private files behind links are closed in subfolders too, and stay closed when folders are renamed
+- Links that go in circles no longer slow down opening a project, and no file behind them is missed when you accept it. A project or plugin whose files cannot all be checked stays off, and Touchdown says why
+- The sandbox works on NixOS when `bubblewrap` is installed for the system
+- Linux: a project's `.env` can be a link
 - Large projects need less than half the memory: with 33,000 files about 60 MB instead of 125 MB
 - A notification when the work is done or Touchdown needs your answer, if you look elsewhere. Where the terminal cannot show one, the bell. `notify = false` turns it off
 - Terminals that support OSC 7501, such as iTerm2, kitty and Zellij, show whether Touchdown is idle, working, waiting for you, done or failed
