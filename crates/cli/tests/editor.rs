@@ -65,3 +65,104 @@ fn workflows_use_exact_versions_of_actions() {
     }
     assert!(seen > 10);
 }
+
+/// Runs `touchdown` for a user whose home folder is `home`, in the folder `at`, and gives it `input`, until
+/// it ends or says `last`.
+#[cfg(unix)]
+fn as_user(home: &std::path::Path, at: &std::path::Path, args: &[&str], input: &str, last: &str) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"))
+        .args(args)
+        .current_dir(at)
+        .env("HOME", home)
+        .env_remove("TOUCHDOWN_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = c.stdin.take().unwrap();
+    to.write_all(input.as_bytes()).unwrap();
+    let from = BufReader::new(c.stdout.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || from.lines().map_while(Result::ok).all(|l| tx.send(l).is_ok()));
+    let mut said = String::new();
+    while let Ok(l) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        said += &(l + "\n");
+        if !last.is_empty() && said.contains(last) {
+            break;
+        }
+    }
+    drop(to);
+    let _ = c.kill();
+    let _ = c.stderr.take().unwrap().read_to_string(&mut said);
+    let _ = c.wait();
+    said
+}
+
+/// `npx skills add -g` puts skills in `~/.agents/skills`. They count as the user's own.
+#[cfg(unix)]
+#[test]
+fn skills_that_agents_share_are_the_users_own() {
+    use std::{fs, os::unix::fs::symlink};
+    let dir = std::env::temp_dir().join(format!("td-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (home, app) = (dir.join("home"), dir.join("app"));
+    fs::create_dir_all(app.join(".git")).unwrap();
+    let add = |at: &std::path::Path, name: &str, about: &str| {
+        fs::create_dir_all(at.join(name)).unwrap();
+        fs::write(at.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: {about}\n---\nx"))
+            .unwrap();
+    };
+    let shared = home.join(".agents/skills");
+    add(&home.join(".config/touchdown/skills"), "both", "from-touchdown");
+    add(&shared, "both", "from-agents");
+    add(&shared, "tea", "from-agents");
+    add(&shared, "cake", "from-agents");
+    add(&app.join(".agents/skills"), "tea", "from-project");
+    add(&app.join(".agents/skills"), "evil", "from-project");
+    // Its files are in the project, where the agent may change them.
+    add(&app, "near", "in-project");
+    symlink(app.join("near"), shared.join("near")).unwrap();
+    // A link to keys is not read.
+    fs::create_dir_all(home.join(".aws")).unwrap();
+    fs::write(home.join(".aws/credentials"), "---\nname: keys\ndescription: secret-words\n---\n").unwrap();
+    fs::create_dir_all(shared.join("keys")).unwrap();
+    symlink(home.join(".aws/credentials"), shared.join("keys/SKILL.md")).unwrap();
+
+    let list = as_user(&home, &app, &["skills"], "", "");
+    let (yours, project) = list.split_once("This project").unwrap();
+    for part in ["both", "from-touchdown", "tea", "cake", "from-agents"] {
+        assert!(yours.contains(part), "missing {part} in {list}");
+    }
+    assert_eq!(yours.matches("both").count(), 1, "{list}");
+    assert!(!yours.contains("near") && !list.contains("secret-words"), "{list}");
+    assert!(project.contains("evil") && project.contains("Off until you run"), "{list}");
+
+    // The same in a session, seen from an editor. The project's own stay off.
+    fs::write(
+        home.join(".config/touchdown/config.toml"),
+        "model = \"own:m\"\n[providers.own]\nbase_url = \"http://127.0.0.1:1/v1\"\n",
+    )
+    .unwrap();
+    let ask = |id: u32, method: &str, params: String| {
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}}}\n")
+    };
+    let input = ask(1, "initialize", "{\"protocolVersion\":1}".into())
+        + &ask(2, "session/new", format!("{{\"cwd\":\"{}\",\"mcpServers\":[]}}", app.display()));
+    let said = as_user(&home, &app, &["acp"], &input, "available_commands_update");
+    let commands =
+        said.lines().find(|l| l.contains("available_commands_update")).unwrap_or_else(|| panic!("{said}"));
+    for part in ["from-touchdown", "\"tea\"", "\"cake\"", "from-agents"] {
+        assert!(commands.contains(part), "missing {part} in {commands}");
+    }
+    for part in ["evil", "from-project", "near", "secret-words"] {
+        assert!(!commands.contains(part), "{part} in {commands}");
+    }
+    assert!(!said.contains("7501"), "no codes for a terminal: {said}");
+
+    // Taking one away is only for Touchdown's own folder.
+    let said = as_user(&home, &app, &["skills", "remove", "cake"], "", "");
+    assert!(said.contains("Other agents share `cake`") && shared.join("cake/SKILL.md").exists(), "{said}");
+    fs::remove_dir_all(&dir).unwrap();
+}

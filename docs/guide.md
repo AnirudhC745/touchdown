@@ -37,7 +37,7 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 | `touchdown models [kind]` | list the models and their prices |
 | `touchdown check "npm test"` | set the command that tests this project |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
-| `touchdown skills`, `plugin`, `mcp` | extend it |
+| `touchdown skills`, `plugin`, `mcp` | extend it. Skills in `~/.agents/skills`, which other agents share, [work as your own](extending.md#skills) |
 | `touchdown stats` | time, cost and checks of your past requests here |
 | `touchdown doctor` | check that everything is ready |
 

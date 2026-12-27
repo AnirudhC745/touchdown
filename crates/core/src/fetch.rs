@@ -354,8 +354,17 @@ pub fn install(home: &Home, k: &Skill) -> Result<Skill> {
 
 /// Removes one of the user's own skills.
 pub fn remove(home: &Home, name: &str) -> Result<()> {
-    let k = crate::skills::find(&home.path("skills")).into_iter().find(|k| k.name == name);
-    let k = k.ok_or_else(|| format!("You have no skill `{name}`."))?;
+    let find = |all: Vec<Skill>| all.into_iter().find(|k| k.name == name);
+    let k = find(crate::skills::find(&home.path("skills"))).ok_or_else(|| {
+        match find(crate::skills::own(home, None)) {
+            // Other agents use it too.
+            Some(k) => format!(
+                "Other agents share `{name}`, so it was not removed. It is in {}. To remove it for all of them: npx skills remove -g {name}",
+                k.folder.display()
+            ),
+            None => format!("You have no skill `{name}`."),
+        }
+    })?;
     fs::remove_dir_all(&k.folder).map_err(|e| e.to_string())
 }
 

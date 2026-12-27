@@ -226,7 +226,7 @@ fn start(raw: Vec<String>) -> Res {
         }
         "skills" => {
             let root = config::project_root(&dir).ok();
-            let mine = skills::find(&home.path("skills"));
+            let mine = skills::own(&home, root.as_deref());
             println!("{}", bold("Yours"));
             print_skills(&mine, "None yet. Add one: touchdown skills add <GitHub link>");
             if let Some(r) = root {

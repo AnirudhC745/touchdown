@@ -1,6 +1,6 @@
 //! Skills: folders with a `SKILL.md` that teach the agent a task. Same format as other agents.
 
-use crate::config::Home;
+use crate::config::{Home, user_home};
 use crate::trust::{Trust, project_extras};
 use crate::{plugins, safety};
 use std::fs;
@@ -100,9 +100,29 @@ pub fn merge(lists: Vec<Vec<Skill>>) -> Vec<Skill> {
     out
 }
 
+/// The skills that several agents share, where `npx skills add -g` puts them. None for settings in a place
+/// that is not the user's, as tests have.
+fn shared(home: &Home) -> Vec<Skill> {
+    if home.0 == Home::default_path().0 { find(&user_home().join(".agents/skills")) } else { vec![] }
+}
+
+/// Whether the skill's files are in the project. The agent may change them there without asking, so such a
+/// skill counts only by the rules for a project's skills.
+fn lies_in(k: &Skill, root: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    real(&k.folder).starts_with(real(root))
+}
+
+/// The user's own skills: those in Touchdown's folder, then those that agents share.
+pub fn own(home: &Home, root: Option<&Path>) -> Vec<Skill> {
+    let mut shared = shared(home);
+    shared.retain(|k| !root.is_some_and(|r| lies_in(k, r)));
+    merge(vec![find(&home.path("skills")), shared])
+}
+
 /// The user's own skills, those of accepted plugins, and with `project` those of the project.
 pub fn all(home: &Home, root: &Path, project: bool) -> Vec<Skill> {
-    let mut lists = vec![find(&home.path("skills"))];
+    let mut lists = vec![own(home, Some(root))];
     let plugins = plugins::installed(home);
     lists.extend(plugins.iter().filter(|p| p.accepted).map(|p| find(&p.folder.join("skills"))));
     if project {
