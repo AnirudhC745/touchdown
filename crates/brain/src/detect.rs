@@ -38,16 +38,15 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("pom.xml") {
         return Some("mvn -q test".into());
     }
-    if has_haskell_test_suite(root) {
-        let command = if has("stack.yaml") { "stack test" } else { "cabal test" };
-        return Some(command.into());
-    }
     if make_target(root, "test") {
         return Some("make test".into());
     }
     // These need real tests to be there: the tools say all is well, or fail, when there are none.
     if let Some(net) = dotnet_tests(root) {
         return Some(net);
+    }
+    if let Some(haskell) = haskell_tests(root) {
+        return Some(haskell.into());
     }
     if has("Gemfile") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.rb")) {
         return Some("bundle exec rspec".into());
@@ -178,12 +177,24 @@ fn package_tool(root: &Path) -> &'static str {
         .map_or("npm", |x| x.1)
 }
 
-fn has_haskell_test_suite(root: &Path) -> bool {
-    any_file(root, 8, |name, path| {
-        name.ends_with(".cabal")
-            && fs::read_to_string(path)
-                .is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("test-suite ")))
-    })
+fn haskell_tests(root: &Path) -> Option<&'static str> {
+    let command = if root.join("stack.yaml").exists() {
+        "stack test"
+    } else if root.join("cabal.project").exists() || any_file(root, 1, |n, _| n.ends_with(".cabal")) {
+        "cabal test all"
+    } else {
+        return None;
+    };
+    let suite = |name: &str, path: &Path| {
+        let start = match name {
+            "package.yaml" => "tests:",
+            n if n.ends_with(".cabal") => "test-suite ",
+            _ => return false,
+        };
+        fs::read_to_string(path)
+            .is_ok_and(|text| text.lines().any(|line| line.to_ascii_lowercase().starts_with(start)))
+    };
+    any_file(root, 8, suite).then_some(command)
 }
 
 fn make_target(root: &Path, target: &str) -> bool {

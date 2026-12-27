@@ -4,8 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- Projects with Haskell test suites can use `stack test` or `cabal test`
-
+- Projects with Haskell test suites can use `stack test` or `cabal test all`
 - `↑` brings back what you sent before, also in earlier conversations of the project
 - `Ctrl+R` searches in your earlier messages
 - `Ctrl+V` adds a screenshot from the clipboard, on macOS and Linux
