@@ -1781,7 +1781,13 @@ fn private_places_are_refused_without_asking_anybody() {
     b.agent().turn("go").unwrap();
     let mut r = b.tool_results();
     assert!(r.pop().unwrap().contains("part of the project"));
-    assert_eq!(r.len(), names.len() + 1);
+    let said = || {
+        (
+            b.fake.chats().len(),
+            b.ui.events.lock().unwrap().iter().map(|e| format!("{e:?}")).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(r.len(), names.len() + 1, "{r:#?} {:#?}", said());
     assert!(r.iter().all(|t| t.contains("may hold secrets, so it is never opened")), "{r:?}");
     assert!(b.ui.asked.lock().unwrap().is_empty());
 }

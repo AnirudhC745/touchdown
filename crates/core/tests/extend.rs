@@ -82,7 +82,11 @@ def t(n, f):
     try: f(); out.append(n + '=yes')
     except Exception: out.append(n + '=no')
 t('read', lambda: open(p + '/secret_plan.txt').read())
-t('talk', lambda: os.listdir(p + '/.brain/sessions'))
+# On Linux an empty folder is in its place, so listing it proves nothing.
+def talk():
+    d = p + '/.brain/sessions/'
+    if 'go' not in open(d + os.listdir(d)[0]).read(): raise Exception()
+t('talk', talk)
 t('write', lambda: open(p + '/x.txt', 'w'))
 t('home', lambda: os.listdir(os.path.expanduser('~/Desktop')))
 t('net', lambda: socket.create_connection(('1.1.1.1', 443), 3))
