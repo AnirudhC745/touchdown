@@ -181,9 +181,8 @@ fn package_tool(root: &Path) -> &'static str {
 fn has_haskell_test_suite(root: &Path) -> bool {
     any_file(root, 8, |name, path| {
         name.ends_with(".cabal")
-            && fs::read_to_string(path).is_ok_and(|text| {
-                text.lines().any(|line| line.trim_start().starts_with("test-suite "))
-            })
+            && fs::read_to_string(path)
+                .is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("test-suite ")))
     })
 }
 
