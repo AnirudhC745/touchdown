@@ -1,0 +1,21 @@
+{
+    "id": "touchdown",
+    "version": "1.0.0",
+    "name": "Touchdown",
+    "description": "A coding agent for your terminal that codes, tests and fixes until it works. Its ref checks the work of any other agent, without a model or a key.",
+    "documentationURL": "https://github.com/deepvariance/touchdown/tree/main/devcontainer/src/touchdown",
+    "licenseURL": "https://github.com/deepvariance/touchdown/blob/main/LICENSE",
+    "keywords": ["touchdown", "coding agent", "tests", "terminal"],
+    "options": {
+        "version": {
+            "type": "string",
+            "proposals": ["latest"],
+            "default": "latest",
+            "description": "A version of Touchdown such as 0.7.0, or latest"
+        }
+    },
+    "installsAfter": [
+        "ghcr.io/devcontainers/features/common-utils",
+        "ghcr.io/devcontainers/features/git"
+    ]
+}
