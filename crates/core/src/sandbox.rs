@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn private_places_are_closed_where_links_lead() {
-        let home = std::env::temp_dir().join(format!("td-links-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("td-private-{}", std::process::id()));
         for d in ["dot/azure", "dot/plain", ".docker", ".config"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }

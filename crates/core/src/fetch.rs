@@ -405,7 +405,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn links_in_a_download_are_removed() {
-        let dir = std::env::temp_dir().join(format!("td-links-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("td-fetch-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("repo/skills/evil")).unwrap();
         fs::write(dir.join("secret"), "---\nname: secret\n---\n").unwrap();
