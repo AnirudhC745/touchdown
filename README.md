@@ -86,7 +86,7 @@ Touchdown collects nothing and has no server of its own. We make [five promises]
 
 ## Contributing
 
-Found a bug or have an idea? [Open an issue](https://github.com/deepvariance/touchdown/issues). To change the code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
+Found a bug or have an idea? [Open an issue](https://github.com/deepvariance/touchdown/issues). To change the code, pick a [good first issue](https://github.com/deepvariance/touchdown/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and read [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
 
 ## License
 

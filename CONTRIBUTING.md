@@ -2,6 +2,16 @@
 
 Thank you for helping. Small, focused pull requests are easiest to review. For a larger change, open an issue first so nobody works in vain.
 
+## Your first change
+
+1. Pick a [good first issue](https://github.com/deepvariance/touchdown/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Each one says what should happen and when it is done.
+2. Leave a comment, so nobody does the same work twice.
+3. Open the pull request early if you are stuck, and ask there.
+
+No Rust? [Trying Touchdown on your system](https://github.com/deepvariance/touchdown/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) and telling us what went wrong helps just as much.
+
+You may use a coding agent. Read and understand every line before you send it, and run the tests yourself.
+
 ## Set up
 
 You need [Rust](https://rustup.rs) 1.88 or newer and git. On Linux, also install `bubblewrap`.
