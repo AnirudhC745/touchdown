@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- When `touchdown ref` makes no call because something was blocked or did not answer, it shows the lines that say what
+
 ## 0.7.0 - 2026-12-27
 
 New: the ref

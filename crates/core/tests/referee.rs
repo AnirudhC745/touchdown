@@ -339,6 +339,13 @@ fn no_call_when_the_tests_say_nothing_about_the_code() {
         assert_eq!(v.call, Call::NoCall, "{check}: {v:?}");
         assert!(v.reason.contains(why), "{check}: {}", v.reason);
     }
+    // It shows what was in the way, not only that something was.
+    let v = judge(
+        &b,
+        "echo \"thread 'a' panicked at b.rs:18:9:\"; echo 'Err: Operation not permitted'; echo 'FAILED a.py::b'; exit 1",
+    );
+    assert_eq!(v.output, ["thread 'a' panicked at b.rs:18:9:", "Err: Operation not permitted"], "{v:?}");
+    assert_eq!(v.reason.contains("files called `.env`"), v.boxed, "{}", v.reason);
     // A project that only builds has no tests.
     put(&b, "Makefile", "build:\n\techo built\n");
     assert!(judge_with(&b, |_| {}).reason.contains("no tests here"));
