@@ -38,6 +38,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("pom.xml") {
         return Some("mvn -q test".into());
     }
+    if has_haskell_test_suite(root) {
+        return Some(if has("stack.yaml") { "stack test" } else { "cabal test" }.into());
+    }
     if make_target(root, "test") {
         return Some("make test".into());
     }
@@ -172,6 +175,15 @@ fn package_tool(root: &Path) -> &'static str {
         .iter()
         .find(|(f, _)| root.join(f).exists())
         .map_or("npm", |x| x.1)
+}
+
+fn has_haskell_test_suite(root: &Path) -> bool {
+    any_file(root, 8, |name, path| {
+        name.ends_with(".cabal")
+            && fs::read_to_string(path).is_ok_and(|text| {
+                text.lines().any(|line| line.trim_start().starts_with("test-suite "))
+            })
+    })
 }
 
 fn make_target(root: &Path, target: &str) -> bool {
