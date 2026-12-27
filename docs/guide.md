@@ -232,6 +232,10 @@ With `--json` the last line is the result:
 
 `verdict` is `touchdown`, `no_good`, `failed_before`, `no_call`, `stopped` or `error`. `passed_before` is `null` when nobody knows. `output` has a few lines when no test could be named.
 
+### In other coding agents
+
+A skill tells Claude Code, Codex, Cursor, OpenCode and Gemini CLI to run the ref before they say that work is done. For Claude Code there is also a plugin that runs it every time. [Copy the line for your agent](ref-in-your-agent.md).
+
 ### In a pull request
 
 A GitHub Action runs the ref on each pull request and writes the verdict into the summary of the job. [Three example pull requests](https://github.com/deepvariance/ref-example/pulls) show what it says. If your main branch is always green, it adds little: its use is to say whether the pull request broke the tests or they failed before.

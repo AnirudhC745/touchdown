@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - When `touchdown ref` makes no call because something was blocked or did not answer, it shows the lines that say what
+- The ref in other coding agents: a skill for Claude Code, Codex, Cursor, OpenCode and Gemini CLI, and a Claude Code plugin that runs it when Claude says it is done
 
 ## 0.7.0 - 2026-12-27
 

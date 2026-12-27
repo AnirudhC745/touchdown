@@ -47,7 +47,9 @@ These are two real runs in a small sample project, where we broke one line on pu
 
 <img src="assets/ref.gif" alt="A terminal runs npx @deepvariance/touchdown ref. The first answer is NO GOOD: 1 test fails, takes off a discount, and the same check passed at the last commit. One line of code is corrected. The second run answers TOUCHDOWN: 3 tests pass." width="820">
 
-If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. It can also run [on every pull request](docs/guide.md#in-a-pull-request). [More about the ref](docs/guide.md#the-ref).
+If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. [More about the ref](docs/guide.md#the-ref).
+
+**Let your agent do it by itself:** one line adds the ref to [Claude Code, Codex, Cursor, OpenCode or Gemini CLI](docs/ref-in-your-agent.md). It also runs on every pull request, as a [GitHub Action](https://github.com/marketplace/actions/touchdown-ref).
 
 ## What it can do
 

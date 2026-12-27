@@ -1,0 +1,10 @@
+{
+  "name": "touchdown-ref",
+  "displayName": "Touchdown ref",
+  "description": "Runs your tests when Claude says it is done, and tells it once if it broke one.",
+  "author": { "name": "tensorfactory.ai", "url": "https://github.com/deepvariance/touchdown" },
+  "homepage": "https://github.com/deepvariance/touchdown/blob/main/docs/ref-in-your-agent.md",
+  "repository": "https://github.com/deepvariance/touchdown",
+  "license": "Apache-2.0",
+  "keywords": ["tests", "verify", "hooks", "skill"]
+}
