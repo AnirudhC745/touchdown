@@ -418,7 +418,10 @@ fn a_full_path_in_a_task_leads_to_the_helpers_own_copy() {
 
 #[test]
 fn a_task_cannot_attach_files_from_outside_the_project() {
-    let b = Bed::new(&[("a.py", "in the project\n")], |req| {
+    let kept: std::sync::Arc<std::sync::OnceLock<String>> = Default::default();
+    let known = kept.clone();
+    let b = Bed::new(&[("a.py", "in the project\n")], move |req| {
+        let picture = known.get().unwrap();
         let text = last(req);
         if req["messages"].as_array().unwrap().last().unwrap()["role"] == "tool"
             || text.contains("You are one of 2")
@@ -427,17 +430,23 @@ fn a_task_cannot_attach_files_from_outside_the_project() {
         }
         // The small model is asked whether the two tasks are the same job.
         let Some(file) = text.split("FILE").nth(1) else { return Reply::text(r#"{"same": []}"#) };
-        let job = |n: &str| json!({"name": n, "task": format!("{n} job with @{file} and @a.py")});
+        let job = |n: &str| json!({"name": n, "task": format!("{n} job with @{file}, @{picture} and @a.py")});
         Reply::call("start_agents", json!({"agents": [job("left"), job("right")]}))
     });
     git(&b.project, &["add", "-A"]);
     git(&b.project, &["commit", "-qm", "start"]);
+    let picture = b.router.pictures.keep(touchdown_models::fake::PNG).unwrap();
+    kept.set(picture).unwrap();
     let file = b.dir.join("mine.txt");
     fs::write(&file, "only for the user\n").unwrap();
-    b.agent().turn(&format!("go FILE{}FILE", file.display())).unwrap();
+    let mut a = b.agent();
+    a.choice = "t/fast".into();
+    a.turn(&format!("go FILE{}FILE", file.display())).unwrap();
     let chats = b.fake.chats();
     assert!(chats.iter().any(|c| c.to_string().contains("in the project")));
+    assert!(chats.iter().any(|c| c.to_string().contains("It is not available")));
     assert!(chats.iter().all(|c| !c.to_string().contains("only for the user")));
+    assert!(chats.iter().all(|c| !c.to_string().contains("image_url")));
 }
 
 #[test]
@@ -667,4 +676,50 @@ fn helpers_never_commit_new_files_with_secrets() {
         assert!(!all.contains(&hash), "{p} is in the project's git store");
         assert_eq!(b.read(p), "needle-in-a-secret\n");
     }
+}
+
+#[test]
+fn a_change_in_a_file_that_a_command_names_asks_again() {
+    let mcp = r#"{"mcpServers": {"a": {"command": "node", "args": ["./tools/server.js"]}}}"#;
+    let hooks = r#"{"hooks": {"Stop": [{"command": "python3", "args": ["scripts/late.py"]}]}}"#;
+    let b = Bed::script(
+        &[
+            (".mcp.json", mcp),
+            (".touchdown/hooks.json", hooks),
+            ("tools/server.js", "1"),
+            ("src/app.js", "1"),
+        ],
+        vec![],
+    );
+    let accept = || {
+        let x = project_extras(&b.project).unwrap();
+        Trust(&b.home).set(&x.name, Some(&x.print)).unwrap();
+    };
+    let accepted = || {
+        let x = project_extras(&b.project).unwrap();
+        Trust(&b.home).has(&x.name, &x.print)
+    };
+    accept();
+    assert!(accepted());
+    fs::write(b.project.join("src/app.js"), "2").unwrap();
+    assert!(accepted(), "ordinary work does not ask");
+    fs::write(b.project.join("tools/server.js"), "2").unwrap();
+    assert!(!accepted(), "the server's file changed");
+    accept();
+    // The hook's file was not there when the user said yes.
+    fs::create_dir(b.project.join("scripts")).unwrap();
+    fs::write(b.project.join("scripts/late.py"), "1").unwrap();
+    assert!(!accepted(), "the hook's file appeared");
+    accept();
+    fs::remove_file(b.project.join("tools/server.js")).unwrap();
+    assert!(!accepted(), "the server's file is gone");
+}
+
+#[test]
+fn text_that_moves_to_another_file_asks_again() {
+    let text = r#"{"mcpServers": {"a": {"command": "true"}}}"#;
+    let b = Bed::script(&[("AGENTS.md", text)], vec![]);
+    let before = project_extras(&b.project).unwrap();
+    fs::rename(b.project.join("AGENTS.md"), b.project.join(".mcp.json")).unwrap();
+    assert_ne!(before.print, project_extras(&b.project).unwrap().print);
 }
