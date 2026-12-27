@@ -21,6 +21,11 @@ struct Rules {
 
 const RULES: &[Rules] = &[
     Rules {
+        name: "Dart",
+        extensions: &["dart"],
+        pattern: r#"^\s*(?:(?:abstract|base|final|interface|sealed)\s+)*(?:mixin\s+class|class|mixin|enum|typedef)\s+([A-Za-z_]\w*)|^\s*extension\s+([A-Za-z_]\w*)\s+on\b|^[A-Za-z_][A-Za-z0-9_<>,?. \[\]]*\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\([^()]*\)\s*(?:async\s*)?(?:=>|\{)"#,
+    },
+    Rules {
         name: "Rust",
         extensions: &["rs"],
         pattern: r#"^\s*(?:#\[.*?\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:(?:unsafe|safe)\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?(?:fn|struct|enum|trait|type|mod|union|macro_rules!|const|static)\s+(?:(?:mut|ref)\s+)?(?:r#)?([A-Za-z_]\w*)"#,
@@ -411,6 +416,22 @@ func main() {
 ";
         let want = ["First", "Second", "A", "B", "table", "plain", "Pair", "ID", "main"];
         assert_eq!(names("a.go", text), want);
+    }
+
+    #[test]
+    fn dart_definitions() {
+        let text = r#"
+abstract class Shape {}
+mixin Loud on Animal {}
+enum Color { red, green }
+extension Words on String {}
+typedef Compare = int Function(int a, int b);
+int add(int a, int b) => a + b;
+// class Comment {}
+print("hello");
+foo.bar();
+"#;
+        assert_eq!(names("a.dart", text), ["Shape", "Loud", "Color", "Words", "Compare", "add"]);
     }
 
     #[test]
