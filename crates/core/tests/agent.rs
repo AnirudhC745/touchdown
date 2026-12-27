@@ -423,6 +423,64 @@ fn earlier_requests_can_be_found_again() {
 }
 
 #[test]
+fn a_model_that_cannot_see_gets_the_message_without_the_picture() {
+    let b = Bed::script(&[], vec![]);
+    fs::write(b.project.join("page.png"), touchdown_models::fake::PNG).unwrap();
+    let mut a = b.agent();
+    let sent =
+        |b: &Bed| b.chats().last().unwrap()["messages"].as_array().unwrap().last().unwrap().to_string();
+    a.choice = "t/fast".into();
+    a.turn("look at @page.png").unwrap();
+    assert!(sent(&b).contains("image_url"), "{}", sent(&b));
+    let mut a = b.agent();
+    a.choice = "t/balanced".into();
+    a.turn("look at @page.png").unwrap();
+    assert!(sent(&b).contains("look at") && !sent(&b).contains("image_url"), "{}", sent(&b));
+    let events = b.ui.events.lock().unwrap();
+    assert!(events.iter().any(
+        |e| matches!(e, Event::Notice(n) if n.starts_with("t/balanced cannot see pictures") && n.contains("another model"))
+    ));
+}
+
+#[test]
+fn a_pasted_picture_goes_with_the_message() {
+    let b = Bed::script(&[], vec![]);
+    let name = b.router.pictures.keep(touchdown_models::fake::PNG).unwrap();
+    let mut a = b.agent();
+    a.choice = "t/fast".into();
+    a.turn(&format!("make it look like @{name}, please")).unwrap();
+    a.turn("and @screenshot-0123456789ab?").unwrap();
+    let chats = b.chats();
+    let users: Vec<_> =
+        chats[1]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
+    let first = users[0].to_string();
+    assert!(
+        first.contains("data:image/png;base64,iVBORw0K") && first.contains("attached to this message"),
+        "{first}"
+    );
+    // One from before a restart: the user hears of it, and the model does not go looking for a file.
+    let second = users[1].to_string();
+    assert!(!second.contains("image_url") && second.contains("not available"), "{second}");
+    let events = b.ui.events.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(e, Event::Notice(n) if n.contains("Paste it again"))));
+    // The picture is part of the saved conversation, which only the user can read.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = b.project.join(format!(".brain/sessions/{}.jsonl", a.session_id()));
+        assert!(fs::read_to_string(&file).unwrap().contains("iVBORw0K"));
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // Nothing was written into the project.
+    assert!(
+        !fs::read_dir(&b.project)
+            .unwrap()
+            .flatten()
+            .any(|f| f.file_name().to_string_lossy().contains("screenshot"))
+    );
+}
+
+#[test]
 fn long_conversations_are_shortened() {
     let long = Reply::Raw(
         400,

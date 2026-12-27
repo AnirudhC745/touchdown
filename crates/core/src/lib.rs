@@ -16,6 +16,7 @@ pub mod log;
 mod look;
 pub mod mcp;
 pub mod parallel;
+pub mod pictures;
 pub mod plugins;
 pub mod prompt;
 pub mod redact;

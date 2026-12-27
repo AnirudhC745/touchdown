@@ -1,6 +1,7 @@
 //! Finds the right model and provider for each request, and counts what it costs.
 
 use crate::config::{Config, Home, ProviderConfig};
+use crate::pictures::Pictures;
 use crate::{Result, account};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime};
@@ -43,6 +44,8 @@ pub struct Router {
     /// Replaces the TensorFactory address in tests.
     test: Option<Provider>,
     spent: Mutex<f64>,
+    /// What the user pasted. Every agent can be sent a message with it.
+    pub pictures: Pictures,
     /// Held while the user is asked about the spending limit.
     pub(crate) limit: Mutex<()>,
 }
@@ -56,6 +59,7 @@ impl Router {
             others: Default::default(),
             test: None,
             spent: Mutex::new(0.0),
+            pictures: Pictures::default(),
             limit: Mutex::default(),
         }
     }

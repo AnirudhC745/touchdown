@@ -111,7 +111,11 @@ impl Session {
                 std::process::id(),
                 if n == 0 { String::new() } else { format!("-{n}") }
             );
-            match OpenOptions::new().append(true).create_new(true).open(path(brain, &id)) {
+            let mut new = OpenOptions::new();
+            // A conversation can hold pictures of the user's screen.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+            match new.append(true).create_new(true).open(path(brain, &id)) {
                 Ok(f) => break (id, f),
                 Err(_) if n < 100 => n += 1,
                 Err(e) => return Err(format!("could not save the session: {e}")),

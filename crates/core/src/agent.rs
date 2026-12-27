@@ -5,6 +5,7 @@ use crate::config::{Mode, project_root};
 use crate::hooks::{self, Hooks};
 use crate::look::{Look, Looker, Seen, Span};
 use crate::parallel::Place;
+use crate::pictures::is_name;
 use crate::redact::Redactor;
 use crate::results::Check;
 use crate::router::{Level, Router, Target};
@@ -512,12 +513,23 @@ impl Agent {
         }
     }
 
-    /// Adds files the user mentioned as `@path`.
+    /// Adds files the user mentioned as `@path`, and pictures that were pasted.
     fn attach(&self, text: &str) -> (String, Vec<Image>) {
-        let (mut extra, mut images) = (String::new(), vec![]);
+        let (mut extra, mut images, mut pasted) = (String::new(), vec![], vec![]);
         for word in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
             let p = word.trim_end_matches([',', '.', ':', ';', ')', '?', '!']);
             let full = crate::safety::real_path(&self.tools.root, p);
+            if is_name(p) && !full.exists() {
+                let picture = self.tools.router.pictures.get(p);
+                if picture.is_none() {
+                    self.notice(format!(
+                        "The picture {p} is not in memory any more, so it was not sent. Paste it again."
+                    ));
+                }
+                pasted.push((p, picture.is_some()));
+                images.extend(picture);
+                continue;
+            }
             if p.is_empty() || !full.is_file() {
                 continue;
             }
@@ -539,6 +551,22 @@ impl Agent {
                     extra += &format!("\n\n<file path=\"{p}\">\n{part}{cut}\n</file>");
                 }
             }
+        }
+        // A provider would refuse the whole request, and this one can still be answered without them.
+        let blind = self.target().ok().filter(|t| !images.is_empty() && !t.info.sees_images);
+        if let Some(t) = &blind {
+            let model = t.name();
+            self.notice(format!("{model} cannot see pictures, so the message went without them. To send them, choose another model and send it again."));
+            images.clear();
+        }
+        // Without this the model would look for a file with that name.
+        for (p, there) in pasted {
+            let what = match there && blind.is_none() {
+                true => "attached to this message",
+                false => "not available, so ask the user if you need it",
+            };
+            extra +=
+                &format!("\n\n<file path=\"{p}\">\n(A pasted picture, not a file. It is {what}.)\n</file>");
         }
         (format!("{text}{extra}"), images)
     }
