@@ -139,6 +139,8 @@ pub struct Agent {
     greeted: bool,
     /// Skills that the model knows about.
     told: Vec<String>,
+    /// Pictures of this conversation that the user knows a model did not get.
+    left_out: usize,
     /// Time spent waiting for the model and for tools in this turn, and the model's answers.
     waited: (Duration, Duration, u32),
     /// The files at the start of this turn, as an id of the undo store.
@@ -398,6 +400,7 @@ impl Agent {
             attached: Default::default(),
             greeted: false,
             told,
+            left_out: 0,
             waited: Default::default(),
             before: Default::default(),
             max_steps: o.steps,
@@ -557,19 +560,9 @@ impl Agent {
                 }
             }
         }
-        // A provider would refuse the whole request, and this one can still be answered without them.
-        let blind = self.target().ok().filter(|t| !images.is_empty() && !t.info.sees_images);
-        if let Some(t) = &blind {
-            let model = t.name();
-            self.notice(format!("{model} cannot see pictures, so the message went without them. To send them, choose another model and send it again."));
-            images.clear();
-        }
         // Without this the model would look for a file with that name.
         for (p, there) in pasted {
-            let what = match there && blind.is_none() {
-                true => "attached to this message",
-                false => "not available, so ask the user if you need it",
-            };
+            let what = if there { "attached to this message" } else { "not available any more" };
             extra +=
                 &format!("\n\n<file path=\"{p}\">\n(A pasted picture, not a file. It is {what}.)\n</file>");
         }
@@ -1189,6 +1182,21 @@ impl Agent {
         reply
     }
 
+    /// Pictures stay in the conversation, but a model that cannot see does not get them. Said once, and again
+    /// only when there are more.
+    fn tell_what_is_left_out(&mut self, t: &Target) {
+        if t.info.sees_images {
+            return;
+        }
+        let n = self.history.iter().map(Message::pictures).sum();
+        if n > std::mem::replace(&mut self.left_out, n) {
+            self.notice(format!(
+                "{} cannot see pictures, so it does not get those in this conversation. They stay here for another model.",
+                t.name()
+            ));
+        }
+    }
+
     fn ask(&mut self, t: &Target) -> Result<Reply, touchdown_models::Error> {
         // A busy model should not stop the work when Auto can pick another.
         let other = if self.level == Level::Best { Level::Balanced } else { Level::Best };
@@ -1196,6 +1204,7 @@ impl Agent {
             true => self.tools.router.target("auto", other).ok().filter(|n| n.info.id != t.info.id),
             false => None,
         };
+        self.tell_what_is_left_out(t);
         let reply = match self.request(t, if next.is_some() { 30 } else { PATIENCE }) {
             Err(e) if e.kind == ErrorKind::TooLong => {
                 self.make_room(t, Why::Refused)?;
@@ -1205,6 +1214,7 @@ impl Agent {
                 let next = next.ok_or(e)?;
                 self.notice(format!("{} is not answering. Using {}.", short(&t.name()), short(&next.name())));
                 self.level = other;
+                self.tell_what_is_left_out(&next);
                 let reply = self.request(&next, PATIENCE)?;
                 self.usage += reply.usage;
                 self.cost += next.info.cost(&reply.usage);

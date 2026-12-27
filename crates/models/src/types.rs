@@ -65,6 +65,10 @@ impl Message {
         Message::User { text: text.into(), images: vec![] }
     }
 
+    pub fn pictures(&self) -> usize {
+        if let Message::User { images, .. } = self { images.len() } else { 0 }
+    }
+
     /// Rough size in tokens, for deciding when to shorten a conversation.
     pub fn tokens(&self) -> usize {
         let chars = match self {
