@@ -17,7 +17,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: node packaging/version.mjs check
       - run: node --test packaging/*.test.mjs
-      - run: shellcheck install.sh packaging/*.sh
+      - run: shellcheck install.sh packaging/*.sh devcontainer/src/*/install.sh devcontainer/test/*/*.sh
 
   test:
     strategy:

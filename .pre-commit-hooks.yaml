@@ -1,0 +1,13 @@
+# For https://pre-commit.com: `repo: https://github.com/deepvariance/touchdown` in your own project.
+- id: touchdown-ref
+  name: Touchdown ref
+  description: Runs your tests on what you changed, in a sandbox without internet. Only NO GOOD stops the push.
+  entry: packaging/pre-commit.sh
+  language: script
+  stages: [pre-push]
+  always_run: true
+  pass_filenames: false
+  require_serial: true
+  # Without this, pre-commit shows the verdict only when it stops the push.
+  verbose: true
+  minimum_pre_commit_version: 3.2.0

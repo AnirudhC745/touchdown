@@ -1,0 +1,6 @@
+- name: Touchdown
+  maintainer: Touchdown maintainers
+  contact: https://github.com/deepvariance/touchdown/issues
+  repository: https://github.com/deepvariance/touchdown
+  ociReference: ghcr.io/deepvariance/features
+  ownerId: 224847300

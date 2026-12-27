@@ -19,6 +19,8 @@ Or use one of these:
 ```sh
 brew install deepvariance/tap/touchdown
 bun install -g --trust @deepvariance/touchdown
+mise use -g github:deepvariance/touchdown      # mise waits a day before it takes a new release
+cargo binstall --git https://github.com/deepvariance/touchdown touchdown-cli
 curl -fsSL https://github.com/deepvariance/touchdown/releases/latest/download/install.sh | bash
 ```
 

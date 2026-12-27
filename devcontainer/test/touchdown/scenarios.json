@@ -1,0 +1,6 @@
+{
+    "fixed_version": {
+        "image": "mcr.microsoft.com/devcontainers/base:debian",
+        "features": { "touchdown": { "version": "0.7.0" } }
+    }
+}

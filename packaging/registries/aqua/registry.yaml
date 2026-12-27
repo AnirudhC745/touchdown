@@ -1,0 +1,19 @@
+packages:
+  - type: github_release
+    repo_owner: deepvariance
+    repo_name: touchdown
+    description: "Open-source coding agent for your terminal. It isn't done until your tests pass: it runs them, fixes what fails, and runs them again. Any model: ChatGPT plan, Claude, Gemini, Ollama. Written in Rust"
+    version_constraint: "false"
+    version_overrides:
+      - version_constraint: "true"
+        asset: touchdown-{{.OS}}-{{.Arch}}.{{.Format}}
+        format: tar.gz
+        replacements:
+          amd64: x64
+        checksum:
+          type: github_release
+          asset: "{{.Asset}}.sha256"
+          algorithm: sha256
+        supported_envs:
+          - linux
+          - darwin
