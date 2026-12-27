@@ -1260,6 +1260,55 @@ fn work_that_goes_in_circles_is_told_to_step_back() {
     assert_eq!(told(chats.last().unwrap()), 1, "it counts anew");
 }
 
+fn count(c: &serde_json::Value, what: &str) -> usize {
+    c["messages"].to_string().matches(what).count()
+}
+
+#[test]
+fn only_looking_is_told_to_start() {
+    let looks = |edits: bool| {
+        let mut n = 0;
+        let b = Bed::new(&calc(), move |_| {
+            n += 1;
+            match n {
+                3 if edits => edit("calc.py", "a - b", "a + b"),
+                1..=26 => Reply::call("shell", json!({"command": format!("echo {n}")})),
+                _ => Reply::text("done"),
+            }
+        });
+        b.agent().turn("fix add").unwrap();
+        b.chats()
+    };
+    let what = "changed nothing in the project";
+    let chats = looks(false);
+    assert_eq!(chats.iter().position(|c| count(c, what) == 1), Some(12));
+    assert_eq!(chats.iter().position(|c| count(c, what) == 2), Some(24));
+    assert_eq!(count(chats.last().unwrap(), what), 2);
+    assert_eq!(count(looks(true).last().unwrap(), what), 0, "it has started already");
+}
+
+#[test]
+fn thinking_without_end_goes_on_where_it_was() {
+    let long = |thought: &str, text: &str| {
+        let d = json!({"choices": [{"index": 0, "delta": {"reasoning_content": thought, "content": text}}]});
+        let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]});
+        Reply::Raw(200, format!("data: {d}\n\ndata: {end}\n\ndata: [DONE]\n\n"))
+    };
+    let b = Bed::script(
+        &calc(),
+        vec![long("So the sign must be wrong", ""), edit("calc.py", "a - b", "a + b"), Reply::text("Fixed.")],
+    );
+    assert_eq!(b.agent().turn("fix add").unwrap(), Outcome::Passed);
+    let next = &b.chats()[1];
+    assert_eq!(count(next, "So the sign must be wrong"), 1, "{next}");
+    assert_eq!(count(next, "Do not think it all through again"), 1);
+
+    // An answer that broke off in the middle just goes on.
+    let b = Bed::script(&calc(), vec![long("hm", "The first half"), Reply::text("and the second.")]);
+    b.agent().turn("tell me").unwrap();
+    assert_eq!(count(&b.chats()[1], "Continue where you stopped"), 1);
+}
+
 #[test]
 fn unfinished_thoughts_are_no_answer() {
     let thought = "The loop starts at one, so maybe the";

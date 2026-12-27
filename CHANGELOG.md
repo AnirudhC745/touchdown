@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- When the model thinks until its answer is full, it now goes on from where it was. Before, it started to think from the beginning, sometimes several times in a row
+- When the agent has only looked around for a while, it is reminded to make a first version of the change and test it
+
 ## 0.6.0 - 2026-12-27
 
 Safety. Please update.
