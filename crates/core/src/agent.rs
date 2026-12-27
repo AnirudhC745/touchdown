@@ -519,9 +519,11 @@ impl Agent {
         for word in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
             let p = word.trim_end_matches([',', '.', ':', ';', ')', '?', '!']);
             let full = crate::safety::real_path(&self.tools.root, p);
+            // A helper's task was written by a model, so it brings in files of the project only.
+            let helper = self.tools.lead.is_some();
             if is_name(p) && !full.exists() {
-                let picture = self.tools.router.pictures.get(p);
-                if picture.is_none() {
+                let picture = self.tools.router.pictures.get(p).filter(|_| !helper);
+                if picture.is_none() && !helper {
                     self.notice(format!(
                         "The picture {p} is not in memory any more, so it was not sent. Paste it again."
                     ));
@@ -533,8 +535,7 @@ impl Agent {
             if p.is_empty() || !full.is_file() {
                 continue;
             }
-            // A helper's task was written by a model, so it names files of the project only.
-            if self.tools.lead.is_some() && !full.starts_with(&self.tools.root) {
+            if helper && !full.starts_with(&self.tools.root) {
                 continue;
             }
             if self.tools.closed(&full) {

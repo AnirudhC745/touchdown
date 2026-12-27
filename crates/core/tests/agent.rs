@@ -1750,6 +1750,20 @@ fn conversations_are_closed_to_other_people_on_this_computer() {
     assert_eq!(mode(), 0o700);
     // An older version left the folder open.
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    b.agent().turn("hi").unwrap();
+    let mut a = b.agent();
+    a.turn("hi").unwrap();
     assert_eq!(mode(), 0o700);
+    // The same for a conversation from then that goes on now.
+    let file = dir.join(format!("{}.jsonl", a.session_id()));
+    let private = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(private(&file), 0o600);
+    let resume = Some(a.session_id().to_string());
+    drop(a);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    b.agent_with(|o| o.resume = resume).turn("more").unwrap();
+    assert_eq!((mode(), private(&file)), (0o700, 0o600));
+    let mut asked = Session::asked(&b.project.join(".brain"));
+    asked.sort();
+    assert_eq!(asked, ["hi", "more"]);
 }

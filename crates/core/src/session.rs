@@ -234,6 +234,10 @@ impl Session {
         if file.seek(SeekFrom::End(-1)).is_ok() && file.read_exact(&mut last).is_ok() && last != *b"\n" {
             file.write_all(b"\n").map_err(|e| e.to_string())?;
         }
+        // An older version may have left them open to other people on this computer.
+        let _ = crate::config::private_folder(&brain.join("sessions"));
+        #[cfg(unix)]
+        let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
         Ok((Session { id: id.into(), file: Some(file) }, system, messages))
     }
 
