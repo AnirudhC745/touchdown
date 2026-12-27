@@ -215,6 +215,21 @@ fn notes_carry_a_date_and_the_brief_counts_what_it_drops() {
 }
 
 #[test]
+fn detects_haskell() {
+    let t = temp("haskell");
+    let p = t.join("p");
+    fs::write(p.join("stack.yaml"), "resolver: lts-22.0\n").unwrap();
+    assert_eq!(check_command(&p), None);
+
+    fs::write(p.join("app.cabal"), "name: app\ntest-suite unit\n").unwrap();
+    assert_eq!(check_command(&p).as_deref(), Some("stack test"));
+
+    fs::remove_file(p.join("stack.yaml")).unwrap();
+    fs::write(p.join("cabal.project"), "packages: *.cabal\n").unwrap();
+    assert_eq!(check_command(&p).as_deref(), Some("cabal test"));
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
