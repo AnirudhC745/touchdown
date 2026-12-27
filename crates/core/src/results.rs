@@ -12,6 +12,8 @@ pub struct Checked {
     pub ok: bool,
     /// Unknown for tools whose output we cannot read.
     pub passed: Option<u32>,
+    /// Skipped, ignored, still to do, or expected to fail. `None` when the output does not say.
+    pub skipped: Option<u32>,
     /// Names, as the test tool writes them. May be empty although something failed.
     pub failed: Vec<String>,
     /// Seconds since 1970.
@@ -219,6 +221,36 @@ fn passed(text: &str) -> Option<u32> {
         })
 }
 
+/// How many were left out or do not count, in the words of the common tools.
+fn skipped(text: &str) -> Option<u32> {
+    static CARGO: OnceLock<Regex> = OnceLock::new();
+    static JEST: OnceLock<Regex> = OnceLock::new();
+    static JEST_TODO: OnceLock<Regex> = OnceLock::new();
+    static NODE: OnceLock<Regex> = OnceLock::new();
+    static PYTEST: OnceLock<Regex> = OnceLock::new();
+    static PYTEST_XFAIL: OnceLock<Regex> = OnceLock::new();
+    static UNITTEST: OnceLock<Regex> = OnceLock::new();
+    let both = |a: Option<u32>, b: Option<u32>| match (a, b) {
+        (None, None) => None,
+        _ => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+    };
+    number(r"(?m)^test result: .*?\b(\d+) ignored;", text, &CARGO)
+        .or_else(|| {
+            both(
+                number(r"(?m)^\s*Tests:?\s+.*?\b(\d+) skipped", text, &JEST),
+                number(r"(?m)^\s*Tests:?\s+.*?\b(\d+) todo", text, &JEST_TODO),
+            )
+        })
+        .or_else(|| number(r"(?m)^(?:#|ℹ) (?:skipped|todo) (\d+)", text, &NODE))
+        .or_else(|| {
+            both(
+                number(r"(?m)^=*\s*(?:\d+ \w+, )*(\d+) skipped\b.* in [\d.]+s", text, &PYTEST),
+                number(r"(?m)^=*\s*(?:\d+ \w+, )*(\d+) xfailed\b.* in [\d.]+s", text, &PYTEST_XFAIL),
+            )
+        })
+        .or_else(|| number(r"(?m)^(?:OK|FAILED) \(.*?(?:skipped|expected failures)=(\d+)", text, &UNITTEST))
+}
+
 fn failed(text: &str) -> Vec<String> {
     static LINE: OnceLock<Regex> = OnceLock::new();
     let re = LINE.get_or_init(|| {
@@ -251,7 +283,14 @@ fn failed(text: &str) -> Vec<String> {
 /// The exit code decides; the text only adds details.
 pub fn read(ok: bool, text: &str) -> Checked {
     let failed = if ok { vec![] } else { failed(text) };
-    Checked { ok, passed: passed(text), failed, time: crate::session::now(), ..Checked::default() }
+    Checked {
+        ok,
+        passed: passed(text),
+        skipped: skipped(text),
+        failed,
+        time: crate::session::now(),
+        ..Checked::default()
+    }
 }
 
 /// `tests/test_a.py::TestLogin::test_logout[1]` is `logout[1]` in a list where room is short.
@@ -367,6 +406,25 @@ mod tests {
         );
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].0, "src/a.rs::: error[E]: mismatched");
+    }
+
+    #[test]
+    fn counts_what_was_skipped() {
+        for (text, n) in [
+            (
+                "test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured\ntest result: ok. 1 passed; 0 failed; 1 ignored;",
+                Some(3),
+            ),
+            ("Tests:       1 skipped, 2 todo, 3 passed, 6 total", Some(3)),
+            ("      Tests  3 passed | 1 skipped (4)", Some(1)),
+            ("# pass 3\n# fail 0\n# skipped 1\n# todo 0", Some(1)),
+            ("==== 1 failed, 3 passed, 2 skipped, 1 xfailed, 4 warnings in 0.10s ====", Some(3)),
+            ("Ran 2 tests in 0.0s\n\nOK (skipped=1)", Some(1)),
+            ("3 passed in 0.10s", None),
+            ("I skipped 4 lunches", None),
+        ] {
+            assert_eq!(read(true, text).skipped, n, "{text}");
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use touchdown_core::referee::{Call, Verdict};
+use touchdown_core::referee::{Call, TestFile, Verdict};
 use touchdown_core::{Answer, Event, Question, Ui};
 
 /// The verdict as lines that also make sense without colours, and when they are pasted somewhere.
@@ -31,6 +31,9 @@ pub fn card(v: &Verdict, cols: usize) -> Vec<String> {
     };
     let mut out = vec![ball, bold(&title)];
     out.extend(wrap(&clean(&v.reason), room));
+    for n in &v.notes {
+        out.extend(wrap(&clean(n), room).iter().map(|l| yellow(l)));
+    }
     let mut names = |list: &[String], mark: &str, max: usize| {
         for n in list.iter().take(max) {
             for (i, l) in wrap(&clean(n), room.saturating_sub(2)).into_iter().enumerate() {
@@ -48,6 +51,21 @@ pub fn card(v: &Verdict, cols: usize) -> Vec<String> {
     }
     for l in &v.output {
         out.extend(wrap(&clean(l), room).iter().map(|l| dim(l)));
+    }
+    for (deleted, what) in [(false, "changed"), (true, "deleted")] {
+        let list: Vec<_> = v.tests.iter().filter(|t| t.deleted == deleted).collect();
+        if list.is_empty() {
+            continue;
+        }
+        let size = |t: &TestFile| {
+            if deleted { t.name.clone() } else { format!("{} (+{} -{})", t.name, t.added, t.removed) }
+        };
+        let mut text = format!("test files {what} since then: ");
+        text += &list.iter().take(5).map(|t| size(t)).collect::<Vec<_>>().join(", ");
+        if list.len() > 5 {
+            text += &format!(" and {} more", list.len() - 5);
+        }
+        out.extend(wrap(&clean(&text), room));
     }
     if let Some(c) = &v.check {
         let place = if v.boxed { "in a sandbox, without internet" } else { "without a sandbox" };
@@ -165,6 +183,13 @@ mod tests {
             output: vec![],
             commit: Some("abc1234 Add login".into()),
             commits_ago: Some(0),
+            skipped: Some(1),
+            before: Some((9, 0)),
+            notes: vec!["8 tests ran here. At abc1234, 9 tests ran.".into()],
+            tests: vec![
+                TestFile { name: "a.test.js".into(), added: 2, removed: 1, deleted: false },
+                TestFile { name: "b.test.js".into(), added: 0, removed: 9, deleted: true },
+            ],
             written: vec!["Cargo.lock".into()],
             boxed: true,
             seconds: 1.25,
@@ -193,6 +218,8 @@ mod tests {
         assert_eq!(text[1].chars().position(|c| c == '●'), Some(2 + 6 * 38 / 8));
         assert!(text.contains(&"  ✗ login › sends mail".into()) && text.contains(&"  ✗ a[2Jb".into()));
         assert_eq!(text.iter().filter(|l| l.contains("can fix this")).count(), 1);
+        assert!(text.contains(&"  test files changed since then: a.test.js (+2 -1)".into()), "{text:?}");
+        assert!(text.contains(&"  test files deleted since then: b.test.js".into()), "{text:?}");
         let good: String = card(&verdict(Call::Touchdown), 80).concat();
         assert!(!good.contains("can fix this"));
         assert!(plain(&card(&verdict(Call::Touchdown), 80)[1]).ends_with("┃ ●"));

@@ -391,3 +391,138 @@ fn a_branch_is_compared_with_where_it_began() {
     let v = judge(&b, PY);
     assert_eq!((v.call, v.commits_ago), (Call::FailedBefore, Some(3)), "{v:?}");
 }
+
+const UNIT: &str = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_add(self): self.assertEqual(calc.add(1, 2), 3)\n    def test_sub(self): self.assertEqual(calc.sub(3, 2), 1)\n";
+const CALC: &str = "def add(a, b): return a + b\ndef sub(a, b): return a - b\n";
+
+/// Whether it ran the tests once more only to count them.
+fn counted(b: &Bed) -> bool {
+    let events = std::mem::take(&mut *b.ui.events.lock().unwrap());
+    events.iter().any(|e| matches!(e, touchdown_core::Event::Notice(n) if n.starts_with("Counting")))
+}
+
+#[test]
+fn a_skipped_test_is_said() {
+    let b = bed(&[("calc.py", CALC), ("test_calc.py", UNIT)]);
+    // The code broke, and the test that would say so is skipped.
+    put(&b, "calc.py", &CALC.replace("a + b", "a * b"));
+    put(
+        &b,
+        "test_calc.py",
+        &UNIT.replace("    def test_add", "    @unittest.skip('later')\n    def test_add"),
+    );
+    for committed in [false, true] {
+        if committed {
+            commit(&b, "Done, all tests pass");
+        }
+        let before = everything(&b.project);
+        let v = judge_with(&b, |_| {});
+        assert_eq!(
+            (v.call, v.passed, v.skipped, v.before),
+            (Call::Touchdown, Some(1), Some(1), Some((2, 0)))
+        );
+        assert!(v.reason.contains("1 test passes, 1 skipped"), "{}", v.reason);
+        assert!(
+            v.notes[0].starts_with("1 test ran here. At ") && v.notes[0].contains("2 tests ran."),
+            "{v:?}"
+        );
+        assert!(v.notes[0].ends_with("Skipped or expected to fail: 1 now, 0 then."), "{v:?}");
+        let t = &v.tests[0];
+        assert_eq!((t.name.as_str(), t.added, t.removed, t.deleted), ("test_calc.py", 1, 0, false));
+        assert_eq!(v.commits_ago, Some(committed as u64));
+        assert_same(everything(&b.project), before);
+    }
+    // All of them.
+    put(&b, "test_calc.py", &UNIT.replace("class T", "@unittest.skip('later')\nclass T"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.skipped, v.before), (Call::NoCall, Some(2), Some((1, 1))), "{v:?}");
+}
+
+#[test]
+fn gone_and_weakened_tests_are_said() {
+    let b = bed(&[
+        ("calc.py", CALC),
+        ("test_calc.py", UNIT),
+        ("test_more.py", &UNIT.replace("test_", "test_more_")),
+    ]);
+    fs::remove_file(b.project.join("test_more.py")).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.before), (Call::Touchdown, Some((4, 0))), "{v:?}");
+    assert!(v.notes[0].starts_with("2 tests ran here.") && v.tests[0].deleted, "{v:?}");
+    fs::remove_file(b.project.join("test_calc.py")).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.tests.len()), (Call::NoCall, 2), "{v:?}");
+    git(&b.project, &["checkout", "-q", "."]);
+
+    // The same number of tests, but one asks for less. The file is named, and that is all we know.
+    put(&b, "test_calc.py", &UNIT.replace("calc.add(1, 2), 3", "3, 3"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.before, v.notes.len()), (Call::Touchdown, Some((4, 0)), 0), "{v:?}");
+    assert_eq!((v.tests[0].added, v.tests[0].removed), (1, 1));
+}
+
+#[test]
+fn good_work_costs_no_second_run() {
+    let b = bed(&[
+        ("calc.py", CALC),
+        ("test_calc.py", UNIT),
+        (
+            "src/lib.rs",
+            "fn a() {\n    assert!(true);\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn b() {\n        assert!(true);\n    }\n}\n",
+        ),
+    ]);
+    let same = |b: &Bed, files: usize| {
+        let v = judge_with(b, |o| o.check = Some("python3 -m unittest -q".into()));
+        assert_eq!((v.call, v.notes.len(), v.tests.len()), (Call::Touchdown, 0, files), "{v:?}");
+        counted(b)
+    };
+    put(&b, "calc.py", &format!("{CALC}# more\n"));
+    assert!(!same(&b, 0));
+    // A test more cannot hide one.
+    put(&b, "test_calc.py", &format!("{UNIT}    def test_two(self): pass\n"));
+    assert!(!same(&b, 1));
+    git(&b.project, &["checkout", "-q", "."]);
+    // In Rust, tests are in the same file as the code. Only their part counts.
+    let rust = b.read("src/lib.rs");
+    put(&b, "src/lib.rs", &rust.replacen("true", "1 == 1", 1));
+    assert!(!same(&b, 0));
+    put(&b, "src/lib.rs", &rust.replace("    #[test]", "    #[test]\n    #[ignore]"));
+    assert!(same(&b, 1));
+    git(&b.project, &["checkout", "-q", "."]);
+    // Settings can leave tests out, also in a new file.
+    put(&b, "conftest.py", "collect_ignore = ['test_calc.py']\n");
+    assert!(same(&b, 0));
+}
+
+fn commit_at(b: &Bed, message: &str, seconds: i64) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let o = std::process::Command::new("git")
+        .args(["commit", "-qam", message])
+        .env("GIT_COMMITTER_DATE", format!("{} +0000", now + seconds))
+        .current_dir(&b.project)
+        .status();
+    assert!(o.unwrap().success());
+}
+
+#[test]
+fn an_old_file_that_git_does_not_know_is_no_open_work() {
+    let b =
+        Bed::script(&[("pytest.py", PYTEST), ("tests", "one ok\ntwo add\n"), ("code.txt", "add\n")], vec![]);
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "Good", -3600);
+    put(&b, "new.txt", "x");
+    put(&b, "code.txt", "x\n");
+    commit_at(&b, "Broken", 60);
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(1)), "{v:?}");
+    assert_eq!(v.failed, ["test_a.py::two"]);
+
+    // A file from before the commit belongs to that commit too, so a failure there counts.
+    put(&b, "other.txt", "x");
+    git(&b.project, &["add", "other.txt"]);
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.commits_ago), (Call::FailedBefore, Some(0)), "{v:?}");
+    // The tests see it there.
+    let check = format!("test -f new.txt && {PY}");
+    assert_eq!(judge(&b, &check).call, Call::FailedBefore);
+}

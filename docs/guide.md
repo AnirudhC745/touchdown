@@ -216,7 +216,9 @@ It works with any coding agent, and needs no model, key or account. It runs the 
 
 Exit code 1 is an error, such as a wrong option, and 130 means that you stopped it.
 
-**What it compares with.** While there are changes that are not committed, your last commit. When everything is committed, as many agents do, the commit where your work left the main branch (`origin/HEAD`, `main` or `master`), or else the commit before the last one. The verdict always names the commit. If an agent commits its work and other files are still open, name the commit before the work with `--since`.
+**Skipped and changed tests.** Next to every verdict it lists the test files that were changed or deleted since the earlier commit, and how many tests were skipped, if your test tool says so. If fewer tests ran than at that commit, or more were skipped, it says that too: "1 test ran here. At 6588458, 2 tests ran." After a failure these numbers are known anyway. When all tests pass, finding them out takes one more run of your tests, and one more if the numbers differ. So it does that only when something changed that can leave tests out: lines gone from a test file, a word such as `skip` added, or test settings such as `conftest.py` or `package.json`. This never changes the verdict or the exit code; with `--json`, look at `notes`, `ran_before` and `tests_changed`.
+
+**What it compares with.** While there are changes that are not committed, your last commit. A file that git does not know and that is older than that commit is no change. When everything is committed, as many agents do, the commit where your work left the main branch (`origin/HEAD`, `main` or `master`), or else the commit before the last one. The verdict always names the commit. If an agent commits its work and other files are still open, name the commit before the work with `--since`.
 
 **When it does not compare.** First it runs the tests on a clean copy of your files as they are. If they behave differently there, the copy proves nothing, and it says that it does not know since when they fail. The same goes for projects without commits, with submodules, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. `node_modules` and `.venv` are copied along, unless they point back to your working files.
 
@@ -225,7 +227,7 @@ Exit code 1 is an error, such as a wrong option, and 130 means that you stopped 
 With `--json` the last line is the result:
 
 ```json
-{"type":"result","verdict":"no_good","reason":"…","check":"npm test","passed":12,"failed":["login › sends mail"],"failed_before":[],"passed_before":true,"output":[],"commit":"a1b2c3d Add login","commits_ago":0,"written":[],"sandbox":true,"seconds":4.2,"error":null}
+{"type":"result","verdict":"no_good","reason":"…","check":"npm test","passed":12,"failed":["login › sends mail"],"failed_before":[],"passed_before":true,"output":[],"commit":"a1b2c3d Add login","commits_ago":0,"skipped":0,"ran_before":13,"skipped_before":0,"notes":[],"tests_changed":[],"tests_deleted":[],"written":[],"sandbox":true,"seconds":4.2,"error":null}
 ```
 
 `verdict` is `touchdown`, `no_good`, `failed_before`, `no_call`, `stopped` or `error`. `passed_before` is `null` when nobody knows. `output` has a few lines when no test could be named.

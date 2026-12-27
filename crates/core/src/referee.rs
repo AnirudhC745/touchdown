@@ -78,10 +78,25 @@ pub struct Verdict {
     pub commit: Option<String>,
     /// How many commits it is before the newest one.
     pub commits_ago: Option<u64>,
+    pub skipped: Option<u32>,
+    /// How many tests ran and how many were skipped at that commit, if that was looked up.
+    pub before: Option<(u32, u32)>,
+    /// Facts to know next to the verdict: fewer tests ran, or more were skipped, than at that commit.
+    pub notes: Vec<String>,
+    /// Test files that are not as they were at that commit. New ones are not listed.
+    pub tests: Vec<TestFile>,
     /// Files of the project that the tests themselves wrote. Git does not ignore them.
     pub written: Vec<String>,
     pub boxed: bool,
     pub seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestFile {
+    pub name: String,
+    pub added: u32,
+    pub removed: u32,
+    pub deleted: bool,
 }
 
 impl Verdict {
@@ -97,6 +112,10 @@ impl Verdict {
             output: vec![],
             commit: None,
             commits_ago: None,
+            skipped: None,
+            before: None,
+            notes: vec![],
+            tests: vec![],
             written: vec![],
             boxed: false,
             seconds: 0.0,
@@ -132,7 +151,7 @@ pub fn call(
     let eyes = Eyes::new(&root, &place.base);
     let start = eyes.as_ref().ok().and_then(Eyes::open_files);
     let point = match &eyes {
-        Ok(e) => e.choose(since, start.as_ref().is_none_or(|s| !s.is_empty())),
+        Ok(e) => e.choose(since, start.as_ref().is_none_or(|s| e.is_work(s))),
         Err(e) => Err(e.clone()),
     };
     // A wrong name is a mistake in the command, not a verdict.
@@ -147,25 +166,44 @@ pub fn call(
         // A build alone is no test.
         None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
     };
+    let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
     let Some(line) = line else {
-        return Ok(Verdict::new(
-            Call::NoCall,
-            "There are no tests here that Touchdown knows how to run. If there are, say how: touchdown check \"npm test\"",
-        ));
+        return Ok(Verdict {
+            tests: looked.map_or(vec![], |t| t.files),
+            commit: eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.about(p)),
+            ..Verdict::new(
+                Call::NoCall,
+                "There are no tests here that Touchdown knows how to run. If there are, say how: touchdown check \"npm test\"",
+            )
+        });
     };
     let rules = router.config.read().unwrap().rules.clone();
     let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
-    let mut game = Game { router, ui, cancel, root, line, rules, boxed: o.sandbox, point, repeated: true };
+    let mut game = Game {
+        router,
+        ui,
+        cancel,
+        root,
+        line,
+        rules,
+        boxed: o.sandbox,
+        point,
+        repeated: true,
+        now: None,
+        then: None,
+    };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
+    if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
+        game.count(&mut place, eyes, &looked, &mut v);
+        v.tests = looked.files;
+    }
     if let (Some(old), Some(now)) = (&start, eyes.as_ref().ok().and_then(Eyes::open_files)) {
         v.written = now.into_iter().filter(|(p, time)| old.get(p) != Some(time)).map(|(p, _)| p).collect();
     }
-    if let (Ok(eyes), Ok(p), true) = (&eyes, &game.point, v.passed_before.is_some()) {
+    let compared = v.passed_before.is_some() || v.before.is_some() || !v.tests.is_empty();
+    if let (Ok(eyes), Ok(p), true) = (&eyes, &game.point, compared) {
         v.commits_ago = p.ago;
-        v.commit = eyes.word(&["log", "-1", "--format=%h %s", &p.commit]).map(|c| {
-            let c = crate::text::one_line(&redactor(&game.router, &game.root).clean(&c), 70);
-            if p.note.is_empty() { c } else { format!("{c} ({})", p.note) }
-        });
+        v.commit = eyes.about(p).map(|c| redactor(&game.router, &game.root).clean(&c));
     }
     if game.cancel.is_stopped() {
         v = Verdict::new(Call::Stopped, "Stopped. Nobody knows whether the tests pass.");
@@ -191,6 +229,9 @@ struct Game {
     point: Result<Point>,
     /// Every failure in the user's folder was seen twice.
     repeated: bool,
+    /// The counts in the user's folder, and at the commit.
+    now: Option<Checked>,
+    then: Option<Checked>,
 }
 
 /// One run of the check: what the agent's own check returns, and the counts.
@@ -254,6 +295,7 @@ impl Game {
                 "This computer has no sandbox, and running these tests without one was not allowed. `touchdown trust` allows it for this project.",
             );
         };
+        self.now = now.ended().then(|| now.counts.clone());
         let text = &now.check.text;
         if self.cancel.is_stopped() {
             return no_call("");
@@ -294,10 +336,10 @@ impl Game {
             return Ok(with(Verdict { failed: failed.clone(), ..Verdict::new(Call::NoCall, reason) }));
         }
         self.repeated = !now.check.hint.starts_with("This was one run");
-        let before = match (&self.point, eyes) {
+        let before = match (self.point.clone(), eyes) {
             (Ok(p), Some(eyes)) => {
                 self.ui.event(Event::Notice(format!("{} Comparing with {}.", fails(&failed), p.words)));
-                self.before(place, &now, eyes, p).unwrap_or_else(Before::Unknown)
+                self.before(place, &now, eyes, &p).unwrap_or_else(Before::Unknown)
             }
             (p, _) => Before::Unknown(p.as_ref().err().cloned().unwrap_or_default()),
         };
@@ -385,7 +427,7 @@ impl Game {
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
     /// trusted at all, then of the commit to compare with. Both copies differ only in what git tracks or would.
-    fn before(&self, place: &mut Place, now: &Run, eyes: &Eyes, point: &Point) -> Result<Before> {
+    fn before(&mut self, place: &mut Place, now: &Run, eyes: &Eyes, point: &Point) -> Result<Before> {
         let unknown = |s: &str| Ok(Before::Unknown(s.into()));
         let state = State::read(eyes, point)?;
         let failed: BTreeSet<&String> = now.check.failed.iter().collect();
@@ -399,7 +441,9 @@ impl Game {
             return unknown("the tests behave differently in a clean copy of your project");
         }
         let dir = place.copy(&self.root, &state, &self.cancel)?;
+        state.bring_kept(&self.root, &dir)?;
         let old = self.in_copy(place, &dir, &self.line)?;
+        self.then = old.ended().then(|| old.counts.clone());
         if old.check.ok {
             return Ok(match () {
                 _ if !old.counts.flaky.is_empty() => Before::Unknown("the tests are flaky there".into()),
@@ -438,6 +482,68 @@ impl Game {
         Ok(Before::Some(old.check.failed))
     }
 
+    /// Whether fewer tests ran than at the commit, or more were skipped. After a failure both runs are
+    /// there already. When all is well it costs one more run, so that happens only when something changed
+    /// that can leave tests out: lines gone from a test, a word such as `skip` added, or test settings.
+    fn count(&mut self, place: &mut Place, eyes: &Eyes, looked: &Looked, v: &mut Verdict) {
+        let Some(now) = self.now.clone() else { return };
+        v.skipped = now.skipped;
+        let (Some(here), Ok(point)) = (tally(&now), self.point.clone()) else { return };
+        let quiet = matches!(v.call, Call::Touchdown) || here.0 == 0;
+        if self.then.is_none() && !(looked.can_leave_out && quiet) {
+            return;
+        }
+        let checked = self.then.is_some();
+        match self.counted_there(place, eyes, &point, here) {
+            Ok(there) => {
+                v.before = Some(there);
+                if there.0 > here.0 || there.1 < here.1 {
+                    let tests = |n: u32| if n == 1 { "1 test".to_string() } else { format!("{n} tests") };
+                    let mut s = format!("{} ran here. At {}, {} ran.", tests(here.0), point.short, tests(there.0));
+                    if here.1 + there.1 > 0 {
+                        s += &format!(" Skipped or expected to fail: {} now, {} then.", here.1, there.1);
+                    }
+                    v.notes.push(s);
+                }
+            }
+            // After a failure the verdict says already what could not be compared.
+            Err(_) if checked => {}
+            Err(e) => v.notes.push(format!(
+                "Tests or their settings changed since {}. How many tests ran then could not be compared: {e}.",
+                point.short
+            )),
+        }
+    }
+
+    fn counted_there(
+        &mut self,
+        place: &mut Place,
+        eyes: &Eyes,
+        point: &Point,
+        here: (u32, u32),
+    ) -> Result<(u32, u32)> {
+        const SILENT: &str = "the output does not say how many tests ran";
+        if let Some(then) = &self.then {
+            return tally(then).ok_or(SILENT.into());
+        }
+        self.ui.event(Event::Notice(format!("Counting the tests of {}.", point.words)));
+        let state = State::read(eyes, point)?;
+        let dir = place.copy(&self.root, &state, &self.cancel)?;
+        state.bring_kept(&self.root, &dir)?;
+        let old = self.in_copy(place, &dir, &self.line)?;
+        let there = Some(&old).filter(|o| o.ended()).and_then(|o| tally(&o.counts)).ok_or(SILENT)?;
+        if there.0 > here.0 || there.1 < here.1 {
+            // A copy can run other tests than the user's folder does. Only the difference in the code counts.
+            let dir = place.copy(&self.root, &state, &self.cancel)?;
+            state.bring(&self.root, &dir)?;
+            let same = self.in_copy(place, &dir, &self.line)?;
+            if tally(&same.counts) != Some(here) {
+                return Err("the tests behave differently in a clean copy of your project".into());
+            }
+        }
+        Ok(there)
+    }
+
     fn in_copy(&self, place: &Place, dir: &Path, line: &str) -> Result<Run> {
         self.cancel.check().map_err(|e| e.message)?;
         let run = self.run(dir, &place.base.join("notes-copy"), line)?;
@@ -465,6 +571,13 @@ impl Game {
     }
 }
 
+/// How many tests gave a result, and how many were skipped.
+fn tally(c: &Checked) -> Option<(u32, u32)> {
+    let skipped = c.skipped.unwrap_or(0);
+    let known = c.passed.is_some() || !c.failed.is_empty() || skipped > 0;
+    known.then(|| (c.passed.unwrap_or(0) + c.failed.len() as u32, skipped))
+}
+
 fn passing(now: &Run) -> Verdict {
     let c = &now.counts;
     if !c.flaky.is_empty() {
@@ -486,8 +599,13 @@ fn passing(now: &Run) -> Verdict {
         };
     }
     let reason = match c.passed {
-        Some(1) => "1 test passes.".into(),
-        Some(n) => format!("{n} tests pass."),
+        Some(n) => {
+            let pass = if n == 1 { "1 test passes".into() } else { format!("{n} tests pass") };
+            match c.skipped {
+                None | Some(0) => format!("{pass}."),
+                Some(s) => format!("{pass}, {s} skipped or expected to fail."),
+            }
+        }
         None => "The check passes. It does not say how many tests ran.".to_string(),
     };
     Verdict { passed: c.passed, ..Verdict::new(Call::Touchdown, reason) }
@@ -707,6 +825,45 @@ const WANTS: &[&str] = &[
     "setup.cfg",
 ];
 
+/// Files that decide which tests run.
+const SETTINGS: &[&str] = &[
+    "conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "pyproject.toml",
+    "package.json",
+    "Cargo.toml",
+    "Makefile",
+    "go.mod",
+];
+
+fn is_setting(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let tool = ["jest.config.", "vitest.config.", "vite.config.", "vitest.workspace.", ".mocharc"];
+    SETTINGS.contains(&name) || tool.iter().any(|t| name.starts_with(t))
+}
+
+/// When a file was made or last written: the first and the last of these moments. With `strict` also
+/// when it was moved here. `None` when that cannot be known.
+fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
+    let m = fs::symlink_metadata(path).ok()?;
+    let (made, written) = (m.created().ok()?, m.modified().ok()?);
+    let mut last = made.max(written);
+    #[cfg(unix)]
+    if strict {
+        let changed = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
+        last = last.max(SystemTime::UNIX_EPOCH + Duration::from_secs(changed));
+    }
+    Some((made.min(written), last))
+}
+
+/// What happened to the tests since a commit.
+struct Looked {
+    files: Vec<TestFile>,
+    can_leave_out: bool,
+}
+
 /// Git with nothing from outside that could lead it to other files, and nothing downloaded.
 fn plain_git(dir: &Path) -> Command {
     let mut c = git::command(dir);
@@ -769,12 +926,82 @@ impl Eyes {
 
     /// The files that git calls changed or new, and when they were written.
     fn open_files(&self) -> Option<Open> {
-        let text = self.ask(&["status", "--porcelain", "--no-renames", "-z"]).ok()?;
+        let text = self.ask(&["status", "--porcelain", "--no-renames", "-uall", "-z"]).ok()?;
         let cargo = self.root.join("Cargo.toml").exists();
-        let files =
-            list(&text).filter_map(|l| l.get(3..)).filter(|p| !leftover(p, cargo) && package(p).is_none());
         let time = |p: &str| fs::symlink_metadata(self.root.join(p)).and_then(|m| m.modified()).ok();
-        Some(files.map(|p| (p.to_string(), time(p))).collect())
+        let files = list(&text).filter_map(|l| Some((l.get(3..)?, l.starts_with("??"))));
+        let files = files.filter(|(p, _)| !leftover(p, cargo) && package(p).is_none());
+        Some(files.map(|(p, new)| (p.to_string(), (time(p), new))).collect())
+    }
+
+    fn time(&self, commit: &str) -> Option<SystemTime> {
+        let secs = self.word(&["log", "-1", "--format=%ct", commit])?.parse().ok()?;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    /// Whether some of these files are newer than the last commit. A file that nobody ever added and
+    /// that was there before it is no open work.
+    fn is_work(&self, open: &Open) -> bool {
+        let Some(head) = self.time("HEAD") else { return true };
+        // Git keeps no parts of a second.
+        let old = |p: &String| {
+            times(&self.root.join(p), false).is_some_and(|t| t.1 < head + Duration::from_secs(1))
+        };
+        open.iter().any(|(p, (_, new))| !new || !old(p))
+    }
+
+    /// Names the commit in one line.
+    fn about(&self, p: &Point) -> Option<String> {
+        let c = crate::text::one_line(&self.word(&["log", "-1", "--format=%h %s", &p.commit])?, 70);
+        Some(if p.note.is_empty() { c } else { format!("{c} ({})", p.note) })
+    }
+
+    /// The test files that changed since then, and whether that can leave tests out.
+    fn tests(&self, point: &Point, open: Option<&Open>) -> Option<Looked> {
+        static MARK: OnceLock<Regex> = OnceLock::new();
+        let mark = MARK.get_or_init(|| {
+            Regex::new(r"(?i)skip|ignore|xfail|\btodo\b|\.only\b|\bx(it|describe|test)\b|\bf(it|describe)\b|pending|expected_?failure|disabled")
+                .expect("built-in pattern")
+        });
+        let how = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
+        let names = self.ask(&[&how[..], &["--name-status", "-z", &point.commit]].concat()).ok()?;
+        let mut files = vec![];
+        let mut can_leave_out = open.is_some_and(|o| o.keys().any(|p| is_setting(p)));
+        let mut parts = list(&names);
+        while let Some(kind) = parts.next() {
+            let old = parts.next()?;
+            let name = if kind.starts_with(['R', 'C']) { parts.next()? } else { old };
+            can_leave_out |= is_setting(old) || is_setting(name);
+            let (is_test, rust) = (results::is_test(old), old.ends_with(".rs"));
+            if kind == "A" || !is_test && !rust {
+                continue;
+            }
+            let args = [&how[..], &["-U0", &point.commit, "--", old, name]].concat();
+            let lines = changed_lines(&self.ask(&args).ok()?);
+            // In Rust the tests are often at the end of the code.
+            let start = match is_test {
+                true => Some(0),
+                false => self.ask(&["show", &format!("{}:{old}", point.commit)]).ok().and_then(|t| {
+                    t.lines().position(|l| l.contains("#[cfg(test)]") || l.trim() == "#[test]")
+                }),
+            };
+            let Some(start) = start else { continue };
+            let gone = lines.iter().filter(|l| !l.new && l.at > start).count();
+            let marked = lines
+                .iter()
+                .any(|l| l.new && mark.is_match(&l.text) && (is_test || l.text.contains("#[ignore")));
+            if !is_test && gone == 0 && !marked {
+                continue;
+            }
+            can_leave_out |= gone > 0 || marked || kind == "D";
+            files.push(TestFile {
+                name: name.into(),
+                added: lines.iter().filter(|l| l.new).count() as u32,
+                removed: lines.iter().filter(|l| !l.new).count() as u32,
+                deleted: kind == "D",
+            });
+        }
+        Some(Looked { files, can_leave_out })
     }
 
     fn point(&self, commit: &str, ago: Option<u64>, note: String, sure: bool) -> Point {
@@ -783,9 +1010,9 @@ impl Eyes {
             Some(0) => format!("your last commit, {short}"),
             Some(1) => format!("{short}, 1 commit ago"),
             Some(n) => format!("{short}, {n} commits ago"),
-            None => short,
+            None => short.clone(),
         };
-        Point { commit: commit.into(), words, ago, note, sure }
+        Point { commit: commit.into(), short, words, ago, note, sure }
     }
 
     fn ago(&self, commit: &str) -> Option<u64> {
@@ -828,6 +1055,7 @@ impl Eyes {
 #[derive(Clone)]
 struct Point {
     commit: String,
+    short: String,
     words: String,
     ago: Option<u64>,
     /// Why this one.
@@ -840,7 +1068,43 @@ fn list(text: &str) -> impl Iterator<Item = &str> {
     text.split('\0').filter(|s| !s.is_empty())
 }
 
-type Open = BTreeMap<String, Option<SystemTime>>;
+/// When each file was written, and whether git does not know it.
+type Open = BTreeMap<String, (Option<SystemTime>, bool)>;
+
+struct Line {
+    new: bool,
+    /// Its number, from 1, in the file that it is from.
+    at: usize,
+    text: String,
+}
+
+/// Reads a diff without context. The counts in its heads say which lines belong to a file.
+fn changed_lines(diff: &str) -> Vec<Line> {
+    static HEAD: OnceLock<Regex> = OnceLock::new();
+    let head = HEAD.get_or_init(|| {
+        Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").expect("built-in pattern")
+    });
+    let mut out = vec![];
+    let (mut old, mut new) = ((0, 0), (0, 0));
+    for l in diff.lines() {
+        if old.1 + new.1 == 0 {
+            if let Some(c) = head.captures(l) {
+                let n = |i: usize| c.get(i).map_or(1, |m| m.as_str().parse::<usize>().unwrap_or(0));
+                (old, new) = ((n(1), n(2)), (n(3), n(4)));
+            }
+            continue;
+        }
+        let (side, is_new) = match l.as_bytes().first() {
+            Some(b'-') if old.1 > 0 => (&mut old, false),
+            Some(b'+') if new.1 > 0 => (&mut new, true),
+            _ => continue,
+        };
+        out.push(Line { new: is_new, at: side.0, text: l[1..].into() });
+        side.0 += 1;
+        side.1 -= 1;
+    }
+    out
+}
 
 fn leftover(path: &str, cargo: bool) -> bool {
     path.split('/').any(|c| LEFTOVERS.contains(&c) || c.ends_with(".pyc") || cargo && c == "target")
@@ -859,7 +1123,10 @@ struct State {
     objects: PathBuf,
     /// Tracked files, and whether they are gone.
     changed: Vec<(String, bool)>,
+    /// Files that git does not know.
     new: Vec<String>,
+    /// Those of them that were there before the commit and did not change since, so they belong to it too.
+    kept: Vec<String>,
     packages: BTreeSet<String>,
     /// Why a test could fail in the last commit's copy although it passed there at the time.
     doubt: Option<String>,
@@ -897,14 +1164,8 @@ impl State {
             eyes.ask(&["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]).map_err(e)?;
 
         let cargo = root.join("Cargo.toml").exists();
-        let (mut new, mut packages, mut doubt) = (vec![], BTreeSet::new(), None);
-        let time: u64 = eyes
-            .ask(&["log", "-1", "--format=%ct", &commit])
-            .map_err(e)?
-            .trim()
-            .parse()
-            .map_err(|_| "that commit has no date")?;
-        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(time);
+        let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
+        let time = eyes.time(&commit).ok_or("that commit has no date")?;
         for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
             if let Some(folder) = package(p) {
                 packages.insert(folder);
@@ -915,12 +1176,15 @@ impl State {
             } else if p.ends_with('/') {
                 return Err("there is another git project inside this one".into());
             } else {
-                let made = fs::symlink_metadata(root.join(p)).and_then(|m| {
-                    let t = m.modified()?;
-                    Ok(m.created().map_or(t, |c| c.min(t)))
-                });
-                if made.map_or(true, |t| t < time) {
-                    doubt.get_or_insert(format!("the tests may need `{p}`, which is older than that commit"));
+                match times(&root.join(p), true) {
+                    Some((_, last)) if last < time => kept.push(p.to_string()),
+                    // Git keeps no parts of a second.
+                    Some((first, _)) if first >= time + Duration::from_secs(1) => {}
+                    _ => {
+                        doubt.get_or_insert(format!(
+                            "the tests may need `{p}`, and it is not clear whether it was there then"
+                        ));
+                    }
                 }
                 new.push(p.to_string());
             }
@@ -933,15 +1197,25 @@ impl State {
             doubt.get_or_insert("the packages that the project needs changed since then".into());
         }
         let objects = eyes.path("objects")?;
-        Ok(State { commit, objects, changed, new, packages, doubt })
+        Ok(State { commit, objects, changed, new, kept, packages, doubt })
     }
 
     /// Makes the copy of that commit equal to the user's files.
     fn bring(&self, root: &Path, copy: &Path) -> Result<()> {
-        let gone = self.changed.iter().filter(|c| c.1).map(|c| &c.0);
-        let there = self.changed.iter().filter(|c| !c.1).map(|c| &c.0).chain(&self.new);
+        let gone: Vec<&String> = self.changed.iter().filter(|c| c.1).map(|c| &c.0).collect();
+        let there = self.changed.iter().filter(|c| !c.1).map(|c| &c.0).chain(&self.new).collect();
+        self.put(root, copy, gone, there)
+    }
+
+    /// Adds what git did not know at that commit either.
+    fn bring_kept(&self, root: &Path, copy: &Path) -> Result<()> {
+        let free = |p: &&String| fs::symlink_metadata(copy.join(p)).is_err();
+        self.put(root, copy, vec![], self.kept.iter().filter(free).collect())
+    }
+
+    fn put(&self, root: &Path, copy: &Path, gone: Vec<&String>, there: Vec<&String>) -> Result<()> {
         let work = || -> std::io::Result<()> {
-            for p in gone {
+            for p in &gone {
                 inside(copy, p)?;
                 fs::remove_file(copy.join(p))?;
                 let mut dir = Path::new(p).parent();
@@ -951,7 +1225,7 @@ impl State {
                     dir = d.parent();
                 }
             }
-            for p in there {
+            for p in &there {
                 inside(copy, p)?;
                 let (from, to) = (root.join(p), copy.join(p));
                 if let Some(d) = to.parent() {
@@ -1199,5 +1473,21 @@ mod tests {
         assert!(a.len() == 3 && a.is_disjoint(&b), "{a:?}");
         let line = |n: u32| places(&format!("  location: '/w/a.test.js:{n}:1'"));
         assert!(line(3) == line(4) && line(3).len() == 1);
+    }
+
+    #[test]
+    fn reads_which_lines_changed() {
+        // A removed line that starts with `-- ` looks like the head of a file.
+        let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3 @@ fn a\n--- old\n-two\n+new\n@@ -9,0 +9,1 @@\n+more\n\\ No newline\n";
+        let l: Vec<_> = changed_lines(d).into_iter().map(|l| (l.new, l.at, l.text)).collect();
+        assert_eq!(
+            l,
+            [
+                (false, 3, "-- old".into()),
+                (false, 4, "two".into()),
+                (true, 3, "new".into()),
+                (true, 9, "more".into())
+            ]
+        );
     }
 }

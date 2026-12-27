@@ -119,6 +119,10 @@ pub fn verdict(r: &Result<Verdict, String>, since: Instant) {
         "type": "result", "verdict": v.call.name(), "reason": v.reason, "check": v.check,
         "passed": v.passed, "failed": v.failed, "failed_before": v.failed_before,
         "passed_before": v.passed_before, "output": v.output, "commit": v.commit, "commits_ago": v.commits_ago,
+        "skipped": v.skipped,
+        "ran_before": v.before.map(|b| b.0), "skipped_before": v.before.map(|b| b.1), "notes": v.notes,
+        "tests_changed": v.tests.iter().filter(|t| !t.deleted).map(|t| &t.name).collect::<Vec<_>>(),
+        "tests_deleted": v.tests.iter().filter(|t| t.deleted).map(|t| &t.name).collect::<Vec<_>>(),
         "written": v.written, "sandbox": v.boxed,
         "seconds": seconds(since), "error": null,
     }));
