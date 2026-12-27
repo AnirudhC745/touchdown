@@ -352,7 +352,7 @@ fn start(raw: Vec<String>) -> Res {
                 );
             } else {
                 std::fs::write(&path, a.words.join(" ")).map_err(|e| e.to_string())?;
-                println!("After every change, Touchdown will run: {}", a.words.join(" "));
+                println!("When it thinks it is done, Touchdown will run: {}", a.words.join(" "));
             }
             ok()
         }
