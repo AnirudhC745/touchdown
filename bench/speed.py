@@ -9,7 +9,7 @@ compare them: their runs alternate, so other work on the computer slows both ali
 
 The project is changed (its .brain folder is made anew, one file is touched), so give it a copy.
 """
-import argparse, fcntl, http.server, json, os, pathlib, pty, random, select, shutil, statistics, struct, subprocess, sys, tempfile, termios, threading, time
+import argparse, fcntl, http.server, json, os, pathlib, pty, random, re, select, shutil, statistics, struct, subprocess, sys, tempfile, termios, threading, time
 
 script = []  # what the model says next
 came = []  # when each request arrived
@@ -103,6 +103,48 @@ def window(binary, env, cwd, answer):
     return used.ru_utime + used.ru_stime, used.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
 
 
+def footprint(pid):
+    """What a program holds now, and the most it ever held, in MiB. As macOS counts it, or Linux."""
+    if sys.platform == "darwin":
+        text = subprocess.run(["vmmap", "-summary", str(pid)], capture_output=True, text=True).stdout
+        found = re.search(r"Physical footprint:\s+([\d.]+)([KMG])\s+Physical footprint \(peak\):\s+([\d.]+)([KMG])", text).groups()
+        size = lambda n, unit: float(n) * {"K": 1 / 1024, "M": 1, "G": 1024}[unit]
+        return size(*found[:2]), size(*found[2:])
+    text = pathlib.Path(f"/proc/{pid}/status").read_text()
+    return tuple(int(re.search(name + r":\s+(\d+)", text)[1]) / 1024 for name in ("VmRSS", "VmHWM"))
+
+
+def held(binary, env, cwd, says):
+    """Opens the app in a project, and asks for something if `says` is not empty. Returns what `footprint` does once it is idle."""
+    script[:] = says
+    came.clear(), sent.clear()
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(cwd)
+        os.execve(binary, [binary, "-m", "work:test-model", "--check", ""], env)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+
+    def draw(seconds, done=lambda: False):
+        end = time.time() + seconds
+        while time.time() < end and not done():
+            if select.select([fd], [], [], 0.05)[0]:
+                os.read(fd, 65536)
+
+    draw(4)
+    if says:
+        os.write(fd, b"go")
+        draw(0.2)
+        os.write(fd, b"\r")
+        draw(120, lambda: len(sent) >= len(says))
+        draw(6)
+        assert len(sent) == len(says), "no answer: does the project ask for trust when it opens?"
+    used = footprint(pid)
+    os.kill(pid, 9)
+    os.close(fd)
+    os.waitpid(pid, 0)
+    return used
+
+
 def conversation(folder, id, size):
     """A saved conversation of about this many bytes."""
     r = random.Random(1)
@@ -171,6 +213,13 @@ def main():
                     keep("map, nothing changed: MiB", t[2])
                     some.write_bytes(some.read_bytes() + b"\n")
                     keep("map, one file changed: s", timed([b, "brain"], env, repo)[0])
+                if wanted("held"):
+                    shutil.rmtree(repo / ".brain", ignore_errors=True)
+                    works = [("search", {"pattern": o.word}), ("find_symbol", {"name": o.word}), "done"]
+                    for name, says in (("first start", []), ("later start", []), ("after a search and find_symbol", works)):
+                        now, most = held(b, env, repo, says)
+                        keep(f"held, {name}: MiB", now)
+                        keep(f"held, {name}, at most: MiB", most)
                 if wanted("tools"):
                     says = [("search", {"pattern": "nothing_has_this_name"}), ("search", {"pattern": o.word}), ("search", {"pattern": r"fn \w+_utf8\w*\("}), ("search", {"pattern": "Copyright", "ignore_case": True}), ("find_symbol", {"name": o.word}), ("list_files", {"glob": "**/*.toml"}), "done"]
                     t, gaps = ask(b, env, repo, says)

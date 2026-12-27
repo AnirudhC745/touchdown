@@ -42,5 +42,15 @@ The first part of every request stays the same from call to call, so providers t
 | | |
 |---|---|
 | Program | under 15 MB |
-| One session | under 20 MB of memory |
+| One session | under 20 MB of memory in a project of up to 5,000 files |
 | Key press to screen | under 10 ms |
+
+The map of the project takes most of the memory, so larger projects need more. Measured on a Mac with an M6 chip, with the app open and after one search and one `find_symbol`:
+
+| Files in the project | Memory | The first time, while the map is made |
+|---|---|---|
+| 310 | 6 MB | 6 MB |
+| 5,300 | 13 MB | 15 MB |
+| 33,000 | 68 MB | 84 MB |
+
+A long conversation adds to this. Measure it yourself with `python3 bench/speed.py target/release/touchdown --only held --repo <a copy of a project>`.
