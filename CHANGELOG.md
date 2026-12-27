@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Large projects need less than half the memory: with 33,000 files about 60 MB instead of 125 MB
 - Finds the tests of Haskell projects with Stack or Cabal, and the `test` recipe of a `justfile`. Thanks to @MonikaDvorackova
 - The map of a project knows Terraform and Dart. Thanks to @MonikaDvorackova
 
