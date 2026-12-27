@@ -163,6 +163,15 @@ fn real(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// Only places that the administrator fills, the last one on NixOS. This program guards all others, so
+/// `PATH` and the environment have no say: a project can change both.
+fn bwrap(top: &Path) -> Option<PathBuf> {
+    ["usr/bin/bwrap", "bin/bwrap", "usr/local/bin/bwrap", "run/current-system/sw/bin/bwrap"]
+        .iter()
+        .map(|p| top.join(p))
+        .find(|p| p.exists())
+}
+
 /// A command that runs `argv` inside the limits, or `None` if this system has no sandbox.
 pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
     if cfg!(target_os = "macos") {
@@ -170,10 +179,7 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
         c.arg("-p").arg(mac_profile(limits)).args(argv);
         Some(c)
     } else if cfg!(target_os = "linux") {
-        let bwrap = ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"]
-            .iter()
-            .find(|p| Path::new(p).exists())?;
-        let mut c = Command::new(bwrap);
+        let mut c = Command::new(bwrap(Path::new("/"))?);
         c.args(linux_args(limits)).args(argv);
         Some(c)
     } else {
@@ -317,6 +323,32 @@ mod tests {
         let limits = Limits::project(&std::env::temp_dir(), false, false);
         assert!(own_secrets(&Home::default_path()).iter().all(|p| limits.hide.contains(p)));
         std::fs::remove_dir_all(&home.0).unwrap();
+    }
+
+    #[test]
+    fn bubblewrap_is_found_on_nixos_too() {
+        let top = std::env::temp_dir().join(format!("td-bwrap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let file = |p: &str| {
+            std::fs::create_dir_all(top.join(p).parent().unwrap()).unwrap();
+            std::fs::write(top.join(p), "").unwrap();
+        };
+        // Places that people and projects fill do not count.
+        file("home/me/.nix-profile/bin/bwrap");
+        file("project/bin/bwrap");
+        assert_eq!(bwrap(&top), None);
+        file("nix/store/1-bubblewrap/bin/bwrap");
+        for (to, at) in [
+            ("../nix/store/2-system", "run/current-system"),
+            ("../../1-bubblewrap/bin", "nix/store/2-system/sw/bin"),
+        ] {
+            std::fs::create_dir_all(top.join(at).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, top.join(at)).unwrap();
+        }
+        assert_eq!(bwrap(&top), Some(top.join("run/current-system/sw/bin/bwrap")));
+        file("usr/bin/bwrap");
+        assert_eq!(bwrap(&top), Some(top.join("usr/bin/bwrap")));
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
