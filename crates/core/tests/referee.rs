@@ -633,3 +633,29 @@ fn submodules_come_along_while_they_stay_the_same() {
     let v = judge(&b, "sh check.sh");
     assert!(v.call == Call::NoGood && v.reason.contains("a git submodule changed"), "{v:?}");
 }
+
+#[test]
+fn a_lock_file_that_git_ignores_belongs_to_the_packages() {
+    // Libraries in Rust often do not commit it, and without internet cargo cannot make a new one.
+    let check = "test -f Cargo.lock || exit 1\n[ \"$(cat code)\" = good ] && echo '1 passed in 0.01s' && exit\n\
+                 echo 'FAILED test_a.py::test_code'\nexit 1\n";
+    let b = bed(&[(".gitignore", "Cargo.lock\n"), ("readme", ""), ("check.sh", check), ("code", "good\n")]);
+    put(&b, "Cargo.lock", "1");
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    git(&b.project, &["commit", "-qam", "bad"]);
+    put(&b, "readme", "more");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+}
+
+#[test]
+fn an_early_stop_is_not_called_fewer_tests() {
+    let two = "echo 'test result: ok. 5 passed; 0 failed; 0 ignored'\necho 'test result: ok. 3 passed; 0 failed; 0 ignored'\n";
+    let one = "echo 'a::b --- FAILED'; echo 'test result: FAILED. 4 passed; 1 failed; 0 ignored'\necho 'error: test failed, to rerun pass `--lib`'; exit 101\n";
+    let b = bed(&[("check.sh", two)]);
+    put(&b, "check.sh", one);
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.passed_before, v.notes.len()), (Call::NoGood, Some(true), 0), "{v:?}");
+}

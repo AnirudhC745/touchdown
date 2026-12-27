@@ -588,7 +588,7 @@ impl Game {
 /// How many tests gave a result, and how many were skipped.
 fn tally(c: &Checked) -> Option<(u32, u32)> {
     // Without the number of failures nobody knows how many ran.
-    if c.cut || !c.ok && c.broken.is_none() {
+    if c.cut || c.early || !c.ok && c.broken.is_none() {
         return None;
     }
     let (skipped, ran) = (c.skipped.unwrap_or(0), c.passed.unwrap_or(0) + c.broken.unwrap_or(0));
@@ -703,6 +703,8 @@ fn says_fail(text: &str) -> bool {
     let count = concat!(
         r"(?im)\b[1-9]\d* (tests? )?(failing|failures?|failed|errors? during collection)\b",
         r"|\b(failed|failures|errors)[:=] ?[1-9]|# fail [1-9]|ℹ fail [1-9]",
+        // All there is when a test takes the whole program down.
+        r"|test failed, to rerun pass",
     );
     broken_code(text) || finds(&COUNT, count, text)
 }
@@ -792,6 +794,9 @@ fn lacks(text: &str) -> Option<String> {
 
 /// Installed packages. Git ignores them, but nothing runs without them.
 const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
+
+const LOCKS: &[&str] =
+    &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock"];
 
 /// Leftovers that change no test.
 const LEFTOVERS: &[&str] = &[
@@ -1143,6 +1148,8 @@ struct State {
     /// Those of them that were there before the commit and did not change since, so they belong to it too.
     kept: Vec<String>,
     packages: BTreeSet<String>,
+    /// Notes of exact package versions that git ignores. They belong to the packages.
+    locks: Vec<String>,
     /// Git submodules with files in them, at the same commit then and now.
     modules: BTreeSet<String>,
     /// Why a test could fail in the last commit's copy although it passed there at the time.
@@ -1198,12 +1205,15 @@ impl State {
 
         let cargo = root.join("Cargo.toml").exists();
         let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
+        let mut locks = vec![];
         let time = eyes.time(&commit).ok_or("that commit has no date")?;
         for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
             if let Some(folder) = package(p) {
                 packages.insert(folder);
             } else if leftover(p, cargo) {
                 // Made again when it is needed.
+            } else if !is_new && LOCKS.contains(&p.rsplit('/').next().unwrap_or(p)) {
+                locks.push(p.to_string());
             } else if !is_new || is_secret_file(Path::new(p)) {
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
@@ -1230,20 +1240,21 @@ impl State {
             doubt.get_or_insert("the packages that the project needs changed since then".into());
         }
         let objects = eyes.path("objects")?;
-        Ok(State { commit, objects, changed, new, kept, packages, modules, doubt })
+        Ok(State { commit, objects, changed, new, kept, packages, locks, modules, doubt })
     }
 
     /// Makes the copy of that commit equal to the user's files.
     fn bring(&self, root: &Path, copy: &Path) -> Result<()> {
         let gone: Vec<&String> = self.changed.iter().filter(|c| c.1).map(|c| &c.0).collect();
         let there = self.changed.iter().filter(|c| !c.1).map(|c| &c.0).chain(&self.new).collect();
-        self.put(root, copy, gone, there)
+        self.put(root, copy, gone, there)?;
+        self.put(root, copy, vec![], self.locks.iter().collect())
     }
 
     /// Adds what git did not know at that commit either.
     fn bring_kept(&self, root: &Path, copy: &Path) -> Result<()> {
         let free = |p: &&String| fs::symlink_metadata(copy.join(p)).is_err();
-        self.put(root, copy, vec![], self.kept.iter().filter(free).collect())
+        self.put(root, copy, vec![], self.kept.iter().chain(&self.locks).filter(free).collect())
     }
 
     fn put(&self, root: &Path, copy: &Path, gone: Vec<&String>, there: Vec<&String>) -> Result<()> {
@@ -1502,6 +1513,7 @@ mod tests {
             "Tests:       1 failed, 2 skipped, 3 total",
             "  10 passing (1ms)",
             "test result: FAILED. 0 passed; 2 failed; 0 ignored",
+            "test result: ok. 0 passed; 0 failed; 0 ignored\nthread caused non-unwinding panic. aborting.\nerror: test failed, to rerun pass `--test a`",
             "error[E0425]: cannot find value\n --> src/lib.rs:1:2",
             "",
         ] {

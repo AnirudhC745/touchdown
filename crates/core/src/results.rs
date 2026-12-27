@@ -24,6 +24,9 @@ pub struct Checked {
     /// The output was so long that a part of it was not read.
     #[serde(skip)]
     pub cut: bool,
+    /// It stopped at a failure, so some tests did not run.
+    #[serde(skip)]
+    pub early: bool,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
@@ -285,8 +288,8 @@ fn failed(text: &str) -> Vec<String> {
             r"^(?:(?:FAILED|ERROR|SUBFAILED[(\[].*[)\]]) (?P<pytest>\S+?::.+?)(?: - .*)?",
             r"|(?:FAIL|ERROR): (?P<unittest>\S+) \(.*\).*",
             r"|\s*--- FAIL: (?P<go>\S+) \(.*",
-            r"|test (?P<cargo>\S+) (?:- should panic )?\.\.\. FAILED",
-            r"|(?P<quiet>\S+) --- FAILED",
+            r"|test (?P<cargo>\S.*?) (?:- should panic )?\.\.\. FAILED",
+            r"|(?P<quiet>\S.*?) --- FAILED",
             r"|\s*● (?P<jest>\S.* › .+)",
             r"|\s*FAIL\s+(?P<vitest>\S+ > .+?)",
             r"|\s*not ok \d+ - (?P<tap>.+?)(?: # .*)?",
@@ -341,6 +344,13 @@ fn places(text: &str) -> Vec<String> {
     out
 }
 
+/// Cargo runs no more test programs after one that fails, and other tools can be asked to do the same.
+fn stopped_early(text: &str) -> bool {
+    let cargo = text.contains("test failed, to rerun pass");
+    let all = text.contains(" target failed:") || text.contains(" targets failed:");
+    cargo && !all || text.contains("! stopping after ")
+}
+
 /// The exit code decides; the text only adds details.
 pub fn read(ok: bool, text: &str) -> Checked {
     let (failed, places, broken) = match ok {
@@ -354,6 +364,7 @@ pub fn read(ok: bool, text: &str) -> Checked {
         failed,
         places,
         broken,
+        early: !ok && stopped_early(text),
         time: crate::session::now(),
         ..Checked::default()
     }
@@ -505,6 +516,8 @@ mod tests {
             assert_eq!(read(false, text).broken, Some(n), "{text}");
         }
         assert_eq!(read(false, "Killed\n").broken, None);
+        let one = "error: test failed, to rerun pass `--lib`\n";
+        assert!(read(false, one).early && !read(false, &format!("{one}error: 1 target failed:\n")).early);
     }
 
     #[test]
@@ -567,6 +580,12 @@ mod tests {
                 vec!["bad"],
             ),
             ("cargo -q", "a::bad --- FAILED\n", None, vec!["a::bad"]),
+            (
+                "cargo, an example in the docs",
+                "src/lib.rs - Either<L,R>::is_left (line 233) --- FAILED\ntest src/lib.rs - b (line 2) ... FAILED\ntest result: FAILED. 59 passed; 2 failed; 0 ignored\n",
+                Some(59),
+                vec!["src/lib.rs - Either<L,R>::is_left (line 233)", "src/lib.rs - b (line 2)"],
+            ),
             (
                 "go",
                 "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/big (0.00s)\nFAIL\nFAIL\tx 0.1s\n",
