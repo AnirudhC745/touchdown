@@ -278,12 +278,13 @@ pub(crate) fn stream(url: String, headers: Vec<(String, String)>, body: String) 
             let _ = tx.send(Line::Failed(e));
             return;
         }
-        let mut line = String::new();
+        let mut line = vec![];
         loop {
             line.clear();
-            let msg = match reader.read_line(&mut line) {
+            let msg = match reader.read_until(b'\n', &mut line) {
                 Ok(0) => Line::End,
-                Ok(_) => match line.trim_end().strip_prefix("data:") {
+                // One broken letter must not cost an answer that is already paid for.
+                Ok(_) => match String::from_utf8_lossy(&line).trim_end().strip_prefix("data:") {
                     Some(d) => Line::Data(d.trim_start().to_string()),
                     None => Line::Other,
                 },
