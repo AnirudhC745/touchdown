@@ -21,3 +21,14 @@ toml.workspace = true
 [[bin]]
 name = "touchdown"
 path = "src/main.rs"
+
+# For `cargo binstall`: our release files are not named after Rust's targets.
+[package.metadata.binstall]
+bin-dir = "{ bin }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides]
+aarch64-apple-darwin.pkg-url = "{ repo }/releases/download/v{ version }/touchdown-darwin-arm64.tar.gz"
+x86_64-apple-darwin.pkg-url = "{ repo }/releases/download/v{ version }/touchdown-darwin-x64.tar.gz"
+aarch64-unknown-linux-musl.pkg-url = "{ repo }/releases/download/v{ version }/touchdown-linux-arm64.tar.gz"
+x86_64-unknown-linux-musl.pkg-url = "{ repo }/releases/download/v{ version }/touchdown-linux-x64.tar.gz"

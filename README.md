@@ -21,6 +21,7 @@ npm install -g @deepvariance/touchdown
 bun install -g --trust @deepvariance/touchdown
 brew install deepvariance/tap/touchdown
 mise use -g github:deepvariance/touchdown      # mise waits a day before it takes a new release
+cargo binstall --git https://github.com/deepvariance/touchdown touchdown-cli
 ```
 
 It runs on macOS and Linux. On Windows, use it [inside WSL](docs/windows.md).
