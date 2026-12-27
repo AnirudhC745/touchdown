@@ -236,6 +236,31 @@ fn detects_just() {
 }
 
 #[test]
+fn detects_haskell() {
+    let t = temp("haskell");
+    const SUITE: &str = "name: app\nTest-Suite unit\n";
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("stack.yaml", ""), ("app.cabal", "name: app\n")], None),
+        (&[("stack.yaml", ""), ("app.cabal", SUITE)], Some("stack test")),
+        (&[("stack.yaml", ""), ("package.yaml", "tests:\n  unit:\n")], Some("stack test")),
+        (&[("app.cabal", SUITE)], Some("cabal test all")),
+        (&[("cabal.project", ""), ("lib/lib.cabal", SUITE)], Some("cabal test all")),
+        (&[("app.cabal", "description:\n  no\n  test-suite yet\n")], None),
+        (&[("bindings/haskell/app.cabal", SUITE)], None),
+        (&[("Makefile", "test:\n"), ("app.cabal", SUITE)], Some("make test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
