@@ -4,31 +4,86 @@
 use crate::config::Home;
 use crate::safety::tidy;
 use crate::{Result, hooks, mcp, skills};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::hash::Hasher;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Stable content hash of files and folders.
+/// Reads files and folders for a fingerprint, in a fixed order. Links are followed, but no folder is read twice.
+struct Reader<'a> {
+    put: &'a mut dyn FnMut(&[u8]),
+    /// Folders that were read, by their real place, and when.
+    seen: HashMap<PathBuf, u64>,
+    files: usize,
+    bytes: u64,
+}
+
+/// More than this is not compared at every start: a link may lead to the whole disk.
+const MOST_FILES: usize = 100_000;
+const MOST_BYTES: u64 = 1 << 30;
+const MOST_LEVELS: usize = 100;
+
+impl Reader<'_> {
+    /// `name` is the path below the start, `at` where to read it. `None` if something had to be left out.
+    fn add(&mut self, name: &Path, at: &Path, level: usize) -> Option<()> {
+        self.files = self.files.checked_sub(1)?;
+        (self.put)(name.to_string_lossy().as_bytes());
+        let about = match fs::metadata(at) {
+            Ok(m) => m,
+            // A link to nothing, or to itself. Nobody can open it either.
+            Err(e)
+                if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                    || e.raw_os_error() == Some(libc::ELOOP) =>
+            {
+                return Some(());
+            }
+            Err(_) => return None,
+        };
+        if about.is_dir() {
+            // Names below the real place stay short, however many links led here.
+            let real = at.canonicalize().ok()?;
+            if let Some(n) = self.seen.get(&real) {
+                // No file is this long, so this cannot be taken for one.
+                (self.put)(&u64::MAX.to_le_bytes());
+                (self.put)(&n.to_le_bytes());
+                return Some(());
+            }
+            self.seen.insert(real.clone(), self.seen.len() as u64);
+            if level == MOST_LEVELS {
+                return None;
+            }
+            let list: std::io::Result<Vec<_>> =
+                fs::read_dir(&real).ok()?.map(|e| e.map(|e| e.file_name())).collect();
+            let mut list = list.ok()?;
+            list.sort();
+            for e in list.iter().filter(|e| *e != ".git" && *e != "__pycache__") {
+                self.add(&name.join(e), &real.join(e), level + 1)?;
+            }
+        } else if about.is_file() {
+            self.bytes = self.bytes.checked_sub(about.len())?;
+            let b = fs::read(at).ok()?;
+            (self.put)(&(b.len() as u64).to_le_bytes());
+            (self.put)(&b);
+        }
+        Some(())
+    }
+}
+
+/// Stable content hash of files and folders. Empty if there is too much to read or something cannot be
+/// read: `Trust` never accepts that.
 pub fn fingerprint(paths: &[&Path]) -> String {
+    fingerprint_within(paths, MOST_FILES, MOST_BYTES)
+}
+
+fn fingerprint_within(paths: &[&Path], files: usize, bytes: u64) -> String {
     #[allow(deprecated)]
     let mut hashers = [std::hash::SipHasher::new_with_keys(1, 2), std::hash::SipHasher::new_with_keys(3, 4)];
-    fn add(p: &Path, base: &Path, put: &mut dyn FnMut(&[u8])) {
-        put(p.strip_prefix(base).unwrap_or(p).to_string_lossy().as_bytes());
-        if p.is_dir() {
-            let mut list: Vec<_> =
-                fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
-            list.sort();
-            for e in list.iter().filter(|e| !e.ends_with(".git") && !e.ends_with("__pycache__")) {
-                add(e, base, put);
-            }
-        } else if let Some(b) = p.is_file().then(|| fs::read(p).ok()).flatten() {
-            put(&(b.len() as u64).to_le_bytes());
-            put(&b);
-        }
-    }
-    for p in paths.iter().filter(|p| p.exists()) {
-        add(p, p, &mut |b| hashers.iter_mut().for_each(|h| h.write(b)));
+    let mut put = |b: &[u8]| hashers.iter_mut().for_each(|h| h.write(b));
+    let mut r = Reader { put: &mut put, seen: HashMap::new(), files, bytes };
+    let whole = paths.iter().filter(|p| p.exists()).all(|p| r.add(Path::new(""), p, 0).is_some());
+    if !whole {
+        return String::new();
     }
     hashers.iter().map(|h| format!("{:016x}", h.finish())).collect()
 }
@@ -38,7 +93,11 @@ fn fingerprint_named(files: &BTreeMap<String, PathBuf>) -> String {
     #[allow(deprecated)]
     let mut hashers = [std::hash::SipHasher::new_with_keys(1, 2), std::hash::SipHasher::new_with_keys(3, 4)];
     for (name, p) in files.iter().filter(|(_, p)| p.exists()) {
-        let part = format!("{}:{name}{}", name.len(), fingerprint(&[p]));
+        let print = fingerprint(&[p]);
+        if print.is_empty() {
+            return print;
+        }
+        let part = format!("{}:{name}{print}", name.len());
         hashers.iter_mut().for_each(|h| h.write(part.as_bytes()));
     }
     hashers.iter().map(|h| format!("{:016x}", h.finish())).collect()
@@ -123,6 +182,9 @@ pub fn fingerprint_text(s: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
+/// Why something cannot be accepted.
+pub const TOO_MUCH: &str = "Not accepted, because the files cannot all be checked: there are too many, a link leads to a large folder, or some cannot be read.";
+
 pub struct Trust<'a>(pub &'a Home);
 
 impl Trust<'_> {
@@ -134,10 +196,13 @@ impl Trust<'_> {
     }
 
     pub fn has(&self, name: &str, print: &str) -> bool {
-        self.all().get(name).is_some_and(|p| p == print)
+        !print.is_empty() && self.all().get(name).is_some_and(|p| p == print)
     }
 
     pub fn set(&self, name: &str, print: Option<&str>) -> Result<()> {
+        if print == Some("") {
+            return Err(TOO_MUCH.into());
+        }
         let mut all = self.all();
         match print {
             Some(p) => all.insert(name.into(), p.into()),
@@ -159,6 +224,7 @@ pub const INSTRUCTIONS: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 /// What a project would add to the agent, for the user to accept or not.
 pub struct ProjectExtras {
     pub name: String,
+    /// Empty if the files cannot all be checked. Then the project cannot be accepted.
     pub print: String,
     pub summary: Vec<String>,
 }
@@ -200,6 +266,113 @@ pub fn extras_of(root: &Path, base: &Path) -> Option<ProjectExtras> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("td-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// What people accepted before stays accepted.
+    #[test]
+    fn the_fingerprint_of_a_plain_folder_stays_the_same() {
+        let d = folder("print-same");
+        for f in ["a/one.txt", "a/b/two.sh", "a/.git/config", "a/__pycache__/x.pyc", "a-b/three", "z"] {
+            fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            fs::write(d.join(f), f).unwrap();
+        }
+        fs::create_dir(d.join("k")).unwrap();
+        fs::write(d.join("k/four"), "4").unwrap();
+        symlink("z", d.join("other")).unwrap();
+        symlink("nowhere", d.join("lost")).unwrap();
+        fs::write(d.join("empty"), "").unwrap();
+        let elsewhere = folder("print-elsewhere");
+        fs::rename(d.join("k"), elsewhere.join("k")).unwrap();
+        symlink(elsewhere.join("k"), d.join("link")).unwrap();
+        assert_eq!(fingerprint(&[&d]), "ed2ea2f8141449fc72253280cfe18ec5");
+        assert_eq!(
+            fingerprint(&[&d.join("z"), &d.join("a"), &d.join("missing")]),
+            "65228accac06e208afef893b196f4c8a"
+        );
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    fn links_in_circles_hide_no_change() {
+        let d = folder("print-circles");
+        let n = 40;
+        for i in 0..=n {
+            fs::create_dir(d.join(i.to_string())).unwrap();
+        }
+        // Each folder leads twice to the next one and once back to the first.
+        for i in 0..n {
+            for name in ["x", "y"] {
+                symlink(format!("../{}", i + 1), d.join(format!("{i}/{name}"))).unwrap();
+            }
+            symlink("../0", d.join(format!("{i}/back"))).unwrap();
+        }
+        let last = d.join(format!("{n}/last"));
+        fs::write(&last, "one").unwrap();
+        let first = d.join("0");
+        let before = fingerprint(&[&first]);
+        assert!(!before.is_empty());
+        assert_eq!(before, fingerprint(&[&first]));
+        fs::write(&last, "two").unwrap();
+        assert_ne!(before, fingerprint(&[&first]));
+        // Where a link leads counts too, also when the folder was read before.
+        fs::write(&last, "one").unwrap();
+        fs::remove_file(d.join("5/back")).unwrap();
+        symlink("../1", d.join("5/back")).unwrap();
+        assert_ne!(before, fingerprint(&[&first]));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_checked_whole_is_never_accepted() {
+        let d = folder("print-whole");
+        let (many, deep, big, shut) = (d.join("many"), d.join("deep"), d.join("big"), d.join("shut"));
+        for p in [&many, &deep, &big, &shut] {
+            fs::create_dir(p).unwrap();
+        }
+        for i in 0..9 {
+            fs::write(many.join(i.to_string()), "1234").unwrap();
+        }
+        // The folder counts as well.
+        assert!(!fingerprint_within(&[&many], 10, 36).is_empty());
+        assert_eq!(fingerprint_within(&[&many], 9, 36), "");
+        assert_eq!(fingerprint_within(&[&many], 10, 35), "");
+
+        fs::create_dir_all(deep.join("d/".repeat(MOST_LEVELS - 1))).unwrap();
+        assert!(!fingerprint(&[&deep]).is_empty());
+        fs::create_dir_all(deep.join("d/".repeat(MOST_LEVELS))).unwrap();
+        assert_eq!(fingerprint(&[&deep]), "");
+
+        // Takes no room on the disk.
+        fs::File::create(big.join("file")).unwrap().set_len(MOST_BYTES + 1).unwrap();
+        assert_eq!(fingerprint(&[&big]), "");
+
+        let closed = shut.join("file");
+        fs::write(&closed, "x").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        // An administrator can read it anyway.
+        assert_eq!(fingerprint(&[&shut]).is_empty(), fs::read(&closed).is_err());
+
+        let root = d.join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("AGENTS.md"), "x").unwrap();
+        assert!(!project_extras(&root).unwrap().print.is_empty());
+        symlink(&deep, root.join(".touchdown")).unwrap();
+        let x = project_extras(&root).unwrap();
+        assert_eq!(x.print, "");
+        let home = Home(d.join("home"));
+        assert!(Trust(&home).set(&x.name, Some(&x.print)).is_err());
+        home.write_private("trust.json", &format!("{{\"{}\": \"\"}}", x.name)).unwrap();
+        assert!(!Trust(&home).has(&x.name, &x.print));
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn finds_the_files_that_a_command_names() {

@@ -10,7 +10,7 @@ use touchdown_core::fetch::Found;
 use touchdown_core::ideas::{Facts, Idea};
 use touchdown_core::results::Checked;
 use touchdown_core::session::{Saved, Session};
-use touchdown_core::trust::{Trust, project_extras};
+use touchdown_core::trust::{TOO_MUCH, Trust, project_extras};
 use touchdown_core::ui::Status;
 use touchdown_core::{
     Agent, Answer, Event, Home, Mode, Options, Outcome, Question, Router, Ui, config, parallel,
@@ -111,6 +111,13 @@ fn make(router: &Arc<Router>, cancel: &Cancel, link: &Arc<Link>, o: Options) -> 
 pub fn trust(home: &Home, root: &Path, ui: &dyn Ui) -> Result<bool, String> {
     if let Some(x) = project_extras(root) {
         let trust = Trust(home);
+        if x.print.is_empty() {
+            // A yes could not be tied to what is there.
+            ui.event(Event::Notice(format!(
+                "This project's own instructions, tools, hooks and skills are off. {TOO_MUCH}"
+            )));
+            return Ok(false);
+        }
         if !trust.has(&x.name, &x.print) {
             let q = Question {
                 title: "Do you trust this project?".into(),
@@ -313,4 +320,42 @@ pub fn describe(p: &parallel::Piece) -> (bool, String) {
 
 pub fn next_mode(m: Mode) -> Mode {
     m.next()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Says yes to everything and counts.
+    #[derive(Default)]
+    struct Yes(std::sync::Mutex<(usize, Vec<String>)>);
+
+    impl Ui for Yes {
+        fn event(&self, e: Event) {
+            if let Event::Notice(t) = e {
+                self.0.lock().unwrap().1.push(t);
+            }
+        }
+        fn ask(&self, _: &Question) -> Answer {
+            self.0.lock().unwrap().0 += 1;
+            Answer::Yes
+        }
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_checked_opens_but_stays_off() {
+        let d = std::env::temp_dir().join(format!("td-worker-trust-{}", std::process::id()));
+        let (home, root) = (Home(d.join("home")), d.join("app"));
+        std::fs::create_dir_all(root.join(".touchdown")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "x").unwrap();
+        let ui = Yes::default();
+        assert_eq!(trust(&home, &root, &ui), Ok(true));
+        assert_eq!(trust(&home, &root, &ui), Ok(true));
+        assert_eq!(ui.0.lock().unwrap().0, 1);
+        std::fs::create_dir_all(root.join(".touchdown").join("d/".repeat(150))).unwrap();
+        assert_eq!(trust(&home, &root, &ui), Ok(false));
+        let seen = ui.0.lock().unwrap();
+        assert!(seen.0 == 1 && seen.1.len() == 1 && seen.1[0].contains(TOO_MUCH), "{:?}", seen.1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
