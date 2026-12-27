@@ -330,13 +330,7 @@ impl Agent {
             && check == touchdown_brain::build_command(&root);
         let media = router.tensorfactory().key.is_some();
         let brief = if o.brief { brain.brief(7000) } else { "(not available)\n".into() };
-        let mut keys: Vec<String> = router
-            .connected()
-            .iter()
-            .filter_map(|id| Some(router.provider(id).ok()?.key?.expose().into()))
-            .collect();
-        keys.extend(router.tensorfactory().key.map(|k| k.expose().to_string()));
-        let redactor = Redactor::new(&root, keys);
+        let redactor = redactor(&router, &root);
         let fresh = redactor.clean(&prompt::system(&prompt::Parts {
             root: &root,
             brief: &brief,
@@ -1423,6 +1417,17 @@ impl Agent {
         };
         self.tools.router.complete(t, &req, &self.tools.cancel, &mut |_| {})
     }
+}
+
+/// Knows the user's keys and what the project keeps in `.env`.
+pub(crate) fn redactor(router: &Router, root: &Path) -> Redactor {
+    let mut keys: Vec<String> = router
+        .connected()
+        .iter()
+        .filter_map(|id| Some(router.provider(id).ok()?.key?.expose().into()))
+        .collect();
+    keys.extend(router.tensorfactory().key.map(|k| k.expose().to_string()));
+    Redactor::new(root, keys)
 }
 
 /// The command that checks a project: the user's own choice, its tests, or at least its build.

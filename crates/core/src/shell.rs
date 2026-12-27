@@ -8,9 +8,14 @@ use touchdown_models::Cancel;
 
 const KEEP_START: usize = 12_000;
 const KEEP_END: usize = 24_000;
+/// Test results can stand anywhere in a long output.
+const KEEP_WHOLE: usize = 8_000_000;
 
 pub struct Output {
+    /// The start and the end, if it is long.
     pub text: String,
+    /// All of it, or `None` if even that is too long.
+    pub whole: Option<String>,
     /// `None` when it was stopped.
     pub code: Option<i32>,
     pub timed_out: bool,
@@ -22,10 +27,19 @@ struct Kept {
     start: Vec<u8>,
     end: Vec<u8>,
     dropped: usize,
+    whole: Vec<u8>,
+    /// There was more than `whole`.
+    more: bool,
 }
 
 impl Kept {
     fn push(&mut self, mut b: &[u8]) {
+        self.more |= self.whole.len() + b.len() > KEEP_WHOLE;
+        if self.more {
+            self.whole = vec![];
+        } else {
+            self.whole.extend_from_slice(b);
+        }
         let room = KEEP_START.saturating_sub(self.start.len()).min(b.len());
         self.start.extend_from_slice(&b[..room]);
         b = &b[room..];
@@ -109,8 +123,9 @@ pub fn run(
     }
     // Also when nothing holds the pipe: a program that writes to a file would go on unseen.
     stop(child.id());
-    let text = kept.lock().unwrap().text();
-    Ok(Output { text, code, timed_out, took: started.elapsed() })
+    let kept = std::mem::take(&mut *kept.lock().unwrap());
+    let whole = (!kept.more).then(|| String::from_utf8_lossy(&kept.whole).into_owned());
+    Ok(Output { text: kept.text(), whole, code, timed_out, took: started.elapsed() })
 }
 
 fn stop(group: u32) {
@@ -161,6 +176,9 @@ mod tests {
         assert!(o.timed_out && o.took < Duration::from_secs(2));
         let o = sh("yes | head -c 1000000", 5000);
         assert!(o.text.len() < 40_000 && o.text.contains("left out"));
+        assert_eq!(o.whole.unwrap().len(), 1_000_000);
+        let o = sh("yes | head -c 9000000", 5000);
+        assert!(o.whole.is_none() && o.text.len() < 40_000);
         let o = sh("sleep 30 & echo started", 5000);
         assert!(o.text.contains("started") && o.took < Duration::from_secs(2));
         assert_eq!(plain("\x1b[31mred\x1b[0m\n10%\r20%\rdone\r\n"), "red\ndone\n");

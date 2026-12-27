@@ -36,6 +36,10 @@ Touchdown: a coding agent for your terminal. Give it a goal; it codes, tests and
   touchdown acp                  work inside an editor such as Zed
   touchdown undo                 take back the last change
   touchdown parallel \"a\" \"b\"     several agents at once, merged safely
+  touchdown ref                  whoever wrote the code: run this project's tests and give a
+                                 verdict. No model, no key. Exit code 0: TOUCHDOWN, all tests
+                                 pass. 2: NO GOOD, tests fail. 3: they failed before the
+                                 work too. 4: NO CALL, the tests cannot tell
 
 Models
   touchdown login [provider]     add a provider: TensorFactory, ChatGPT, Anthropic, Ollama
@@ -72,10 +76,11 @@ Options for a task
       --mode <mode>     auto (default), ask, or plan
       --check <cmd>     check command for this run; \"\" for none
       --limit <usd>     stop at this cost
+      --since <commit>  compare with this commit (with ref)
   -C <folder>           work in another folder
       --session <id>    continue a conversation (with run); \"last\" for the newest
-      --json            one JSON object per line (with run)
-  -q, --quiet           only the answer (with run)
+      --json            one JSON object per line (with run and ref)
+  -q, --quiet           only the answer (with run and ref)
   -y, --yes             skip price questions for media
   -V, --version         show the version
 ";
@@ -139,6 +144,7 @@ fn start(raw: Vec<String>) -> Res {
     let known = matches!(
         command.as_str(),
         "run"
+            | "ref"
             | "resume"
             | "undo"
             | "parallel"
@@ -179,6 +185,7 @@ fn start(raw: Vec<String>) -> Res {
     a.words.remove(0);
     match command.as_str() {
         "run" => run(router, o, &a),
+        "ref" => referee(router, o, &a),
         "acp" => {
             acp::run(home, config);
             ok()
@@ -425,7 +432,43 @@ fn app(router: Arc<Router>, o: Options, first: Option<String>) -> Res {
     ok()
 }
 
+/// Runs the project's tests and says what they prove.
+fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
+    if let Some(w) = a.words.first() {
+        return Err(format!(
+            "`touchdown ref` takes no words, such as `{w}`. For another check: touchdown ref --check \"npm test\""
+        ));
+    }
+    let since = std::time::Instant::now();
+    let cancel = Cancel::default();
+    // A closed window must not leave the copy of the project behind either.
+    stop_on(&cancel, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+    let ui: Arc<dyn Ui> = match a.has("json") {
+        true => Arc::new(json::Json::default()),
+        false => touchdown_tui::verdict::watch(a.has("quiet")),
+    };
+    let v = touchdown_core::referee::call(router, ui.clone(), cancel, &o, a.get("since"));
+    // Clears its line.
+    drop(ui);
+    if a.has("json") {
+        json::verdict(&v, since);
+        return Ok(v.map_or(ExitCode::FAILURE, |v| ExitCode::from(v.call.code())));
+    }
+    let v = v?;
+    let cols = match std::io::stdout().is_terminal() {
+        true => crossterm::terminal::size().map_or(80, |s| s.0 as usize),
+        false => 80,
+    };
+    let card = touchdown_tui::verdict::card(&v, cols).join("\n") + "\n";
+    let _ = std::io::stdout().write_all(card.as_bytes());
+    Ok(ExitCode::from(v.call.code()))
+}
+
 fn stop_on_ctrl_c(cancel: &Cancel) {
+    stop_on(cancel, &[libc::SIGINT]);
+}
+
+fn stop_on(cancel: &Cancel, signals: &[i32]) {
     // The first Ctrl+C stops cleanly; a second one ends the program.
     static STOP: std::sync::OnceLock<Cancel> = std::sync::OnceLock::new();
     let _ = STOP.set(cancel.clone());
@@ -437,8 +480,10 @@ fn stop_on_ctrl_c(cancel: &Cancel) {
             c.stop();
         }
     }
-    unsafe {
-        libc::signal(libc::SIGINT, on as *const () as usize);
+    for s in signals {
+        unsafe {
+            libc::signal(*s, on as *const () as usize);
+        }
     }
 }
 

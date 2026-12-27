@@ -1,0 +1,1589 @@
+//! `touchdown ref`: runs the project's own tests and says what they prove, without any model.
+//!
+//! A wrong verdict is worse than none. So failures count as new only if the same tests passed at an earlier
+//! commit, and as old only if they failed there and nothing else can explain it.
+
+use crate::agent::{check_of, redactor};
+use crate::config::{Mode, project_root};
+use crate::hooks::Hooks;
+use crate::redact::is_secret_file;
+use crate::results::{self, Check, Checked};
+use crate::rules::Rules;
+use crate::text::move_paths;
+use crate::tools::{Setup, Tools};
+use crate::ui::{Event, Ui};
+use crate::{Options, Result, Router, git, shell};
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+use touchdown_brain::Brain;
+use touchdown_models::Cancel;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// All tests pass. Whether the work is right is another question.
+    Touchdown,
+    /// Tests fail, and nothing says that they failed before.
+    NoGood,
+    /// Every test that fails also failed at the commit before the work.
+    FailedBefore,
+    /// The tests say nothing about the code.
+    NoCall,
+    Stopped,
+}
+
+impl Call {
+    pub fn name(self) -> &'static str {
+        match self {
+            Call::Touchdown => "touchdown",
+            Call::NoGood => "no_good",
+            Call::FailedBefore => "failed_before",
+            Call::NoCall => "no_call",
+            Call::Stopped => "stopped",
+        }
+    }
+
+    /// The exit code. 1 is for errors, such as a wrong option.
+    pub fn code(self) -> u8 {
+        match self {
+            Call::Touchdown => 0,
+            Call::NoGood => 2,
+            Call::FailedBefore => 3,
+            Call::NoCall => 4,
+            Call::Stopped => 130,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Verdict {
+    pub call: Call,
+    /// One to three sentences.
+    pub reason: String,
+    pub check: Option<String>,
+    pub passed: Option<u32>,
+    /// What fails and is not known to have failed at that commit.
+    pub failed: Vec<String>,
+    /// What fails and failed at that commit too.
+    pub failed_before: Vec<String>,
+    /// Whether the check, or the tests in `failed`, passed at that commit. `None` when nobody knows.
+    pub passed_before: Option<bool>,
+    /// A few lines of the output, when no test could be named.
+    pub output: Vec<String>,
+    /// The commit that the verdict compares with: its short id and first line, and why this one.
+    pub commit: Option<String>,
+    /// How many commits it is before the newest one.
+    pub commits_ago: Option<u64>,
+    pub skipped: Option<u32>,
+    /// How many tests ran and how many were skipped at that commit, if that was looked up.
+    pub before: Option<(u32, u32)>,
+    /// Facts to know next to the verdict: fewer tests ran, or more were skipped, than at that commit.
+    pub notes: Vec<String>,
+    /// Test files that are not as they were at that commit. New ones are not listed.
+    pub tests: Vec<TestFile>,
+    /// Files of the project that the tests themselves wrote. Git does not ignore them.
+    pub written: Vec<String>,
+    pub boxed: bool,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestFile {
+    pub name: String,
+    pub added: u32,
+    pub removed: u32,
+    pub deleted: bool,
+}
+
+impl Verdict {
+    fn new(call: Call, reason: impl Into<String>) -> Verdict {
+        Verdict {
+            call,
+            reason: reason.into(),
+            check: None,
+            passed: None,
+            failed: vec![],
+            failed_before: vec![],
+            passed_before: None,
+            output: vec![],
+            commit: None,
+            commits_ago: None,
+            skipped: None,
+            before: None,
+            notes: vec![],
+            tests: vec![],
+            written: vec![],
+            boxed: false,
+            seconds: 0.0,
+        }
+    }
+}
+
+/// What the last commit says about a failure.
+#[derive(Debug, PartialEq)]
+enum Before {
+    /// The whole check passed there.
+    Passed,
+    /// These failed there too. All others passed.
+    Some(Vec<String>),
+    /// The same files pass in a clean copy, so the code alone is not the reason.
+    OnlyHere,
+    Unknown(String),
+}
+
+/// Runs the check of the project around `o.dir`. Uses `dir`, `check` and `sandbox` of the options.
+/// `since` names the commit to compare with.
+pub fn call(
+    router: Arc<Router>,
+    ui: Arc<dyn Ui>,
+    cancel: Cancel,
+    o: &Options,
+    since: Option<&str>,
+) -> Result<Verdict> {
+    let began = Instant::now();
+    let root = project_root(&o.dir)?;
+    let mut place = Place::new()?;
+    // Looked at before the tests run: what they write themselves is no work.
+    let eyes = Eyes::new(&root, &place.base);
+    let start = eyes.as_ref().ok().and_then(Eyes::open_files);
+    let point = match &eyes {
+        Ok(e) => e.choose(since, start.as_ref().is_none_or(|s| e.is_work(s))),
+        Err(e) => Err(e.clone()),
+    };
+    // A wrong name is a mistake in the command, not a verdict.
+    if let (Some(_), Err(e)) = (since, &point) {
+        return Err(format!("--since: {e}"));
+    }
+    let brain = Brain::visit(&root, &router.home().0, &place.base.join("notes"))
+        .map_err(|e| format!("the project's settings could not be read: {e}"))?;
+    let set = brain.dir().join("check").exists();
+    let line = match &o.check {
+        Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
+        // A build alone is no test.
+        None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
+    };
+    let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
+    let Some(line) = line else {
+        return Ok(Verdict {
+            tests: looked.map_or(vec![], |t| t.files),
+            commit: eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.about(p)),
+            ..Verdict::new(
+                Call::NoCall,
+                "There are no tests here that Touchdown knows how to run. If there are, say how: touchdown check \"npm test\"",
+            )
+        });
+    };
+    let rules = router.config.read().unwrap().rules.clone();
+    let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+    let mut game = Game {
+        router,
+        ui,
+        cancel,
+        root,
+        line,
+        rules,
+        boxed: o.sandbox,
+        point,
+        repeated: true,
+        same_tests: looked.as_ref().is_some_and(|l| l.same),
+        now: None,
+        then: None,
+    };
+    let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
+    if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
+        game.count(&mut place, eyes, &looked, &mut v);
+        v.tests = looked.files;
+    }
+    if let (Some(old), Some(now)) = (&start, eyes.as_ref().ok().and_then(Eyes::open_files)) {
+        v.written = now.into_iter().filter(|(p, time)| old.get(p) != Some(time)).map(|(p, _)| p).collect();
+    }
+    let compared = v.passed_before.is_some() || v.before.is_some() || !v.tests.is_empty();
+    if let (Ok(eyes), Ok(p), true) = (&eyes, &game.point, compared) {
+        v.commits_ago = p.ago;
+        v.commit = eyes.about(p).map(|c| redactor(&game.router, &game.root).clean(&c));
+    }
+    if game.cancel.is_stopped() {
+        v = Verdict::new(Call::Stopped, "Stopped. Nobody knows whether the tests pass.");
+    }
+    Ok(Verdict {
+        check: Some(redactor(&game.router, &game.root).clean(&game.line)),
+        boxed: game.boxed,
+        seconds: began.elapsed().as_secs_f64(),
+        ..v
+    })
+}
+
+struct Game {
+    router: Arc<Router>,
+    ui: Arc<dyn Ui>,
+    cancel: Cancel,
+    /// The user's folder.
+    root: PathBuf,
+    line: String,
+    rules: Rules,
+    boxed: bool,
+    /// What to compare with, or why there is nothing.
+    point: Result<Point>,
+    /// Every failure in the user's folder was seen twice.
+    repeated: bool,
+    /// No test changed since the commit.
+    same_tests: bool,
+    /// The counts in the user's folder, and at the commit.
+    now: Option<Checked>,
+    then: Option<Checked>,
+}
+
+/// One run of the check: what the agent's own check returns, and the counts.
+struct Run {
+    check: Check,
+    counts: Checked,
+}
+
+impl Run {
+    /// It ran to its end, and says something.
+    fn ended(&self) -> bool {
+        !self.check.unknown() && self.counts.time > 0
+    }
+}
+
+impl Game {
+    /// The agent's tools for one folder, only to run the check with all their rules.
+    fn tools(&self, root: &Path, notes: &Path, line: &str) -> Result<Tools> {
+        let mut brain = Brain::visit(root, &self.router.home().0, notes).map_err(|e| e.to_string())?;
+        if !self.rules.protect.is_empty() {
+            // The sandbox locks what the user protects, and patterns need the list of files.
+            brain.refresh().map_err(|e| e.to_string())?;
+        }
+        Tools::new(Setup {
+            root: root.into(),
+            brain,
+            router: self.router.clone(),
+            redactor: redactor(&self.router, &self.root),
+            ui: self.ui.clone(),
+            cancel: self.cancel.clone(),
+            mode: Arc::new(RwLock::new(Mode::Auto)),
+            crew: false,
+            lead: None,
+            skills: vec![],
+            servers: vec![],
+            plugins: vec![],
+            check: Some(line.into()),
+            builds: false,
+            undo: None,
+            media: false,
+            hooks: Hooks { list: vec![], session: String::new().into(), root: root.into() },
+            rules: self.rules.clone(),
+            // The answer to "without a sandbox?" belongs to the user's folder, also in a copy.
+            base: self.root.clone(),
+            boxed: self.boxed,
+            outside: false,
+        })
+    }
+
+    fn run(&self, root: &Path, notes: &Path, line: &str) -> Result<Option<Run>> {
+        let mut tools = self.tools(root, notes, line)?;
+        tools.apart = root != self.root;
+        let Some(check) = tools.run_check() else { return Ok(None) };
+        let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();
+        Ok(Some(Run { check, counts }))
+    }
+
+    fn judge(&mut self, place: &mut Place, eyes: Option<&Eyes>) -> Result<Verdict> {
+        let no_call = |why: &str| Ok(Verdict::new(Call::NoCall, why));
+        let Some(now) = self.run(&self.root, &place.base.join("notes"), &self.line)? else {
+            return no_call(
+                "This computer has no sandbox, and running these tests without one was not allowed. `touchdown trust` allows it for this project.",
+            );
+        };
+        self.now = now.ended().then(|| now.counts.clone());
+        let text = &now.check.text;
+        if self.cancel.is_stopped() {
+            return no_call("");
+        }
+        if now.check.timed_out {
+            let minutes = self.router.config.read().unwrap().check_minutes;
+            return no_call(&format!(
+                "Time ran out: the tests did not finish in {minutes} minutes. Allow more with `check_minutes` in config.toml."
+            ));
+        }
+        if now.check.missing {
+            return Ok(Verdict {
+                output: end_of(text),
+                ..Verdict::new(Call::NoCall, "A program that the tests need is not installed.")
+            });
+        }
+        let jvm = self.line.contains("gradlew test") || self.line.starts_with("mvn ");
+        if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
+            return no_call("No tests ran.");
+        }
+        if now.check.ok {
+            return Ok(passing(&now));
+        }
+        let failed = now.check.failed.clone();
+        let with = |v: Verdict| Verdict {
+            passed: now.counts.passed,
+            output: if failed.is_empty() { end_of(text) } else { vec![] },
+            ..v
+        };
+        if !now.ended() {
+            return Ok(with(Verdict::new(
+                Call::NoCall,
+                "The tests were cut off before they ended, and we cannot tell why.",
+            )));
+        }
+        if let Some(why) = outside(text) {
+            let reason = format!("{why}, and they fail. That says nothing about the code.");
+            return Ok(with(Verdict { failed: failed.clone(), ..Verdict::new(Call::NoCall, reason) }));
+        }
+        self.repeated = !now.check.hint.starts_with("This was one run");
+        let before = match (self.point.clone(), eyes) {
+            (Ok(p), Some(eyes)) => {
+                self.ui.event(Event::Notice(format!("{} Comparing with {}.", fails(&failed), p.words)));
+                self.before(place, &now, eyes, &p).unwrap_or_else(Before::Unknown)
+            }
+            (p, _) => Before::Unknown(p.as_ref().err().cloned().unwrap_or_default()),
+        };
+        Ok(with(self.decide(&now, before)))
+    }
+
+    fn decide(&self, now: &Run, before: Before) -> Verdict {
+        let (text, all) = (&now.check.text, now.check.failed.clone());
+        let what = fails(&all);
+        let there = self.point.as_ref().map_or("", |p| &p.words);
+        // Why nobody can blame the code, unless the last commit shows that it did better.
+        let excuse = if let Some(p) = lacks(text) {
+            Some(format!("{p}."))
+        } else if all.is_empty() && !says_fail(text) {
+            Some("The check fails, but its output does not say that a test failed.".into())
+        } else {
+            None
+        };
+        match before {
+            Before::OnlyHere => Verdict {
+                failed: all,
+                ..Verdict::new(
+                    Call::NoCall,
+                    format!(
+                        "{what} They pass in a clean copy of the same files, so something that git does not track makes the difference, or they are flaky."
+                    ),
+                )
+            },
+            Before::Passed => Verdict {
+                failed: all,
+                passed_before: Some(true),
+                ..Verdict::new(
+                    Call::NoGood,
+                    format!(
+                        "{what} At {there}, {} passed.",
+                        if now.check.failed.is_empty() { "it" } else { "the same check" }
+                    ),
+                )
+            },
+            Before::Some(old) => {
+                let (old, new): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| old.contains(f));
+                if !new.is_empty() {
+                    let more = match old.len() {
+                        0 => String::new(),
+                        n => format!(" {n} more failed there too."),
+                    };
+                    let that = if new.len() == 1 { "1 test fails" } else { "tests fail" };
+                    let n = if new.len() == 1 { String::new() } else { format!("{} ", new.len()) };
+                    return Verdict {
+                        reason: format!("{n}{that} that passed at {there}.{more}"),
+                        failed: new,
+                        failed_before: old,
+                        passed_before: Some(true),
+                        ..Verdict::new(Call::NoGood, "")
+                    };
+                }
+                if let Some(e) = excuse {
+                    return Verdict { failed: old, ..Verdict::new(Call::NoCall, e) };
+                }
+                Verdict {
+                    reason: format!(
+                        "{what} {} at {there}, too, so do not blame the changes since then.",
+                        if old.len() == 1 { "It failed" } else { "They failed" }
+                    ),
+                    failed_before: old,
+                    passed_before: Some(false),
+                    ..Verdict::new(Call::FailedBefore, "")
+                }
+            }
+            Before::Unknown(why) => match excuse {
+                Some(e) => Verdict { failed: all, ..Verdict::new(Call::NoCall, e) },
+                None => {
+                    let once = if self.repeated { "" } else { " This was one run, so they may be flaky." };
+                    let reason = match &self.point {
+                        Ok(_) => format!(
+                            "{what} We compared with {there}, but do not know since when: {why}.{once}"
+                        ),
+                        Err(_) => format!("{what} We do not know since when: {why}.{once}"),
+                    };
+                    Verdict { failed: all, ..Verdict::new(Call::NoGood, reason) }
+                }
+            },
+        }
+    }
+
+    /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
+    /// trusted at all, then of the commit to compare with. Both copies differ only in what git tracks or would.
+    fn before(&mut self, place: &mut Place, now: &Run, eyes: &Eyes, point: &Point) -> Result<Before> {
+        let unknown = |s: &str| Ok(Before::Unknown(s.into()));
+        let state = State::read(eyes, point)?;
+        let failed: BTreeSet<&String> = now.check.failed.iter().collect();
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+        state.bring(&self.root, &dir)?;
+        let same = self.in_copy(place, &dir, &self.line)?;
+        if same.check.ok {
+            return Ok(Before::OnlyHere);
+        }
+        if !same.ended() || same.check.failed.iter().collect::<BTreeSet<_>>() != failed {
+            return unknown("the tests behave differently in a clean copy of your project");
+        }
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+        state.bring_kept(&self.root, &dir)?;
+        let old = self.in_copy(place, &dir, &self.line)?;
+        self.then = old.ended().then(|| old.counts.clone());
+        if old.check.ok {
+            return Ok(match () {
+                _ if !old.counts.flaky.is_empty() => Before::Unknown("the tests are flaky there".into()),
+                _ if no_tests(&old.check.text, old.counts.passed) => {
+                    Before::Unknown("there were no tests then".into())
+                }
+                _ => Before::Passed,
+            });
+        }
+        if !old.ended() || no_tests(&old.check.text, old.counts.passed) {
+            return unknown("the tests did not run to their end there");
+        }
+        if failed.is_empty() || old.check.failed.is_empty() {
+            return unknown("the check fails there too, but it does not name the same tests");
+        }
+        let new: Vec<String> =
+            now.check.failed.iter().filter(|f| !old.check.failed.contains(f)).cloned().collect();
+        // The same tests ran at both, and each failure has a name.
+        let (a, b) = (&same.counts, &old.counts);
+        let all_ran = self.same_tests
+            && tally(a).is_some()
+            && tally(a) == tally(b)
+            && b.broken == Some(old.check.failed.len() as u32);
+        if !new.is_empty() && !all_ran && !self.passed_there(place, &dir, &new)? {
+            return unknown("other tests failed there, and these may not have run");
+        }
+        if new.len() < failed.len() {
+            if !point.sure && new.is_empty() {
+                return Ok(Before::Unknown(
+                    "it is the same one commit earlier, which may be part of the same work. Name an older commit with --since".into(),
+                ));
+            }
+            // Failing there can have other reasons than the code, so nothing else may explain it.
+            if let Some(why) = &state.doubt {
+                return unknown(why);
+            }
+            // Pytest names the file and the class with each test.
+            let full = failed.iter().all(|f| f.contains(".py::"));
+            if !full && (same.counts.cut || same.counts.places.iter().any(|p| !old.counts.places.contains(p)))
+            {
+                return unknown("tests with the same names failed there, but perhaps others");
+            }
+        }
+        Ok(Before::Some(old.check.failed))
+    }
+
+    /// Whether fewer tests ran than at the commit, or more were skipped. After a failure both runs are
+    /// there already. When all is well it costs one more run, so that happens only when something changed
+    /// that can leave tests out: lines gone from a test, a word such as `skip` added, or test settings.
+    fn count(&mut self, place: &mut Place, eyes: &Eyes, looked: &Looked, v: &mut Verdict) {
+        let Some(now) = self.now.clone() else { return };
+        v.skipped = now.skipped;
+        let (Some(here), Ok(point)) = (tally(&now), self.point.clone()) else { return };
+        let quiet = matches!(v.call, Call::Touchdown) || here.0 == 0;
+        if self.then.is_none() && !(looked.can_leave_out && quiet) {
+            return;
+        }
+        let checked = self.then.is_some();
+        match self.counted_there(place, eyes, &point, here) {
+            Ok(there) => {
+                v.before = Some(there);
+                if there.0 > here.0 || there.1 < here.1 {
+                    let tests = |n: u32| if n == 1 { "1 test".to_string() } else { format!("{n} tests") };
+                    let mut s = format!("{} ran here. At {}, {} ran.", tests(here.0), point.short, tests(there.0));
+                    if here.1 + there.1 > 0 {
+                        s += &format!(" Skipped or expected to fail: {} now, {} then.", here.1, there.1);
+                    }
+                    v.notes.push(s);
+                }
+            }
+            // After a failure the verdict says already what could not be compared.
+            Err(_) if checked => {}
+            Err(e) => v.notes.push(format!(
+                "Tests or their settings changed since {}. How many tests ran then could not be compared: {e}.",
+                point.short
+            )),
+        }
+    }
+
+    fn counted_there(
+        &mut self,
+        place: &mut Place,
+        eyes: &Eyes,
+        point: &Point,
+        here: (u32, u32),
+    ) -> Result<(u32, u32)> {
+        const SILENT: &str = "the output does not say how many tests ran";
+        if let Some(then) = &self.then {
+            return tally(then).ok_or(SILENT.into());
+        }
+        self.ui.event(Event::Notice(format!("Counting the tests of {}.", point.words)));
+        let state = State::read(eyes, point)?;
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+        state.bring_kept(&self.root, &dir)?;
+        let old = self.in_copy(place, &dir, &self.line)?;
+        let there = Some(&old).filter(|o| o.ended()).and_then(|o| tally(&o.counts)).ok_or(SILENT)?;
+        if there.0 > here.0 || there.1 < here.1 {
+            // A copy can run other tests than the user's folder does. Only the difference in the code counts.
+            let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+            state.bring(&self.root, &dir)?;
+            let same = self.in_copy(place, &dir, &self.line)?;
+            if tally(&same.counts) != Some(here) {
+                return Err("the tests behave differently in a clean copy of your project".into());
+            }
+        }
+        Ok(there)
+    }
+
+    fn in_copy(&self, place: &Place, dir: &Path, line: &str) -> Result<Run> {
+        self.cancel.check().map_err(|e| e.message)?;
+        let line = move_paths(line, &self.root, dir);
+        let run = self.run(dir, &place.base.join("notes-copy"), &line)?;
+        self.cancel.check().map_err(|e| e.message)?;
+        run.ok_or("the tests could not run in a copy".into())
+    }
+
+    /// Whether exactly these tests ran and passed. A test that is not there must not count as passed.
+    fn passed_there(&self, place: &Place, dir: &Path, tests: &[String]) -> Result<bool> {
+        let Some(line) = results::only(&self.line, tests) else { return Ok(false) };
+        if line.starts_with("go ") {
+            // Without `-v` it does not say which tests ran.
+            let text = self.in_copy(place, dir, &format!("{line} -v"))?.check.text;
+            let ran = |t: &String| {
+                text.lines().any(|l| {
+                    l.trim_start()
+                        .strip_prefix("--- PASS: ")
+                        .is_some_and(|r| r.split_whitespace().next() == Some(t.as_str()))
+                })
+            };
+            return Ok(tests.iter().all(ran));
+        }
+        let r = self.in_copy(place, dir, &line)?;
+        Ok(r.check.ok && r.counts.flaky.is_empty() && r.counts.passed == Some(tests.len() as u32))
+    }
+}
+
+/// How many tests gave a result, and how many were skipped.
+fn tally(c: &Checked) -> Option<(u32, u32)> {
+    // Without the number of failures nobody knows how many ran.
+    if c.cut || c.early || !c.ok && c.broken.is_none() {
+        return None;
+    }
+    let (skipped, ran) = (c.skipped.unwrap_or(0), c.passed.unwrap_or(0) + c.broken.unwrap_or(0));
+    (c.passed.is_some() || ran + skipped > 0).then_some((ran, skipped))
+}
+
+fn passing(now: &Run) -> Verdict {
+    let c = &now.counts;
+    if !c.flaky.is_empty() {
+        return Verdict {
+            failed: c.flaky.clone(),
+            passed: c.passed,
+            ..Verdict::new(
+                Call::NoCall,
+                "Flaky: these failed once and passed when the same code was tested again.",
+            )
+        };
+    }
+    // Something like `test || true` hides the exit code.
+    let named = results::read(false, &now.check.text).failed;
+    if !named.is_empty() {
+        return Verdict {
+            failed: named,
+            ..Verdict::new(Call::NoCall, "The check reports success, but its output names tests that failed.")
+        };
+    }
+    let reason = match c.passed {
+        Some(n) => {
+            let pass = if n == 1 { "1 test passes".into() } else { format!("{n} tests pass") };
+            match c.skipped {
+                None | Some(0) => format!("{pass}."),
+                Some(s) => format!("{pass}, {s} skipped or expected to fail."),
+            }
+        }
+        None => "The check passes. It does not say how many tests ran.".to_string(),
+    };
+    Verdict { passed: c.passed, ..Verdict::new(Call::Touchdown, reason) }
+}
+
+fn fails(failed: &[String]) -> String {
+    match failed.len() {
+        0 => "The check fails.".into(),
+        1 => "1 test fails.".into(),
+        n => format!("{n} tests fail."),
+    }
+}
+
+/// The lines that say most when no test has a name: compiler errors, or else the end.
+fn end_of(text: &str) -> Vec<String> {
+    static ERROR: OnceLock<Regex> = OnceLock::new();
+    let error = ERROR.get_or_init(|| Regex::new(r"^\s*(error\b|-->|\w*Error:)").expect("built-in pattern"));
+    let found = |fits: &dyn Fn(&str) -> bool| -> Vec<String> {
+        text.lines().filter(|l| fits(l)).take(4).map(|l| crate::text::one_line(l, 200)).collect()
+    };
+    let mut errors: Vec<String> = results::problems(text).into_iter().map(|p| p.1).take(4).collect();
+    if errors.is_empty() {
+        errors = found(&|l| error.is_match(l));
+    }
+    if !errors.is_empty() {
+        return errors;
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(4)..].iter().map(|l| crate::text::one_line(l, 200)).collect()
+}
+
+fn finds(cell: &'static OnceLock<Regex>, pattern: &str, text: &str) -> bool {
+    cell.get_or_init(|| Regex::new(pattern).expect("built-in pattern")).is_match(text)
+}
+
+/// Test tools say in many ways that there was nothing to run, and some call that a success.
+fn no_tests(text: &str, passed: Option<u32>) -> bool {
+    static SAYS: OnceLock<Regex> = OnceLock::new();
+    static SKIPPED: OnceLock<Regex> = OnceLock::new();
+    static RAN: OnceLock<Regex> = OnceLock::new();
+    static GO_NONE: OnceLock<Regex> = OnceLock::new();
+    // Any sign of a test that failed, or passed, is stronger than such words.
+    if passed.is_some_and(|n| n > 0) || !results::read(false, text).failed.is_empty() {
+        return false;
+    }
+    let go = finds(&GO_NONE, r"(?m)^(\?|ok) .*\[no test(s to run| files)\]$", &text.replace('\t', " "));
+    let ran = text.lines().any(|l| {
+        (l.starts_with("ok ") || l.starts_with("ok\t")) && !l.contains("[no tests to run]")
+            || l.starts_with("FAIL")
+    });
+    let says = concat!(
+        r"(?im)^\W*(no tests ran\b|no tests found|no test files found|no tests? (is|are) available",
+        r"|no tests executed|there are no tests to run|no tests were found|executed 0 tests",
+        r"|0 examples, 0 failures|0 passing\b|collected 0 items|no test specified)",
+    );
+    go && !ran
+        || finds(&SAYS, says, text)
+        // Everything was skipped: pytest, then Jest and Vitest.
+        || finds(&SKIPPED, r"(?m)^=*\s*\d+ (skipped|deselected|xfailed)\b[^\n]* in [\d.]+s", text)
+        || finds(&RAN, r"(?m)^\s*Tests:?\s+\d+ (skipped|todo)\b", text) && !says_fail(text)
+        || passed == Some(0) && !says_fail(text) && !broken_code(text)
+}
+
+/// Whether a compiler or an interpreter could not read the code.
+fn broken_code(text: &str) -> bool {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    let code = concat!(
+        r"(?m)^\s*--> \S+:\d+:\d+|\b(SyntaxError|IndentationError|TabError)\b|error TS\d+:",
+        r"|COMPILATION ERROR|\[build failed\]|\[setup failed\]",
+    );
+    !results::problems(text).is_empty() || finds(&CODE, code, text)
+}
+
+/// Whether the output says that tests or the code itself are at fault, for tools whose failures have no
+/// names that we can read.
+fn says_fail(text: &str) -> bool {
+    static COUNT: OnceLock<Regex> = OnceLock::new();
+    let count = concat!(
+        r"(?im)\b[1-9]\d* (tests? )?(failing|failures?|failed|errors? during collection)\b",
+        r"|\b(failed|failures|errors)[:=] ?[1-9]|# fail [1-9]|ℹ fail [1-9]",
+        // All there is when a test takes the whole program down.
+        r"|test failed, to rerun pass",
+    );
+    broken_code(text) || finds(&COUNT, count, text)
+}
+
+/// Signs that the tests want something from outside the sandbox.
+fn outside(text: &str) -> Option<&'static str> {
+    let t = text.to_lowercase();
+    let has = |all: &[&str]| all.iter().any(|s| t.contains(s));
+    // Whole words in capitals: `ModuleNotFoundError` has the letters of `ENOTFOUND` in it.
+    let codes =
+        |all: &[&str]| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| all.contains(&w));
+    if codes(&["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"])
+        || has(&[
+            // Without `host`, it is what bundlers say about a wrong import.
+            "could not resolve host",
+            "getaddrinfo",
+            "gaierror",
+            "nodename nor servname",
+            "name or service not known",
+            "name resolution",
+            "failed to lookup address",
+            "no such host",
+            "network is unreachable",
+            "no route to host",
+            "dns error",
+            "max retries exceeded",
+            "are you connected to the internet",
+            // Node says no more than this when a test uses `fetch`.
+            "fetch failed",
+            "failed to fetch",
+            "network request failed",
+            "error sending request",
+            "net::err_",
+            "unknownhostexception",
+            "php_network_getaddresses",
+        ])
+    {
+        return Some("Tests seem to need the internet, which they do not get here");
+    }
+    if codes(&["ECONNREFUSED"])
+        || has(&[
+            "connection refused",
+            "connectionrefusederror",
+            "could not connect to",
+            "can't connect to",
+            "connection to server at",
+            "docker daemon",
+            "java.net.connectexception",
+        ])
+    {
+        return Some("Tests seem to need a service that does not answer, such as a database");
+    }
+    (codes(&["EPERM", "EROFS", "EACCES"])
+        || has(&["operation not permitted", "read-only file system", "permission denied"]))
+    .then_some("Tests seem to need something that the sandbox or this computer does not allow")
+}
+
+/// Something that has to be installed. The code can also be at fault, for example with a wrong import.
+fn lacks(text: &str) -> Option<String> {
+    static PACKAGE: OnceLock<Regex> = OnceLock::new();
+    static PROGRAM: OnceLock<Regex> = OnceLock::new();
+    let package = PACKAGE.get_or_init(|| {
+        Regex::new(concat!(
+            r#"No module named '?([\w.-]+)|Cannot find (?:module|package) ['"]([^./'"][^'"]*)['"]"#,
+            r#"|Failed to resolve import "([^./"][^"]*)"|no required module provides package ([^\s;]+)"#,
+            r"|failed to (?:get|download|load source for dependency) `([^`]+)`|no matching package named `([^`]+)`",
+            r"|cannot load such file -- ([^\s./][^\s]*)|No package metadata was found for ([\w.-]+)",
+        ))
+        .expect("built-in pattern")
+    });
+    if let Some(c) = package.captures(text) {
+        let name = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+        return Some(format!(
+            "The package or module `{}` was not found. It may not be installed",
+            crate::text::one_line(name, 80)
+        ));
+    }
+    let program = concat!(
+        r"(?m)command not found|^\S*(sh|make|env)(\[\d+\])?: .*(: not found|No such file or directory)",
+        r"|linker `[^`]+` not found|Unable to locate a Java Runtime|Executable doesn't exist",
+        r"|error: no such command",
+    );
+    finds(&PROGRAM, program, text).then(|| "A program that the tests need is not installed".into())
+}
+
+// ---- the clean copy ---------------------------------------------------------------------------
+
+/// Installed packages. Git ignores them, but nothing runs without them.
+const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
+
+const LOCKS: &[&str] =
+    &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock"];
+
+/// Leftovers that change no test.
+const LEFTOVERS: &[&str] = &[
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".hypothesis",
+    ".brain",
+    ".DS_Store",
+    ".idea",
+    ".vscode",
+    "coverage",
+    ".coverage",
+    ".nyc_output",
+];
+
+/// Files that say which packages belong to the code.
+const WANTS: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "Pipfile",
+    "Pipfile.lock",
+    "setup.py",
+    "setup.cfg",
+];
+
+/// Files that decide which tests run.
+const SETTINGS: &[&str] = &[
+    "conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+    "pyproject.toml",
+    "package.json",
+    "Cargo.toml",
+    "Makefile",
+    "go.mod",
+];
+
+fn is_setting(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let tool = ["jest.config.", "vitest.config.", "vite.config.", "vitest.workspace.", ".mocharc"];
+    SETTINGS.contains(&name) || tool.iter().any(|t| name.starts_with(t))
+}
+
+/// When a file was made or last written: the first and the last of these moments. With `strict` also
+/// when it was moved here. `None` when that cannot be known.
+fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
+    let m = fs::symlink_metadata(path).ok()?;
+    let (made, written) = (m.created().ok()?, m.modified().ok()?);
+    let mut last = made.max(written);
+    #[cfg(unix)]
+    if strict {
+        let changed = std::os::unix::fs::MetadataExt::ctime(&m).max(0) as u64;
+        last = last.max(SystemTime::UNIX_EPOCH + Duration::from_secs(changed));
+    }
+    Some((made.min(written), last))
+}
+
+/// What happened to the tests since a commit.
+struct Looked {
+    files: Vec<TestFile>,
+    can_leave_out: bool,
+    /// Only code changed, and none of it holds tests. Other files can be what tests are made from.
+    same: bool,
+}
+
+fn is_code(path: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "py", "go", "rs", "java",
+        "kt", "rb", "php", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "ex", "dart",
+    ];
+    path.rsplit_once('.').is_some_and(|(_, e)| ENDS.contains(&e))
+}
+
+/// Git with nothing from outside that could lead it to other files, and nothing downloaded.
+fn plain_git(dir: &Path) -> Command {
+    let mut c = git::command(dir);
+    c.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1");
+    c.args(["-c", "core.attributesFile=/dev/null"]);
+    // Set inside git hooks. Without this, work in the copy would land in the user's index.
+    for k in ["INDEX_FILE", "OBJECT_DIRECTORY", "ALTERNATE_OBJECT_DIRECTORIES", "COMMON_DIR", "PREFIX"] {
+        c.env_remove(format!("GIT_{k}"));
+    }
+    c
+}
+
+fn text(c: &mut Command) -> Result<String> {
+    Ok(String::from_utf8_lossy(&git::bytes(c)?).into_owned())
+}
+
+/// Reads the user's project with git. `git diff` can write the index even when it is told not to, so
+/// git gets a copy of it.
+struct Eyes {
+    root: PathBuf,
+    index: PathBuf,
+}
+
+impl Eyes {
+    fn new(root: &Path, base: &Path) -> Result<Eyes> {
+        if !root.join(".git").exists() {
+            return Err("this is not a git project".into());
+        }
+        git::check_settings(root).map_err(|_| "the project's git settings start a program")?;
+        let eyes = Eyes { root: root.into(), index: base.join("index") };
+        // The copy keeps its time: git reads a file again if it is not older than the index.
+        if let Ok(from) = eyes.path("index")
+            && let Ok(time) = fs::metadata(&from).and_then(|m| m.modified())
+        {
+            let copy = fs::copy(&from, &eyes.index)
+                .and_then(|_| fs::File::options().write(true).open(&eyes.index)?.set_modified(time));
+            copy.map_err(|_| "git's index could not be read")?;
+        }
+        Ok(eyes)
+    }
+
+    fn ask(&self, args: &[&str]) -> Result<String> {
+        text(plain_git(&self.root).env("GIT_INDEX_FILE", &self.index).args(args))
+    }
+
+    /// One line.
+    fn word(&self, args: &[&str]) -> Option<String> {
+        self.ask(args).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf> {
+        // `--git-path index` would name the copy.
+        let dir = text(plain_git(&self.root).args(["rev-parse", "--git-path", name]))?;
+        self.root.join(dir.trim()).canonicalize().map_err(|e| e.to_string())
+    }
+
+    fn commit(&self, name: &str) -> Option<String> {
+        self.word(&["rev-parse", "-q", "--verify", "--end-of-options", &format!("{name}^{{commit}}")])
+    }
+
+    /// The files that git calls changed or new, and when they were written.
+    fn open_files(&self) -> Option<Open> {
+        let text = self.ask(&["status", "--porcelain", "--no-renames", "-uall", "-z"]).ok()?;
+        let cargo = self.root.join("Cargo.toml").exists();
+        let time = |p: &str| fs::symlink_metadata(self.root.join(p)).and_then(|m| m.modified()).ok();
+        let files = list(&text).filter_map(|l| Some((l.get(3..)?, l.starts_with("??"))));
+        let files = files.filter(|(p, _)| !leftover(p, cargo) && package(p).is_none());
+        Some(files.map(|(p, new)| (p.to_string(), (time(p), new))).collect())
+    }
+
+    fn time(&self, commit: &str) -> Option<SystemTime> {
+        let secs = self.word(&["log", "-1", "--format=%ct", commit])?.parse().ok()?;
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    /// Whether some of these files are newer than the last commit. A file that nobody ever added and
+    /// that was there before it is no open work.
+    fn is_work(&self, open: &Open) -> bool {
+        let Some(head) = self.time("HEAD") else { return true };
+        // Git keeps no parts of a second.
+        let old = |p: &String| {
+            times(&self.root.join(p), false).is_some_and(|t| t.1 < head + Duration::from_secs(1))
+        };
+        open.iter().any(|(p, (_, new))| !new || !old(p))
+    }
+
+    /// Names the commit in one line.
+    fn about(&self, p: &Point) -> Option<String> {
+        let c = crate::text::one_line(&self.word(&["log", "-1", "--format=%h %s", &p.commit])?, 70);
+        Some(if p.note.is_empty() { c } else { format!("{c} ({})", p.note) })
+    }
+
+    /// The test files that changed since then, and whether that can leave tests out.
+    fn tests(&self, point: &Point, open: Option<&Open>) -> Option<Looked> {
+        static MARK: OnceLock<Regex> = OnceLock::new();
+        let mark = MARK.get_or_init(|| {
+            Regex::new(r"(?i)skip|ignore|xfail|\btodo\b|\.only\b|\bx(it|describe|test)\b|\bf(it|describe)\b|pending|expected_?failure|disabled")
+                .expect("built-in pattern")
+        });
+        let how = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
+        let names = self.ask(&[&how[..], &["--name-status", "-z", &point.commit]].concat()).ok()?;
+        let mut files = vec![];
+        let mut can_leave_out = open.is_some_and(|o| o.keys().any(|p| is_setting(p)));
+        let plain = |p: &str| is_code(p) && !results::is_test(p) && !is_setting(p);
+        let mut same = open.is_some_and(|o| o.keys().all(|p| plain(p)));
+        let mut parts = list(&names);
+        while let Some(kind) = parts.next() {
+            let old = parts.next()?;
+            let name = if kind.starts_with(['R', 'C']) { parts.next()? } else { old };
+            can_leave_out |= is_setting(old) || is_setting(name);
+            same &= kind == "M" && plain(name);
+            let (is_test, rust) = (results::is_test(old), old.ends_with(".rs"));
+            if kind == "A" || !is_test && !rust {
+                continue;
+            }
+            let args = [&how[..], &["-U0", &point.commit, "--", old, name]].concat();
+            let lines = changed_lines(&self.ask(&args).ok()?);
+            // In Rust the tests are often at the end of the code.
+            let start = match is_test {
+                true => Some(0),
+                false => self.ask(&["show", &format!("{}:{old}", point.commit)]).ok().and_then(|t| {
+                    t.lines().position(|l| l.contains("#[cfg(test)]") || l.trim() == "#[test]")
+                }),
+            };
+            let Some(start) = start else { continue };
+            same = false;
+            let gone = lines.iter().filter(|l| !l.new && l.at > start).count();
+            let marked = lines
+                .iter()
+                .any(|l| l.new && mark.is_match(&l.text) && (is_test || l.text.contains("#[ignore")));
+            if !is_test && gone == 0 && !marked {
+                continue;
+            }
+            can_leave_out |= gone > 0 || marked || kind == "D";
+            files.push(TestFile {
+                name: name.into(),
+                added: lines.iter().filter(|l| l.new).count() as u32,
+                removed: lines.iter().filter(|l| !l.new).count() as u32,
+                deleted: kind == "D",
+            });
+        }
+        Some(Looked { files, can_leave_out, same })
+    }
+
+    fn point(&self, commit: &str, ago: Option<u64>, note: String, sure: bool) -> Point {
+        let short = self.word(&["rev-parse", "--short", commit]).unwrap_or(commit.chars().take(7).collect());
+        let words = match ago {
+            Some(0) => format!("your last commit, {short}"),
+            Some(1) => format!("{short}, 1 commit ago"),
+            Some(n) => format!("{short}, {n} commits ago"),
+            None => short.clone(),
+        };
+        Point { commit: commit.into(), short, words, ago, note, sure }
+    }
+
+    fn ago(&self, commit: &str) -> Option<u64> {
+        self.ask(&["merge-base", "--is-ancestor", commit, "HEAD"]).ok()?;
+        self.word(&["rev-list", "--count", &format!("{commit}..HEAD")])?.parse().ok()
+    }
+
+    /// The commit that the user named, or a sensible one: the last commit while there is open work. When
+    /// everything is committed, the work itself is in the last commit, so that says nothing. Then it is
+    /// where this branch left the main one, or else the commit before.
+    fn choose(&self, since: Option<&str>, open: bool) -> Result<Point> {
+        let head = self.commit("HEAD").ok_or("there is no commit yet")?;
+        if let Some(name) = since {
+            let c = self.commit(name).ok_or(format!("there is no commit `{name}`"))?;
+            if c == head && !open {
+                return Err(format!("nothing changed since `{name}`"));
+            }
+            return Ok(self.point(&c, self.ago(&c), "named with --since".into(), true));
+        }
+        if open {
+            return Ok(self.point(&head, Some(0), String::new(), true));
+        }
+        let main = |m: &&str| {
+            let base = self.word(&["merge-base", "HEAD", m]).filter(|b| *b != head)?;
+            Some((self.ago(&base)?, base, m.to_string()))
+        };
+        let names = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+        // A local `main` can be far behind; the nearest is where the work began.
+        if let Some((n, base, m)) = names.iter().filter_map(main).min_by_key(|x| x.0) {
+            return Ok(self.point(&base, Some(n), format!("where your work left {m}"), true));
+        }
+        let before = self
+            .commit("HEAD^")
+            .ok_or("everything is committed, and there is no earlier commit to compare with")?;
+        Ok(self.point(&before, self.ago(&before), "the commit before the last one".into(), false))
+    }
+}
+
+/// What the files are compared with.
+#[derive(Clone)]
+struct Point {
+    commit: String,
+    short: String,
+    words: String,
+    ago: Option<u64>,
+    /// Why this one.
+    note: String,
+    /// The work began after it. If not sure, a failure there may still belong to the work.
+    sure: bool,
+}
+
+fn list(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\0').filter(|s| !s.is_empty())
+}
+
+/// When each file was written, and whether git does not know it.
+type Open = BTreeMap<String, (Option<SystemTime>, bool)>;
+
+struct Line {
+    new: bool,
+    /// Its number, from 1, in the file that it is from.
+    at: usize,
+    text: String,
+}
+
+/// Reads a diff without context. The counts in its heads say which lines belong to a file.
+fn changed_lines(diff: &str) -> Vec<Line> {
+    static HEAD: OnceLock<Regex> = OnceLock::new();
+    let head = HEAD.get_or_init(|| {
+        Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").expect("built-in pattern")
+    });
+    let mut out = vec![];
+    let (mut old, mut new) = ((0, 0), (0, 0));
+    for l in diff.lines() {
+        if old.1 + new.1 == 0 {
+            if let Some(c) = head.captures(l) {
+                let n = |i: usize| c.get(i).map_or(1, |m| m.as_str().parse::<usize>().unwrap_or(0));
+                (old, new) = ((n(1), n(2)), (n(3), n(4)));
+            }
+            continue;
+        }
+        let (side, is_new) = match l.as_bytes().first() {
+            Some(b'-') if old.1 > 0 => (&mut old, false),
+            Some(b'+') if new.1 > 0 => (&mut new, true),
+            _ => continue,
+        };
+        out.push(Line { new: is_new, at: side.0, text: l[1..].into() });
+        side.0 += 1;
+        side.1 -= 1;
+    }
+    out
+}
+
+fn leftover(path: &str, cargo: bool) -> bool {
+    path.split('/').any(|c| LEFTOVERS.contains(&c) || c.ends_with(".pyc") || cargo && c == "target")
+}
+
+/// The folder of installed packages that this path is in.
+fn package(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    parts.iter().position(|c| PACKAGES.contains(c)).map(|i| parts[..=i].join("/"))
+}
+
+/// How the project differs from its last commit.
+struct State {
+    commit: String,
+    /// The user's store of commits, which the copy reads.
+    objects: PathBuf,
+    /// Tracked files, and whether they are gone.
+    changed: Vec<(String, bool)>,
+    /// Files that git does not know.
+    new: Vec<String>,
+    /// Those of them that were there before the commit and did not change since, so they belong to it too.
+    kept: Vec<String>,
+    packages: BTreeSet<String>,
+    /// Notes of exact package versions that git ignores. They belong to the packages.
+    locks: Vec<String>,
+    /// Git submodules with files in them, at the same commit then and now.
+    modules: BTreeSet<String>,
+    /// Why a test could fail in the last commit's copy although it passed there at the time.
+    doubt: Option<String>,
+}
+
+impl State {
+    /// An error says why no clean copy can be trusted.
+    fn read(eyes: &Eyes, point: &Point) -> Result<State> {
+        let (root, commit) = (&eyes.root, point.commit.clone());
+        let e = |_| "git could not compare your files with that commit".to_string();
+        if eyes.word(&["config", "--get", "core.sparseCheckout"]).is_some_and(|v| v == "true") {
+            return Err("only a part of the project is checked out".into());
+        }
+        let mut modules = vec![];
+        for c in [commit.as_str(), "HEAD"] {
+            let all = eyes.ask(&["ls-tree", "-r", "-z", c]).map_err(e)?;
+            let links = list(&all).filter(|l| l.starts_with("160000")).map(String::from);
+            modules.push(links.collect::<Vec<_>>());
+            if eyes.ask(&["grep", "-q", "-e", "filter=", c, "--", ":(glob)**/.gitattributes"]).is_ok() {
+                return Err("the project uses git filters, such as large file storage".into());
+            }
+        }
+        let own = eyes.path("info/attributes").ok().and_then(|p| fs::read_to_string(p).ok());
+        if own.is_some_and(|t| t.contains("filter=")) {
+            return Err("the project uses git filters".into());
+        }
+        let diff = eyes
+            .ask(&["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", "-z", &commit])
+            .map_err(e)?;
+        let parts: Vec<&str> = list(&diff).collect();
+        let changed: Vec<(String, bool)> =
+            parts.as_chunks::<2>().0.iter().map(|[kind, p]| (p.to_string(), *kind == "D")).collect();
+        let same = modules[0] == modules[1];
+        let modules: BTreeSet<String> =
+            modules.concat().iter().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect();
+        // One that was never downloaded is an empty folder, and it will be in the copy too.
+        let filled = |p: &String| fs::read_dir(root.join(p)).is_ok_and(|mut d| d.next().is_some());
+        let modules: BTreeSet<String> = modules.into_iter().filter(filled).collect();
+        // Git names those at another commit, but we never let it look into them on its own.
+        let clean = |p: &String| {
+            let dir = root.join(p);
+            let status = ["status", "--porcelain", "-uall"];
+            dir.join(".git").exists() && text(plain_git(&dir).args(status)).is_ok_and(|s| s.trim().is_empty())
+        };
+        if !same || changed.iter().any(|(p, _)| modules.contains(p)) || !modules.iter().all(clean) {
+            return Err("a git submodule changed since then".into());
+        }
+        let others = ["ls-files", "-o", "--exclude-standard", "-z"];
+        let untracked = eyes.ask(&others).map_err(e)?;
+        let ignored =
+            eyes.ask(&["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"]).map_err(e)?;
+
+        let cargo = root.join("Cargo.toml").exists();
+        let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
+        let mut locks = vec![];
+        let time = eyes.time(&commit).ok_or("that commit has no date")?;
+        for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
+            if let Some(folder) = package(p) {
+                packages.insert(folder);
+            } else if leftover(p, cargo) {
+                // Made again when it is needed.
+            } else if !is_new && LOCKS.contains(&p.rsplit('/').next().unwrap_or(p)) {
+                locks.push(p.to_string());
+            } else if !is_new || is_secret_file(Path::new(p)) {
+                doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
+            } else if p.ends_with('/') {
+                return Err("there is another git project inside this one".into());
+            } else {
+                match times(&root.join(p), true) {
+                    Some((_, last)) if last < time => kept.push(p.to_string()),
+                    // Git keeps no parts of a second.
+                    Some((first, _)) if first >= time + Duration::from_secs(1) => {}
+                    _ => {
+                        doubt.get_or_insert(format!(
+                            "the tests may need `{p}`, and it is not clear whether it was there then"
+                        ));
+                    }
+                }
+                new.push(p.to_string());
+            }
+        }
+        let wants = |p: &str| {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            WANTS.contains(&name) || name.starts_with("requirements") && name.ends_with(".txt")
+        };
+        if changed.iter().map(|c| &c.0).chain(&new).any(|p| wants(p)) {
+            doubt.get_or_insert("the packages that the project needs changed since then".into());
+        }
+        let objects = eyes.path("objects")?;
+        Ok(State { commit, objects, changed, new, kept, packages, locks, modules, doubt })
+    }
+
+    /// Makes the copy of that commit equal to the user's files.
+    fn bring(&self, root: &Path, copy: &Path) -> Result<()> {
+        let gone: Vec<&String> = self.changed.iter().filter(|c| c.1).map(|c| &c.0).collect();
+        let there = self.changed.iter().filter(|c| !c.1).map(|c| &c.0).chain(&self.new).collect();
+        self.put(root, copy, gone, there)?;
+        self.put(root, copy, vec![], self.locks.iter().collect())
+    }
+
+    /// Adds what git did not know at that commit either.
+    fn bring_kept(&self, root: &Path, copy: &Path) -> Result<()> {
+        let free = |p: &&String| fs::symlink_metadata(copy.join(p)).is_err();
+        self.put(root, copy, vec![], self.kept.iter().chain(&self.locks).filter(free).collect())
+    }
+
+    fn put(&self, root: &Path, copy: &Path, gone: Vec<&String>, there: Vec<&String>) -> Result<()> {
+        let work = || -> std::io::Result<()> {
+            for p in &gone {
+                inside(copy, p)?;
+                fs::remove_file(copy.join(p))?;
+                let mut dir = Path::new(p).parent();
+                while let Some(d) =
+                    dir.filter(|d| !d.as_os_str().is_empty() && fs::remove_dir(copy.join(d)).is_ok())
+                {
+                    dir = d.parent();
+                }
+            }
+            for p in &there {
+                inside(copy, p)?;
+                let (from, to) = (root.join(p), copy.join(p));
+                if let Some(d) = to.parent() {
+                    fs::create_dir_all(d)?;
+                }
+                match fs::remove_file(&to) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+                let kind = fs::symlink_metadata(&from)?.file_type();
+                if kind.is_symlink() {
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+                } else if kind.is_file() {
+                    fs::copy(&from, &to)?;
+                } else {
+                    return Err(std::io::Error::other("not a file"));
+                }
+            }
+            Ok(())
+        };
+        work().map_err(|_| "your files could not be copied".into())
+    }
+}
+
+/// Refuses a path that leads through a link, which could end in the user's own files.
+fn inside(copy: &Path, path: &str) -> std::io::Result<()> {
+    let up = Path::new(path).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty());
+    for a in up {
+        if copy.join(a).is_symlink() {
+            return Err(std::io::Error::other("a link is in the way"));
+        }
+    }
+    Ok(())
+}
+
+const NAME: &str = "touchdown-ref-";
+
+/// A private temporary folder, which goes away at the end.
+struct Place {
+    base: PathBuf,
+    copies: usize,
+}
+
+impl Place {
+    fn new() -> Result<Place> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let temp = std::env::temp_dir().canonicalize().map_err(|e| e.to_string())?;
+        sweep(&temp);
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base = temp.join(format!("{NAME}{}-{nanos}{n}", std::process::id()));
+        let mut b = fs::DirBuilder::new();
+        // Other people on this computer must not read the project here.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+        Ok(Place { base, copies: 0 })
+    }
+
+    /// The commit with the installed packages, under the project's own name. Always a new folder
+    /// at the same address: git never works in one where tests ran, because they could have changed it.
+    fn copy(&mut self, root: &Path, state: &State, boxed: bool, cancel: &Cancel) -> Result<PathBuf> {
+        let stop = || cancel.check().map_err(|e| e.message);
+        let failed = |_| "a clean copy could not be made".to_string();
+        let name = root.file_name().ok_or("the project has no name")?;
+        let (work, used) = (self.base.join("work"), self.base.join(format!("used-{}", self.copies)));
+        let earlier = work.exists();
+        if earlier {
+            fs::rename(&work, &used).map_err(|e| failed(e.to_string()))?;
+        }
+        self.copies += 1;
+        let dir = work.join(name);
+        fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+        text(plain_git(&dir).args(["init", "-q", "--template="])).map_err(failed)?;
+        let store = format!("{}\n", state.objects.display());
+        fs::write(dir.join(".git/objects/info/alternates"), store).map_err(|e| failed(e.to_string()))?;
+        text(plain_git(&dir).args(["checkout", "-q", "--detach", &state.commit])).map_err(failed)?;
+        for p in state.packages.iter().chain(&state.modules) {
+            stop()?;
+            let to = dir.join(p);
+            inside(&dir, p).map_err(|e| failed(e.to_string()))?;
+            let module = state.modules.contains(p);
+            if module {
+                // Git made an empty folder.
+                let _ = fs::remove_dir(&to);
+            }
+            if fs::symlink_metadata(&to).is_ok() {
+                continue;
+            }
+            if earlier {
+                fs::rename(used.join(name).join(p), &to).map_err(|e| failed(e.to_string()))?;
+                continue;
+            }
+            if let Some(d) = to.parent() {
+                fs::create_dir_all(d).map_err(|e| failed(e.to_string()))?;
+            }
+            packages(&root.join(p), &to, (root, &dir), boxed, cancel)?;
+            if module && fs::symlink_metadata(to.join(".git")).is_ok_and(|m| m.is_file()) {
+                // It leads to the git folder of the user's project, which the copy does not have.
+                fs::remove_file(to.join(".git")).map_err(|e| failed(e.to_string()))?;
+            }
+        }
+        // Dependencies need not be built twice. The files of the new copy are newer than what was built
+        // from the first, so cargo builds the project itself again.
+        let built = used.join(name).join("target");
+        if earlier && root.join("Cargo.toml").exists() && !dir.join("target").exists() {
+            let _ = fs::rename(built, dir.join("target"));
+        }
+        stop()?;
+        Ok(dir)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Removes what an earlier run left when it was killed.
+fn sweep(temp: &Path) {
+    for e in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name.strip_prefix(NAME).and_then(|n| n.split_once('-')?.0.parse::<i32>().ok());
+        #[cfg(unix)]
+        if pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } != 0)
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            let _ = fs::remove_dir_all(e.path());
+        }
+        #[cfg(not(unix))]
+        let _ = pid;
+    }
+}
+
+/// Copies a folder of installed packages. A project that is itself installed there ("editable") would
+/// lead back to the user's files, and the tests of the last commit would then run the new code. So such
+/// notes get the address of the copy. That is safe only in the sandbox, which closes the user's folder:
+/// whatever still leads there fails.
+fn packages(
+    from: &Path,
+    to: &Path,
+    (root, copy): (&Path, &Path),
+    boxed: bool,
+    cancel: &Cancel,
+) -> Result<()> {
+    const BACK: &str = "the installed packages point to your working files";
+    if !boxed && leads_back(from, root) {
+        return Err(BACK.into());
+    }
+    let mut c = Command::new("/bin/cp");
+    if cfg!(target_os = "macos") {
+        // Shares the space on disk until one side changes.
+        c.args(["-c", "-R", "-p"]);
+    } else {
+        c.args(["-a", "--reflink=auto"]);
+    }
+    c.arg(from).arg(to);
+    let o = shell::run(c, None, Duration::from_secs(300), cancel, &mut |_| {});
+    if !o.is_ok_and(|o| o.code == Some(0)) {
+        return Err("the installed packages could not be copied".into());
+    }
+    if boxed {
+        lead_to_copy(to, root, copy).map_err(|_| "the installed packages could not be copied")?;
+        if leads_back(to, root) {
+            return Err(BACK.into());
+        }
+    }
+    Ok(())
+}
+
+fn files_of_packages(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    ignore::WalkBuilder::new(dir).standard_filters(false).max_depth(Some(5)).build().flatten()
+}
+
+/// How Python notes a package that is installed "editable".
+fn is_note(name: &str) -> bool {
+    name.ends_with(".pth") || name.ends_with(".egg-link") || name.starts_with("__editable__")
+}
+
+/// Changes the user's folder to the copy in such notes, and in the programs of a Python environment,
+/// which name their Python with its full address.
+fn lead_to_copy(dir: &Path, root: &Path, copy: &Path) -> std::io::Result<()> {
+    for e in files_of_packages(dir).filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+        let program = e.path().parent() == Some(&dir.join("bin"));
+        if !program && !is_note(&e.file_name().to_string_lossy()) {
+            continue;
+        }
+        match String::from_utf8(fs::read(e.path())?) {
+            Ok(old) => {
+                let new = move_paths(&old, root, copy);
+                if new != old {
+                    fs::write(e.path(), new)?;
+                }
+            }
+            // Python makes these again from the note itself.
+            Err(_) if e.path().extension().is_some_and(|x| x == "pyc") => fs::remove_file(e.path())?,
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn leads_back(dir: &Path, root: &Path) -> bool {
+    files_of_packages(dir).any(|e| {
+        if e.path_is_symlink() {
+            // Links inside the folder come along and stay right. A full path into the project does not.
+            return fs::read_link(e.path()).is_ok_and(|l| l.is_absolute() && l.starts_with(root));
+        }
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        is_note(&e.file_name().to_string_lossy())
+            && fs::read(e.path()).map(text).is_ok_and(|t| move_paths(&t, root, Path::new("/")) != t)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_when_no_test_ran() {
+        for text in [
+            "no tests ran in 0.01s",
+            "NO TESTS RAN",
+            "No tests found, exiting with code 1",
+            "?   \tx/a\t[no test files]\nok  \tx/b\t0.1s [no tests to run]",
+            "3 skipped in 0.02s",
+            "Tests:       2 skipped, 2 total",
+            "  0 passing (1ms)",
+            "Finished in 0.0 seconds\n0 examples, 0 failures",
+            "test result: ok. 0 passed; 0 failed; 1 ignored",
+            "----\nRan 0 tests in 0.000s\n\nOK",
+        ] {
+            assert!(no_tests(text, results::read(true, text).passed), "{text}");
+        }
+        for text in [
+            "?   \tx/a\t[no test files]\nok  \tx/b\t0.1s",
+            "1 passed, 3 skipped in 0.02s",
+            "FAILED a.py::test_x\n1 failed, 2 skipped in 0.02s",
+            "Tests:       1 failed, 2 skipped, 3 total",
+            "  10 passing (1ms)",
+            "test result: FAILED. 0 passed; 2 failed; 0 ignored",
+            "test result: ok. 0 passed; 0 failed; 0 ignored\nthread caused non-unwinding panic. aborting.\nerror: test failed, to rerun pass `--test a`",
+            "error[E0425]: cannot find value\n --> src/lib.rs:1:2",
+            "",
+        ] {
+            assert!(!no_tests(text, results::read(true, text).passed), "{text}");
+        }
+    }
+
+    #[test]
+    fn blames_the_code_only_for_what_the_code_can_do() {
+        for text in [
+            "requests.exceptions.ConnectionError: Max retries exceeded with url",
+            "socket.gaierror: [Errno 8] nodename nor servname provided, or not known",
+            "dial tcp: lookup example.com: no such host",
+            "Error: connect ECONNREFUSED 127.0.0.1:5432",
+            "Error: getaddrinfo ENOTFOUND example.com",
+            "code: 'ENOTFOUND'",
+            "  error: 'fetch failed'\n  code: 'ERR_TEST_FAILURE'",
+            "java.net.UnknownHostException: example.com",
+            "psycopg.OperationalError: connection to server at \"localhost\" failed",
+            "PermissionError: [Errno 1] Operation not permitted",
+        ] {
+            assert!(outside(text).is_some(), "{text}");
+        }
+        for text in [
+            "AssertionError: 1 != 2",
+            "Could not resolve \"./a\"",
+            "superman",
+            "not found",
+            "ModuleNotFoundError: No module named 'x'",
+            "importlib.metadata.PackageNotFoundError: No package metadata was found for toolz",
+            "{ code: 'MODULE_NOT_FOUND' }",
+        ] {
+            assert_eq!(outside(text), None, "{text}");
+        }
+        for text in [
+            "/usr/bin/python3: No module named pytest",
+            "ModuleNotFoundError: No module named 'requests'",
+            "Error: Cannot find module 'express'",
+            "importlib.metadata.PackageNotFoundError: No package metadata was found for toolz",
+            "make: pytest: No such file or directory",
+            "sh: 1: jest: not found",
+        ] {
+            assert!(lacks(text).is_some(), "{text}");
+        }
+        for text in ["Error: Cannot find module './a'", "FileNotFoundError: a.txt", "page not found"] {
+            assert_eq!(lacks(text), None, "{text}");
+        }
+        for text in
+            ["12 passing\n3 failing", "10 examples, 2 failures", "Failures: 1", "a.go:3:4: undefined: x"]
+        {
+            assert!(says_fail(text), "{text}");
+        }
+        for text in ["10 examples, 0 failures", "something went wrong"] {
+            assert!(!says_fail(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_which_lines_changed() {
+        // A removed line that starts with `-- ` looks like the head of a file.
+        let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3 @@ fn a\n--- old\n-two\n+new\n@@ -9,0 +9,1 @@\n+more\n\\ No newline\n";
+        let l: Vec<_> = changed_lines(d).into_iter().map(|l| (l.new, l.at, l.text)).collect();
+        assert_eq!(
+            l,
+            [
+                (false, 3, "-- old".into()),
+                (false, 4, "two".into()),
+                (true, 3, "new".into()),
+                (true, 9, "more".into())
+            ]
+        );
+    }
+}

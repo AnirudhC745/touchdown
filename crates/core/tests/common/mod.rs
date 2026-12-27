@@ -47,6 +47,8 @@ pub struct Bed {
 pub fn git(dir: &PathBuf, args: &[&str]) -> String {
     let o = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+        // Git's own tidying goes on in the background and would change files while a test compares them.
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
         .args(args)
         .current_dir(dir)
         .output()

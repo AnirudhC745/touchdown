@@ -50,3 +50,52 @@ pub fn join_words(words: &[String]) -> String {
         |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_./:=@%+,~$<>&".contains(c));
     words.iter().map(|w| if plain(w) { w.clone() } else { quote(w) }).collect::<Vec<_>>().join(" ")
 }
+
+/// Changes the folder `from` to `to` wherever the text names it or something inside it, but not in names
+/// that only begin the same way.
+pub(crate) fn move_paths(text: &str, from: &std::path::Path, to: &std::path::Path) -> String {
+    let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+    // On a Mac, `/tmp` and `/var` are links to `/private/...`, and programs note either.
+    let short = from.strip_prefix("/private").filter(|_| cfg!(target_os = "macos"));
+    let in_name = |c: char| c.is_alphanumeric() || "_-.".contains(c);
+    let mut text = text.to_string();
+    for from in [Some(&*from), short].into_iter().flatten().filter(|f| f.len() > 1) {
+        let mut new = String::with_capacity(text.len());
+        let mut done = 0;
+        for (i, _) in text.match_indices(from) {
+            let end = i + from.len();
+            if !text[..i].ends_with(in_name) && !text[end..].starts_with(in_name) {
+                new += &text[done..i];
+                new += &to;
+                done = end;
+            }
+        }
+        new += &text[done..];
+        text = new;
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_paths;
+    use std::path::Path;
+
+    #[test]
+    fn moves_a_folder_and_not_its_neighbours() {
+        let go = |t: &str| move_paths(t, Path::new("/a/app"), Path::new("/b/app"));
+        assert_eq!(go("/a/app"), "/b/app");
+        assert_eq!(go("#!/a/app/.venv/bin/python\nx = '/a/app'"), "#!/b/app/.venv/bin/python\nx = '/b/app'");
+        assert_eq!(
+            go("/usr/bin:/a/app/bin:/a/app-two/bin:/x/a/app"),
+            "/usr/bin:/b/app/bin:/a/app-two/bin:/x/a/app"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn knows_both_names_of_temporary_folders() {
+        let go = |t: &str| move_paths(t, Path::new("/private/tmp/app"), Path::new("/private/var/app"));
+        assert_eq!(go("/tmp/app/src:/private/tmp/app"), "/private/var/app/src:/private/var/app");
+    }
+}

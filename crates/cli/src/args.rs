@@ -27,6 +27,7 @@ const WITH_VALUE: &[&str] = &[
     "input-price",
     "output-price",
     "session",
+    "since",
 ];
 const FLAGS: &[&str] =
     &["help", "version", "quiet", "yes", "key", "browser", "compare-brain", "only-agent", "json"];

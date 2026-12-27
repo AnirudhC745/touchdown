@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `touchdown ref` runs your tests on the work of any coding agent and gives a verdict: TOUCHDOWN, NO GOOD, FAILED BEFORE TOO or NO CALL. It needs no model and no key, and also shows skipped tests and changed or deleted test files
+- Long test output no longer hides which tests failed
 - When the model thinks until its answer is full, it now goes on from where it was. Before, it started to think from the beginning, sometimes several times in a row
 - When the agent has only looked around for a while, it is reminded to make a first version of the change and test it
 
