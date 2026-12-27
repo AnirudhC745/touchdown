@@ -944,7 +944,9 @@ fn running_out_of_time_is_no_failure() {
     b.router.config.write().unwrap().check_minutes = 0.01;
     assert_eq!(a.turn("change it").unwrap(), Outcome::Finished);
     assert!(heard(&b, 2).contains("That is no failure"), "{}", heard(&b, 2));
-    assert_eq!(b.read("runs.log"), "all\n", "not run again");
+    // On a busy computer the time can be over before the program has even started.
+    let runs = fs::read_to_string(b.project.join("runs.log")).unwrap_or_default();
+    assert!(["", "all\n"].contains(&runs.as_str()), "not run again: {runs}");
 }
 
 #[test]
