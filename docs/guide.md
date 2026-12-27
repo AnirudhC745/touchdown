@@ -234,7 +234,7 @@ With `--json` the last line is the result:
 
 ### In a pull request
 
-A GitHub Action runs the ref on each pull request and writes the verdict into the summary of the job. If your main branch is always green, it adds little: its use is to say whether the pull request broke the tests or they failed before.
+A GitHub Action runs the ref on each pull request and writes the verdict into the summary of the job. [Three example pull requests](https://github.com/deepvariance/ref-example/pulls) show what it says. If your main branch is always green, it adds little: its use is to say whether the pull request broke the tests or they failed before.
 
 ```yaml
 name: Ref
