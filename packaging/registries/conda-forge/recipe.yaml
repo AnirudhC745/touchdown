@@ -1,0 +1,47 @@
+context:
+  version: "0.7.0"
+
+package:
+  name: touchdown
+  version: ${{ version }}
+
+source:
+  url: https://github.com/deepvariance/touchdown/archive/refs/tags/v${{ version }}.tar.gz
+  sha256: 1493494736c205e6ca7acab42de241d95ff6893f0e98c908235e652dac9672c2
+
+build:
+  number: 0
+  # On Windows it runs inside WSL, which is Linux.
+  skip: win
+  script:
+    - cargo-bundle-licenses --format yaml --output THIRDPARTY.yml
+    - cargo install --locked --no-track --bins --root ${PREFIX} --path crates/cli
+
+requirements:
+  build:
+    - ${{ compiler('rust') }}
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - cargo-bundle-licenses
+
+tests:
+  - package_contents:
+      bin:
+        - touchdown
+      strict: true
+  - script:
+      - touchdown --version
+
+about:
+  homepage: https://github.com/deepvariance/touchdown
+  repository: https://github.com/deepvariance/touchdown
+  documentation: https://github.com/deepvariance/touchdown/blob/main/docs/guide.md
+  license: Apache-2.0
+  license_file:
+    - LICENSE
+    - THIRDPARTY.yml
+  summary: A coding agent for the terminal that codes, tests and fixes until it works
+
+extra:
+  recipe-maintainers:
+    - your-github-login
