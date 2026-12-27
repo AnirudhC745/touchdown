@@ -866,18 +866,16 @@ impl Tools {
         review(&self.router, &self.redactor, &self.cancel, &request, action, why)
     }
 
-    /// Whether this file holds secrets and is never opened. In the project only its name counts, as the
-    /// user opened that folder themselves.
+    /// Whether this file holds secrets and is never opened. In the folder of a skill only its name counts.
     pub(crate) fn closed(&self, full: &Path) -> bool {
-        let known = full.starts_with(&self.root)
-            || self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder));
-        if known { is_secret_file(full) } else { safety::secret(full) }
+        let skill = self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder));
+        if skill { is_secret_file(full) } else { safety::secret(full, &self.root) }
     }
 
     /// Checks a path before use. Returns its real location.
     fn path(&self, p: &str, write: bool) -> Result<PathBuf> {
         let full = real_path(&self.root, p);
-        if is_secret_file(Path::new(p)) || is_secret_file(&full) {
+        if is_secret_file(Path::new(p)) || self.closed(&full) {
             return Err(format!(
                 "{p} may hold secrets, so it is never opened. Ask the user to change it, or work from an example file."
             ));
@@ -914,12 +912,6 @@ impl Tools {
                 )?;
             }
         } else if !inside && !self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder)) {
-            if matches!(
-                safety::classify(&format!("cat {}", crate::text::quote(&full.to_string_lossy())), &self.root),
-                Verdict::Deny(_)
-            ) {
-                return Err(format!("{p} may hold secrets, so it is never opened"));
-            }
             let dir = full.parent().unwrap_or(&full).display().to_string();
             self.judge(
                 &format!("read {}", full.display()),

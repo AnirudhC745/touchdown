@@ -4,7 +4,7 @@ use serde_json::json;
 use std::fs;
 use std::sync::atomic::Ordering;
 use touchdown_core::agent::{breakdown, side_question};
-use touchdown_core::{Agent, Answer, Event, Mode, Outcome, session::Session};
+use touchdown_core::{Agent, Answer, Event, Home, Mode, Outcome, session::Session};
 use touchdown_models::fake::Answer as Reply;
 use touchdown_models::{Cancel, Message};
 
@@ -1766,4 +1766,63 @@ fn conversations_are_closed_to_other_people_on_this_computer() {
     let mut asked = Session::asked(&b.project.join(".brain"));
     asked.sort();
     assert_eq!(asked, ["hi", "more"]);
+}
+
+#[test]
+fn private_places_are_refused_without_asking_anybody() {
+    let names = ["~/.docker/x", "~/.config/gh/x", "~/.git-credentials", "~/.azure/x", "~/.mozilla/x"];
+    let calls = names.iter().map(|p| Reply::call("read_file", json!({"path": p})));
+    let write = Reply::call("write_file", json!({"path": "~/.docker/td-test", "content": "x"}));
+    let own = Reply::call("read_file", json!({"path": ".docker/x"}));
+    let b = Bed::script(
+        &[(".docker/x", "part of the project")],
+        calls.chain([write, own, Reply::text("ok")]).collect(),
+    );
+    b.agent().turn("go").unwrap();
+    let mut r = b.tool_results();
+    assert!(r.pop().unwrap().contains("part of the project"));
+    assert_eq!(r.len(), names.len() + 1);
+    assert!(r.iter().all(|t| t.contains("may hold secrets, so it is never opened")), "{r:?}");
+    assert!(b.ui.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_search_counts_what_it_may_show_and_names_no_closed_file() {
+    let large = "needle\n".repeat(400_000);
+    let b = Bed::script(
+        &[
+            (".env", "STRIPE_KEY=live_abcdef123456\n"),
+            ("server.pem", &large),
+            ("notes.log", &large),
+            ("a.txt", "needle live_abcdef123456\nabcdef\n"),
+        ],
+        vec![
+            Reply::call("search", json!({"pattern": "needle"})),
+            Reply::call("search", json!({"pattern": "abcdef"})),
+            Reply::text("ok"),
+        ],
+    );
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("a.txt:1: needle [hidden secret]"), "{}", r[0]);
+    assert!(r[0].contains("notes.log") && !r[0].contains("server.pem"), "{}", r[0]);
+    // The line with the secret does not count as a match.
+    assert!(r[1].starts_with("a.txt:2: abcdef\n") && !r[1].contains("in total"), "{}", r[1]);
+}
+
+#[test]
+fn keys_are_not_lost_when_their_file_has_a_mistake() {
+    let home = Home(std::env::temp_dir().join(format!("td-keys-{}", std::process::id())));
+    let key = |s: &str| touchdown_models::Secret::new(s);
+    home.save_key("a", Some(&key("first"))).unwrap();
+    home.save_key("b", Some(&key("second"))).unwrap();
+    let path = home.path("keys.toml");
+    let broken = fs::read_to_string(&path).unwrap() + "c = \"third\n";
+    fs::write(&path, &broken).unwrap();
+    for change in [Some(key("fourth")), None] {
+        let e = home.save_key("a", change.as_ref()).unwrap_err();
+        assert!(e.contains("nothing was changed") && !e.contains("third"), "{e}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+    }
+    fs::remove_dir_all(&home.0).unwrap();
 }

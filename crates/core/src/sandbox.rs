@@ -23,7 +23,9 @@ pub struct Limits {
 const DOORS: &[&str] =
     &["/var/run/docker.sock", "/run/docker.sock", "/run/podman", "/run/containerd", "/run/user", "/run/dbus"];
 
-const SECRET_FOLDERS: &[&str] = &[
+/// Places in the home folder that hold keys, passwords or browser data. Closed in the sandbox and for the
+/// tools that open files.
+pub(crate) const SECRET_FOLDERS: &[&str] = &[
     ".ssh",
     ".aws",
     ".gnupg",

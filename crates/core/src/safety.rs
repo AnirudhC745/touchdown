@@ -448,18 +448,33 @@ fn secret_path(a: &str) -> bool {
     .any(|s| a.contains(s) || a.ends_with(s.trim_end_matches('/')) && a.starts_with(['/', '~']))
 }
 
-/// Whether this file holds keys or passwords, by its name or its place.
-pub(crate) fn secret(full: &Path) -> bool {
-    crate::redact::is_secret_file(full) || secret_path(&full.to_string_lossy())
+/// Whether this file holds keys or passwords, by its name or its place. In the project itself, `root`,
+/// a folder with such a name is ordinary.
+pub(crate) fn secret(full: &Path, root: &Path) -> bool {
+    static HOMES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let homes = HOMES.get_or_init(|| {
+        let home = crate::config::user_home();
+        home.canonicalize().into_iter().chain([home]).collect()
+    });
+    crate::redact::is_secret_file(full)
+        || !full.starts_with(root) && secret_path(&full.to_string_lossy())
+        || homes.iter().any(|h| in_secret_folder(full, root, h))
+}
+
+/// The places that the sandbox closes too. They stay closed when the project is the whole home folder,
+/// but not for a project that lies in one of them.
+fn in_secret_folder(full: &Path, root: &Path, home: &Path) -> bool {
+    let Ok(full) = full.strip_prefix(home) else { return false };
+    let root = root.strip_prefix(home).unwrap_or(Path::new(""));
+    crate::sandbox::SECRET_FOLDERS.iter().any(|f| full.starts_with(f) && !root.starts_with(f))
 }
 
 /// The text of a file that belongs to `folder`. A project may bring links; one that leads to keys or
 /// passwords is not followed, and neither is anything that is not a plain file.
 pub(crate) fn text_of(folder: &Path, name: &str) -> Option<String> {
     let real = folder.join(name).canonicalize().ok().filter(|p| p.is_file())?;
-    let within = folder.canonicalize().is_ok_and(|f| real.starts_with(f));
-    let closed = if within { crate::redact::is_secret_file(&real) } else { secret(&real) };
-    if closed { None } else { std::fs::read_to_string(real).ok() }
+    let folder = folder.canonicalize().ok()?;
+    if secret(&real, &folder) { None } else { std::fs::read_to_string(real).ok() }
 }
 
 fn outside(a: &str, root: &Path) -> bool {
@@ -1029,6 +1044,23 @@ mod tests {
         symlink("a", root.join("b")).unwrap();
         assert!(real_path(&root, "a").starts_with(&root));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn private_folders_are_closed_and_projects_are_not() {
+        let closed =
+            |p: &str, root: &str| in_secret_folder(Path::new(p), Path::new(root), Path::new("/home/me"));
+        for f in crate::sandbox::SECRET_FOLDERS {
+            assert!(closed(&format!("/home/me/{f}/x"), "/home/me/app"), "{f}");
+            // Also when the project is the home folder itself.
+            assert!(closed(&format!("/home/me/{f}"), "/home/me"), "{f}");
+            // A folder with that name in a project is ordinary, and so is a project in such a place.
+            assert!(!closed(&format!("/home/me/app/{f}/x"), "/home/me/app"), "{f}");
+            assert!(!closed(&format!("/home/me/{f}/app/x"), &format!("/home/me/{f}/app")), "{f}");
+        }
+        for p in ["/home/me/.dockerfiles/x", "/home/me/notes.txt", "/home/me/.config/nvim/init.lua"] {
+            assert!(!closed(p, "/home/me/app"), "{p}");
+        }
     }
 
     #[test]
