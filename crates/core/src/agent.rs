@@ -203,6 +203,29 @@ enum Why {
 /// Said when the work goes in circles.
 const STEP_BACK: &str = "(Automatic, not written by the user.) You have made many calls without finishing. Stop collecting output and think it through before the next call: what do you know for certain, which of your assumptions has not held, and what is the smallest change that solves the task? Read the whole function instead of tracing it again. Remove code that you added only to look at things. Then make the change, or, if the work is done, finish now with a short answer.";
 
+/// Said when it only looks and tries things out. Experiments beside the project answer one question and raise two.
+const START: &str = "(Automatic, not written by the user.) You have looked around for a while and changed nothing in the project with your edit tools yet. If the task asks for a change and you know roughly where it belongs, make it now, as a first version, and run the project's tests on it. They show what is still wrong faster than more experiments, and you can correct it afterwards. Leave rare cases for later. If the task is only a question, or you have made the change in another way, go on as before.";
+
+/// How many steps without an edit before `START` is said.
+const LOOKS: [usize; 2] = [12, 24];
+
+/// Said when the room for one answer went into thinking. The thoughts are not sent back to every model,
+/// so without their end it would begin again and run out of room again.
+fn ran_out(m: &Message) -> String {
+    match m {
+        Message::Assistant { text, reasoning, .. } if text.trim().is_empty() => {
+            let end = match crate::text::tail(reasoning.trim(), 4000) {
+                "" => String::new(),
+                end => format!(" Your thoughts ended like this:\n\n{end}\n\n"),
+            };
+            format!(
+                "(Automatic, not written by the user.) You thought until the length limit and did not act.{end} Do not think it all through again. Take the best idea you have and make the next call now: a small change, or one test that decides between two ideas."
+            )
+        }
+        _ => "(Your answer reached the length limit. Continue where you stopped.)".into(),
+    }
+}
+
 const FINISH_UP: &str = "(Automatic, not written by the user.) The spending limit is nearly reached. Start nothing new. Bring what you are working on to a state that works, take back anything half done, and finish with a short answer that says what is done and what is still open.";
 
 const LIMIT_RAISED: &str = "(Automatic, not written by the user.) The user allowed more spending, so there is no need to finish up. Go on with the task as usual.";
@@ -773,6 +796,7 @@ impl Agent {
         let mut held = 0;
         let mut circles = Circles::default();
         let mut silent = 0;
+        let mut looks = 0;
         for _ in 0..self.max_steps {
             self.tools.cancel.check()?;
             self.read_inbox();
@@ -795,9 +819,10 @@ impl Agent {
                     continue;
                 }
                 if reply.cut_off {
-                    self.push(Message::user(
-                        "(Your answer reached the length limit. Continue where you stopped.)",
-                    ));
+                    if matches!(&reply.message, Message::Assistant { text, .. } if text.trim().is_empty()) {
+                        self.failed = false; // thinking longer is what used up the room
+                    }
+                    self.push(Message::user(ran_out(&reply.message)));
                     continue;
                 }
                 if no_answer(&reply.message) && silent < 2 {
@@ -928,6 +953,11 @@ impl Agent {
                 self.failed = true; // so it thinks longer from here on
                 self.notice("Many steps without an end. Asking the model to stop and think.");
                 self.push(Message::user(STEP_BACK));
+                continue;
+            }
+            looks += 1;
+            if LOOKS.contains(&looks) && self.tools.tally.lock().unwrap().edits == 0 {
+                self.push(Message::user(START));
             }
         }
         self.notice(format!("Stopped after {} steps. /continue goes on.", self.max_steps));
