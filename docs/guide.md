@@ -15,6 +15,7 @@
 | `Shift+Tab` | change the mode |
 | `Ctrl+P` | hide or show the panel with tests and changed files |
 | `@file` | add a file or picture |
+| `Ctrl+V` | add a picture from the clipboard, such as a screenshot. Paste text as usual |
 | `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/skills` and `/help` |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
@@ -55,6 +56,17 @@ Once there is something to show, a panel at the right lists the tests that had t
 `↑` in the text box brings back your messages, one after the other, also those of earlier conversations in this project. `Ctrl+R` lists them with the newest first: type a word to filter, choose with the arrows or `Ctrl+R` again, and press `Enter`. The message then waits in the text box, so you can change it before you send it.
 
 This reads the last 500 different messages from `.brain/sessions/`. Nothing extra is saved. Secrets that Touchdown recognises stay hidden there, so you may have to type them again.
+
+### Screenshots
+
+Copy a screenshot and press `Ctrl+V` in the text box, also on a Mac. The box then shows a name such as `@screenshot-3f0c9a51b27e`, which stands for the picture. Write your message around it and send it. On a Mac you can also copy a picture file in the Finder.
+
+- **Linux** needs `wl-clipboard` on Wayland or `xclip` on X11.
+- **Over SSH** Touchdown cannot reach the clipboard of your computer. Copy the picture to that machine and add it with `@file`.
+- **Some terminals** use `Ctrl+V` to paste text, and Touchdown then never sees the key. Give text pasting another key there, or use `@file`.
+- **The model** has to be able to see pictures. If it cannot, Touchdown tells you.
+
+Touchdown reads the clipboard only when you press the key. It makes no file for the picture. The last 20 pictures stay in memory until you leave; one that you send is also saved with the conversation in `.brain/sessions/`, as with `@file`. A very large picture is made smaller first.
 
 ## Agents
 

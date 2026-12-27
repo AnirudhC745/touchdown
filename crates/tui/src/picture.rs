@@ -10,6 +10,40 @@ use std::time::{Duration, Instant};
 pub const REVEAL: Duration = Duration::from_millis(700);
 const LONGEST: u32 = 160;
 
+/// Sending makes a picture a third larger, and providers stop at about 5 MB.
+const HEAVY: usize = 7 << 19;
+const WIDEST: u32 = 8000;
+
+fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(12_000), Some(12_000));
+    limits.max_alloc = Some(400 << 20);
+    r.limits(limits);
+    r.decode().ok()
+}
+
+/// The picture as it can be sent: the same bytes, or a smaller copy of a large one.
+pub fn to_send(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let r = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+    let (w, h) = r.into_dimensions().ok()?;
+    if bytes.len() <= HEAVY && w.max(h) <= WIDEST {
+        return Some(bytes);
+    }
+    let full = decode(&bytes)?;
+    let save = |i: &image::DynamicImage, f| {
+        let mut out = std::io::Cursor::new(vec![]);
+        i.write_to(&mut out, f).ok().map(|_| out.into_inner()).filter(|b| b.len() <= HEAVY)
+    };
+    [2400, 1200].into_iter().find_map(|side| {
+        // `thumbnail` would also make a small one larger.
+        let small = if w.max(h) > side { full.thumbnail(side, side) } else { full.clone() };
+        // PNG keeps text sharp. A photo is too large for it.
+        save(&small, image::ImageFormat::Png)
+            .or_else(|| save(&small.into_rgb8().into(), image::ImageFormat::Jpeg))
+    })
+}
+
 /// A small copy of a picture. Transparent parts stay the colour of the terminal.
 #[derive(Clone)]
 pub struct Picture(image::RgbaImage);
@@ -17,12 +51,7 @@ pub struct Picture(image::RgbaImage);
 impl Picture {
     /// None when the bytes are not a picture that can be shown.
     pub fn read(bytes: &[u8]) -> Option<Picture> {
-        let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
-        let mut limits = image::Limits::default();
-        (limits.max_image_width, limits.max_image_height) = (Some(12_000), Some(12_000));
-        limits.max_alloc = Some(400 << 20);
-        r.limits(limits);
-        let full = r.decode().ok()?;
+        let full = decode(bytes)?;
         let small =
             if full.width().max(full.height()) > LONGEST { full.thumbnail(LONGEST, LONGEST) } else { full };
         Some(Picture(small.into_rgba8()))
@@ -187,11 +216,32 @@ impl Live {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::style::width;
 
-    fn sample(w: u32, h: u32) -> Vec<u8> {
+    #[test]
+    fn large_pictures_are_made_smaller_before_sending() {
+        let small = sample(400, 200);
+        assert_eq!(to_send(small.clone()).unwrap(), small);
+        assert!(to_send(b"text".to_vec()).is_none());
+        let wide = to_send(sample(9000, 30)).unwrap();
+        assert_eq!(decode(&wide).unwrap().width(), 2400);
+        // Noise cannot be packed, so the only way is JPEG.
+        let mut n = 1u32;
+        let noisy = image::RgbImage::from_fn(1500, 1000, |_, _| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgb([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8])
+        });
+        let mut out = std::io::Cursor::new(vec![]);
+        noisy.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        assert!(out.get_ref().len() > HEAVY);
+        let sent = to_send(out.into_inner()).unwrap();
+        assert!(sent.len() <= HEAVY && sent.starts_with(&[0xff, 0xd8]), "{}", sent.len());
+        assert_eq!(decode(&sent).unwrap().width(), 1500, "never enlarged");
+    }
+
+    pub fn sample(w: u32, h: u32) -> Vec<u8> {
         let i = image::RgbaImage::from_fn(w, h, |x, _| {
             image::Rgba([200, 30, 30, if x < w / 2 { 255 } else { 0 }])
         });

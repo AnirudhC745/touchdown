@@ -1,6 +1,7 @@
 //! The terminal app. It fills the window and gives the terminal back as it was. Nothing here decides anything about code or safety.
 
 mod app;
+mod clipboard;
 mod goal;
 mod input;
 mod logo;

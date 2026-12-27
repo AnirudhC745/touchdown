@@ -1,3 +1,4 @@
+use crate::clipboard::Desk;
 use crate::goal::{self, Files, Goal, passed, tail};
 use crate::input::Input;
 use crate::logo;
@@ -236,6 +237,9 @@ pub struct App<W: Write> {
     back: Option<Instant>,
     /// Text was just put on the clipboard.
     copied: Option<Instant>,
+    desk: Desk,
+    /// A picture is being read from the clipboard.
+    pasting: Option<Cancel>,
     spent_before: f64,
     failed: Option<String>,
     /// What the user asked for before any model was connected.
@@ -277,6 +281,9 @@ impl<W: Write> App<W> {
             leaving: None,
             back: None,
             copied: None,
+            // Tests bring their own programs and never read the real clipboard.
+            desk: if cfg!(test) { Desk::default() } else { Desk::here() },
+            pasting: None,
             spent_before: 0.0,
             failed: None,
             kept: None,
@@ -903,6 +910,7 @@ impl<W: Write> App<W> {
         // News belongs to the main conversation, whichever is on the screen.
         match m {
             Msg::Term(e) => self.term(e),
+            Msg::Pasted(r) => self.pasted(r),
             Msg::Agent(Event::Member(i, e)) => self.member(i, *e),
             Msg::Agent(Event::MemberEnd(i, ok, words)) => self.end_member(i, ok, words),
             Msg::Picture(Some(i), id, p) => self.within(i + 1, |a| a.news(Msg::Picture(None, id, p))),
@@ -913,7 +921,7 @@ impl<W: Write> App<W> {
 
     fn news(&mut self, m: Msg) {
         match m {
-            Msg::Term(_) => {}
+            Msg::Term(_) | Msg::Pasted(_) => {}
             Msg::Agent(e) => self.agent(e),
             Msg::Ask(q, reply) => {
                 self.asking.push(Asking { q, reply, since: Instant::now(), why: None });
@@ -1369,7 +1377,7 @@ impl<W: Write> App<W> {
                 for (c, d) in COMMANDS {
                     t += &format!("{} {}\n", code(&format!("{c:<11}")), d);
                 }
-                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
+                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. Ctrl+V adds a picture from the clipboard. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
                 self.say(&t);
             }
             "model" if args.is_empty() => self.pick_model(),
@@ -1650,6 +1658,42 @@ impl<W: Write> App<W> {
             return self.say(&dim("You have not sent anything here yet."));
         }
         self.picker = Some(Picker { what: Pick::Asked, all, filter: String::new(), at: 0 });
+    }
+
+    /// Reads a picture from the clipboard, away from the screen because that can take a moment.
+    fn paste_picture(&mut self) {
+        if self.pasting.is_some() {
+            return;
+        }
+        let cancel = Cancel::default();
+        self.pasting = Some(cancel.clone());
+        let (desk, router, tx) = (self.desk.clone(), self.router.clone(), self.tx.clone());
+        let choice = self.view(0).status.choice.clone();
+        std::thread::spawn(move || {
+            let r = desk.picture(&cancel).and_then(|b| {
+                let b = picture::to_send(b).ok_or("What is on the clipboard cannot be read as a picture.")?;
+                let model = router.target(&choice, touchdown_core::router::Level::Balanced).ok();
+                match model.filter(|t| !t.info.sees_images) {
+                    Some(t) => Err(format!("{} cannot see pictures. Choose another with /model.", t.name())),
+                    None => router.pictures.keep(&b).ok_or("This kind of picture cannot be sent.".into()),
+                }
+            });
+            if !cancel.is_stopped() {
+                let _ = tx.send(Msg::Pasted(r));
+            }
+        });
+    }
+
+    fn pasted(&mut self, r: Result<String, String>) {
+        self.pasting = None;
+        match r {
+            Ok(name) => {
+                let before = &self.input.text[..self.input.at];
+                let gap = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+                self.input.insert(&format!("{gap}@{name} "));
+            }
+            Err(e) => self.say(&yellow(&clean(&e))),
+        }
     }
 
     fn set_mode(&mut self, m: Mode) {
@@ -1956,6 +2000,18 @@ impl<W: Write> App<W> {
         if self.form.is_some() {
             return self.form_key(k);
         }
+        if let Some(c) = &self.pasting {
+            match k.code {
+                KeyCode::Esc => {
+                    c.stop();
+                    self.pasting = None;
+                    return;
+                }
+                // Sent now, the message would go without its picture.
+                KeyCode::Enter => return,
+                _ => {}
+            }
+        }
         let hints = self.suggestions();
         match k.code {
             KeyCode::Enter if alt || k.modifiers.contains(KeyModifiers::SHIFT) => self.input.insert("\n"),
@@ -1984,6 +2040,7 @@ impl<W: Write> App<W> {
             KeyCode::Down if !hints.is_empty() => self.suggest = (self.suggest + 1).min(hints.len() - 1),
             KeyCode::Char('p') if ctrl => self.turn_panel(),
             KeyCode::Char('r') if ctrl => self.pick_asked(),
+            KeyCode::Char('v') if ctrl => self.paste_picture(),
             KeyCode::Down if self.can_choose() => {
                 self.v.chosen = Some(self.v.chosen.map_or(0, |i| (i + 1).min(self.v.ideas.len() - 1)));
             }
@@ -2402,6 +2459,9 @@ impl<W: Write> App<W> {
         if self.back.is_some() {
             return yellow("Esc again to go back to an earlier message");
         }
+        if self.pasting.is_some() {
+            return accent("reading the clipboard · esc stops");
+        }
         if self.copied.is_some() {
             return accent("copied");
         }
@@ -2787,6 +2847,70 @@ mod tests {
         assert_eq!(b.app.input.text, "/cost");
         b.key(KeyCode::Up);
         assert_eq!(b.app.input.text, "fix the footer");
+    }
+
+    #[test]
+    fn a_picture_from_the_clipboard_goes_with_the_message() {
+        use crate::clipboard::tests::desk;
+        let ctrl_v = |b: &mut Bed| {
+            b.app.handle(Msg::Term(Term::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL))));
+            b.app.draw();
+        };
+        let mut b = Bed::new("paste", vec![], Mode::Auto);
+        let png = b.dir.join("shot.png");
+        std::fs::write(&png, crate::picture::tests::sample(40, 20)).unwrap();
+        let here = |b: &Bed, script: &str| desk(&b.dir, "mac", &[("osascript", script)]);
+        let shot = format!("echo picture; cat '{}'", png.display());
+
+        // The usual model of these tests cannot see.
+        b.app.desk = here(&b, &shot);
+        b.write("why");
+        ctrl_v(&mut b);
+        b.until(|a| a.pasting.is_none());
+        assert!(
+            b.see().contains("t/balanced cannot see pictures. Choose another with /model."),
+            "{}",
+            b.see()
+        );
+        assert_eq!(b.app.input.text, "why");
+        b.key(KeyCode::Esc);
+        b.write("/model t/fast");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none() && a.v.status.choice == "t/fast");
+
+        for (script, words) in [
+            ("echo none", "There is no picture on the clipboard"),
+            ("echo picture; echo junk", "cannot be read as a picture"),
+        ] {
+            b.app.desk = here(&b, script);
+            ctrl_v(&mut b);
+            b.until(|a| a.pasting.is_none());
+            assert!(b.see().contains(words), "{}", b.see());
+            assert!(b.app.input.text.is_empty());
+        }
+
+        // While it is being read, Enter waits and Esc gives up.
+        b.app.desk = here(&b, "sleep 30");
+        b.write("why");
+        ctrl_v(&mut b);
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("reading the clipboard") && b.app.v.busy.is_none(), "{}", b.see());
+        b.key(KeyCode::Esc);
+        assert!(b.app.pasting.is_none() && b.app.input.text == "why");
+
+        b.app.desk = here(&b, &shot);
+        ctrl_v(&mut b);
+        b.until(|a| a.pasting.is_none());
+        b.write("is this blue?");
+        assert!(b.see().contains("why @screenshot-") && b.see().contains("is this blue?"), "{}", b.see());
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let chats = b.fake.chats();
+        assert_eq!(chats.len(), 1);
+        assert!(chats[0].to_string().contains("data:image/png;base64,"), "{}", chats[0]);
+        // Pasted text is still just text.
+        b.app.handle(Msg::Term(Term::Paste("two\r\nlines".into())));
+        assert_eq!(b.app.input.text, "two\nlines");
     }
 
     #[test]

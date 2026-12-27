@@ -41,6 +41,8 @@ pub enum Msg {
     Back(Vec<Message>, String),
     /// The answer to a side question.
     Aside(Result<String, String>),
+    /// The name of a picture from the clipboard, or why there is none.
+    Pasted(Result<String, String>),
     /// Skills behind a link, to choose from.
     Found(Result<Found, String>),
     /// Whether the user turned on what the project brings.
