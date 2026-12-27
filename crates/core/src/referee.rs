@@ -9,6 +9,7 @@ use crate::hooks::Hooks;
 use crate::redact::is_secret_file;
 use crate::results::{self, Check, Checked};
 use crate::rules::Rules;
+use crate::text::move_paths;
 use crate::tools::{Setup, Tools};
 use crate::ui::{Event, Ui};
 use crate::{Options, Result, Router, git, shell};
@@ -282,7 +283,8 @@ impl Game {
     }
 
     fn run(&self, root: &Path, notes: &Path, line: &str) -> Result<Option<Run>> {
-        let tools = self.tools(root, notes, line)?;
+        let mut tools = self.tools(root, notes, line)?;
+        tools.apart = root != self.root;
         let Some(check) = tools.run_check() else { return Ok(None) };
         let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();
         Ok(Some(Run { check, counts }))
@@ -431,7 +433,7 @@ impl Game {
         let unknown = |s: &str| Ok(Before::Unknown(s.into()));
         let state = State::read(eyes, point)?;
         let failed: BTreeSet<&String> = now.check.failed.iter().collect();
-        let dir = place.copy(&self.root, &state, &self.cancel)?;
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
         let same = self.in_copy(place, &dir, &self.line)?;
         if same.check.ok {
@@ -440,7 +442,7 @@ impl Game {
         if !same.ended() || same.check.failed.iter().collect::<BTreeSet<_>>() != failed {
             return unknown("the tests behave differently in a clean copy of your project");
         }
-        let dir = place.copy(&self.root, &state, &self.cancel)?;
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
         let old = self.in_copy(place, &dir, &self.line)?;
         self.then = old.ended().then(|| old.counts.clone());
@@ -474,8 +476,10 @@ impl Game {
             if let Some(why) = &state.doubt {
                 return unknown(why);
             }
-            let cut = |t: &str| t.contains("characters left out");
-            if cut(&same.check.text) || !places(&same.check.text).is_subset(&places(&old.check.text)) {
+            // Pytest names the file and the class with each test.
+            let full = failed.iter().all(|f| f.contains(".py::"));
+            if !full && (same.counts.cut || same.counts.places.iter().any(|p| !old.counts.places.contains(p)))
+            {
                 return unknown("tests with the same names failed there, but perhaps others");
             }
         }
@@ -528,13 +532,13 @@ impl Game {
         }
         self.ui.event(Event::Notice(format!("Counting the tests of {}.", point.words)));
         let state = State::read(eyes, point)?;
-        let dir = place.copy(&self.root, &state, &self.cancel)?;
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
         let old = self.in_copy(place, &dir, &self.line)?;
         let there = Some(&old).filter(|o| o.ended()).and_then(|o| tally(&o.counts)).ok_or(SILENT)?;
         if there.0 > here.0 || there.1 < here.1 {
             // A copy can run other tests than the user's folder does. Only the difference in the code counts.
-            let dir = place.copy(&self.root, &state, &self.cancel)?;
+            let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
             state.bring(&self.root, &dir)?;
             let same = self.in_copy(place, &dir, &self.line)?;
             if tally(&same.counts) != Some(here) {
@@ -546,7 +550,8 @@ impl Game {
 
     fn in_copy(&self, place: &Place, dir: &Path, line: &str) -> Result<Run> {
         self.cancel.check().map_err(|e| e.message)?;
-        let run = self.run(dir, &place.base.join("notes-copy"), line)?;
+        let line = move_paths(line, &self.root, dir);
+        let run = self.run(dir, &place.base.join("notes-copy"), &line)?;
         self.cancel.check().map_err(|e| e.message)?;
         run.ok_or("the tests could not run in a copy".into())
     }
@@ -573,9 +578,12 @@ impl Game {
 
 /// How many tests gave a result, and how many were skipped.
 fn tally(c: &Checked) -> Option<(u32, u32)> {
-    let skipped = c.skipped.unwrap_or(0);
-    let known = c.passed.is_some() || !c.failed.is_empty() || skipped > 0;
-    known.then(|| (c.passed.unwrap_or(0) + c.failed.len() as u32, skipped))
+    // Without the number of failures nobody knows how many ran.
+    if c.cut || !c.ok && c.broken.is_none() {
+        return None;
+    }
+    let (skipped, ran) = (c.skipped.unwrap_or(0), c.passed.unwrap_or(0) + c.broken.unwrap_or(0));
+    (c.passed.is_some() || ran + skipped > 0).then_some((ran, skipped))
 }
 
 fn passing(now: &Run) -> Verdict {
@@ -694,51 +702,53 @@ fn says_fail(text: &str) -> bool {
 fn outside(text: &str) -> Option<&'static str> {
     let t = text.to_lowercase();
     let has = |all: &[&str]| all.iter().any(|s| t.contains(s));
-    if has(&[
-        // Without `host`, it is what bundlers say about a wrong import.
-        "could not resolve host",
-        "enotfound",
-        "eai_again",
-        "getaddrinfo",
-        "gaierror",
-        "nodename nor servname",
-        "name or service not known",
-        "name resolution",
-        "failed to lookup address",
-        "no such host",
-        "network is unreachable",
-        "no route to host",
-        "enetunreach",
-        "ehostunreach",
-        "dns error",
-        "max retries exceeded",
-        "are you connected to the internet",
-        // Node says no more than this when a test uses `fetch`.
-        "fetch failed",
-        "failed to fetch",
-        "network request failed",
-        "error sending request",
-        "net::err_",
-        "unknownhostexception",
-        "php_network_getaddresses",
-    ]) {
+    // Whole words in capitals: `ModuleNotFoundError` has the letters of `ENOTFOUND` in it.
+    let codes =
+        |all: &[&str]| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| all.contains(&w));
+    if codes(&["ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"])
+        || has(&[
+            // Without `host`, it is what bundlers say about a wrong import.
+            "could not resolve host",
+            "getaddrinfo",
+            "gaierror",
+            "nodename nor servname",
+            "name or service not known",
+            "name resolution",
+            "failed to lookup address",
+            "no such host",
+            "network is unreachable",
+            "no route to host",
+            "dns error",
+            "max retries exceeded",
+            "are you connected to the internet",
+            // Node says no more than this when a test uses `fetch`.
+            "fetch failed",
+            "failed to fetch",
+            "network request failed",
+            "error sending request",
+            "net::err_",
+            "unknownhostexception",
+            "php_network_getaddresses",
+        ])
+    {
         return Some("Tests seem to need the internet, which they do not get here");
     }
-    if has(&[
-        "connection refused",
-        "connectionrefusederror",
-        "econnrefused",
-        "could not connect to",
-        "can't connect to",
-        "connection to server at",
-        "docker daemon",
-        "java.net.connectexception",
-    ]) {
+    if codes(&["ECONNREFUSED"])
+        || has(&[
+            "connection refused",
+            "connectionrefusederror",
+            "could not connect to",
+            "can't connect to",
+            "connection to server at",
+            "docker daemon",
+            "java.net.connectexception",
+        ])
+    {
         return Some("Tests seem to need a service that does not answer, such as a database");
     }
-    let codes = ["EPERM", "EROFS", "EACCES"].iter().any(|c| text.contains(c));
-    (codes || has(&["operation not permitted", "read-only file system", "permission denied"]))
-        .then_some("Tests seem to need something that the sandbox or this computer does not allow")
+    (codes(&["EPERM", "EROFS", "EACCES"])
+        || has(&["operation not permitted", "read-only file system", "permission denied"]))
+    .then_some("Tests seem to need something that the sandbox or this computer does not allow")
 }
 
 /// Something that has to be installed. The code can also be at fault, for example with a wrong import.
@@ -750,7 +760,7 @@ fn lacks(text: &str) -> Option<String> {
             r#"No module named '?([\w.-]+)|Cannot find (?:module|package) ['"]([^./'"][^'"]*)['"]"#,
             r#"|Failed to resolve import "([^./"][^"]*)"|no required module provides package ([^\s;]+)"#,
             r"|failed to (?:get|download|load source for dependency) `([^`]+)`|no matching package named `([^`]+)`",
-            r"|cannot load such file -- ([^\s./][^\s]*)",
+            r"|cannot load such file -- ([^\s./][^\s]*)|No package metadata was found for ([\w.-]+)",
         ))
         .expect("built-in pattern")
     });
@@ -767,24 +777,6 @@ fn lacks(text: &str) -> Option<String> {
         r"|error: no such command",
     );
     finds(&PROGRAM, program, text).then(|| "A program that the tests need is not installed".into())
-}
-
-/// Where the failures are: classes, packages and files. Two of them can have a test of the same name.
-fn places(text: &str) -> BTreeSet<String> {
-    static PLACE: OnceLock<Regex> = OnceLock::new();
-    let re = PLACE.get_or_init(|| {
-        Regex::new(concat!(
-            r"^(?:(?:FAIL|ERROR): (\S+ \(.+)",
-            r"|error: test failed, to rerun pass (.+)",
-            r"|\s*FAIL\s+(\S+).*",
-            r"|\s*location: '(.+?)(?::\d+)*')\s*$"
-        ))
-        .expect("built-in pattern")
-    });
-    text.lines()
-        .filter_map(|l| re.captures(l))
-        .filter_map(|c| c.iter().skip(1).flatten().next().map(|m| m.as_str().to_string()))
-        .collect()
 }
 
 // ---- the clean copy ---------------------------------------------------------------------------
@@ -1288,7 +1280,7 @@ impl Place {
 
     /// The commit with the installed packages, under the project's own name. Always a new folder
     /// at the same address: git never works in one where tests ran, because they could have changed it.
-    fn copy(&mut self, root: &Path, state: &State, cancel: &Cancel) -> Result<PathBuf> {
+    fn copy(&mut self, root: &Path, state: &State, boxed: bool, cancel: &Cancel) -> Result<PathBuf> {
         let stop = || cancel.check().map_err(|e| e.message);
         let failed = |_| "a clean copy could not be made".to_string();
         let name = root.file_name().ok_or("the project has no name")?;
@@ -1318,7 +1310,7 @@ impl Place {
             if let Some(d) = to.parent() {
                 fs::create_dir_all(d).map_err(|e| failed(e.to_string()))?;
             }
-            packages(&root.join(p), &to, root, cancel)?;
+            packages(&root.join(p), &to, (root, &dir), boxed, cancel)?;
         }
         // Dependencies need not be built twice. The files of the new copy are newer than what was built
         // from the first, so cargo builds the project itself again.
@@ -1353,11 +1345,20 @@ fn sweep(temp: &Path) {
     }
 }
 
-/// Copies a folder of installed packages. Refuses one that leads back to the user's code: the tests of
-/// the last commit would then run the new code.
-fn packages(from: &Path, to: &Path, root: &Path, cancel: &Cancel) -> Result<()> {
-    if leads_back(from, root) {
-        return Err("the installed packages point to your working files".into());
+/// Copies a folder of installed packages. A project that is itself installed there ("editable") would
+/// lead back to the user's files, and the tests of the last commit would then run the new code. So such
+/// notes get the address of the copy. That is safe only in the sandbox, which closes the user's folder:
+/// whatever still leads there fails.
+fn packages(
+    from: &Path,
+    to: &Path,
+    (root, copy): (&Path, &Path),
+    boxed: bool,
+    cancel: &Cancel,
+) -> Result<()> {
+    const BACK: &str = "the installed packages point to your working files";
+    if !boxed && leads_back(from, root) {
+        return Err(BACK.into());
     }
     let mut c = Command::new("/bin/cp");
     if cfg!(target_os = "macos") {
@@ -1368,24 +1369,59 @@ fn packages(from: &Path, to: &Path, root: &Path, cancel: &Cancel) -> Result<()> 
     }
     c.arg(from).arg(to);
     let o = shell::run(c, None, Duration::from_secs(300), cancel, &mut |_| {});
-    match o {
-        Ok(o) if o.code == Some(0) => Ok(()),
-        _ => Err("the installed packages could not be copied".into()),
+    if !o.is_ok_and(|o| o.code == Some(0)) {
+        return Err("the installed packages could not be copied".into());
     }
+    if boxed {
+        lead_to_copy(to, root, copy).map_err(|_| "the installed packages could not be copied")?;
+        if leads_back(to, root) {
+            return Err(BACK.into());
+        }
+    }
+    Ok(())
 }
 
-fn leads_back(from: &Path, root: &Path) -> bool {
-    let here = root.to_string_lossy();
-    let walk = ignore::WalkBuilder::new(from).standard_filters(false).max_depth(Some(5)).build();
-    walk.flatten().any(|e| {
-        let name = e.file_name().to_string_lossy();
+fn files_of_packages(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
+    ignore::WalkBuilder::new(dir).standard_filters(false).max_depth(Some(5)).build().flatten()
+}
+
+/// How Python notes a package that is installed "editable".
+fn is_note(name: &str) -> bool {
+    name.ends_with(".pth") || name.ends_with(".egg-link") || name.starts_with("__editable__")
+}
+
+/// Changes the user's folder to the copy in such notes, and in the programs of a Python environment,
+/// which name their Python with its full address.
+fn lead_to_copy(dir: &Path, root: &Path, copy: &Path) -> std::io::Result<()> {
+    for e in files_of_packages(dir).filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+        let program = e.path().parent() == Some(&dir.join("bin"));
+        if !program && !is_note(&e.file_name().to_string_lossy()) {
+            continue;
+        }
+        match String::from_utf8(fs::read(e.path())?) {
+            Ok(old) => {
+                let new = move_paths(&old, root, copy);
+                if new != old {
+                    fs::write(e.path(), new)?;
+                }
+            }
+            // Python makes these again from the note itself.
+            Err(_) if e.path().extension().is_some_and(|x| x == "pyc") => fs::remove_file(e.path())?,
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn leads_back(dir: &Path, root: &Path) -> bool {
+    files_of_packages(dir).any(|e| {
         if e.path_is_symlink() {
             // Links inside the folder come along and stay right. A full path into the project does not.
             return fs::read_link(e.path()).is_ok_and(|l| l.is_absolute() && l.starts_with(root));
         }
-        // How Python notes a package that is installed "editable".
-        let note = name.ends_with(".pth") || name.ends_with(".egg-link") || name.starts_with("__editable__");
-        note && fs::read(e.path()).is_ok_and(|b| String::from_utf8_lossy(&b).contains(&*here))
+        let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+        is_note(&e.file_name().to_string_lossy())
+            && fs::read(e.path()).map(text).is_ok_and(|t| move_paths(&t, root, Path::new("/")) != t)
     })
 }
 
@@ -1430,6 +1466,8 @@ mod tests {
             "socket.gaierror: [Errno 8] nodename nor servname provided, or not known",
             "dial tcp: lookup example.com: no such host",
             "Error: connect ECONNREFUSED 127.0.0.1:5432",
+            "Error: getaddrinfo ENOTFOUND example.com",
+            "code: 'ENOTFOUND'",
             "  error: 'fetch failed'\n  code: 'ERR_TEST_FAILURE'",
             "java.net.UnknownHostException: example.com",
             "psycopg.OperationalError: connection to server at \"localhost\" failed",
@@ -1437,13 +1475,22 @@ mod tests {
         ] {
             assert!(outside(text).is_some(), "{text}");
         }
-        for text in ["AssertionError: 1 != 2", "Could not resolve \"./a\"", "superman", "not found"] {
+        for text in [
+            "AssertionError: 1 != 2",
+            "Could not resolve \"./a\"",
+            "superman",
+            "not found",
+            "ModuleNotFoundError: No module named 'x'",
+            "importlib.metadata.PackageNotFoundError: No package metadata was found for toolz",
+            "{ code: 'MODULE_NOT_FOUND' }",
+        ] {
             assert_eq!(outside(text), None, "{text}");
         }
         for text in [
             "/usr/bin/python3: No module named pytest",
             "ModuleNotFoundError: No module named 'requests'",
             "Error: Cannot find module 'express'",
+            "importlib.metadata.PackageNotFoundError: No package metadata was found for toolz",
             "make: pytest: No such file or directory",
             "sh: 1: jest: not found",
         ] {
@@ -1460,19 +1507,6 @@ mod tests {
         for text in ["10 examples, 0 failures", "something went wrong"] {
             assert!(!says_fail(text), "{text}");
         }
-    }
-
-    #[test]
-    fn knows_two_tests_of_the_same_name_apart() {
-        let a = places(
-            "FAIL: test_x (m.A.test_x)\nFAIL\tapp/a\t0.1s\nerror: test failed, to rerun pass `-p a --lib`",
-        );
-        let b = places(
-            "FAIL: test_x (m.B.test_x)\nFAIL\tapp/b\t0.1s\nerror: test failed, to rerun pass `-p b --lib`",
-        );
-        assert!(a.len() == 3 && a.is_disjoint(&b), "{a:?}");
-        let line = |n: u32| places(&format!("  location: '/w/a.test.js:{n}:1'"));
-        assert!(line(3) == line(4) && line(3).len() == 1);
     }
 
     #[test]

@@ -16,6 +16,14 @@ pub struct Checked {
     pub skipped: Option<u32>,
     /// Names, as the test tool writes them. May be empty although something failed.
     pub failed: Vec<String>,
+    /// How many failed, as the test tool counts them.
+    pub broken: Option<u32>,
+    /// Where the failures are: classes, packages and files.
+    #[serde(skip)]
+    pub places: Vec<String>,
+    /// The output was so long that a part of it was not read.
+    #[serde(skip)]
+    pub cut: bool,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
@@ -221,6 +229,25 @@ fn passed(text: &str) -> Option<u32> {
         })
 }
 
+/// How many failed, in the words of the common tools.
+fn broken(text: &str) -> Option<u32> {
+    static CARGO: OnceLock<Regex> = OnceLock::new();
+    static JEST: OnceLock<Regex> = OnceLock::new();
+    static NODE: OnceLock<Regex> = OnceLock::new();
+    static PYTEST: OnceLock<Regex> = OnceLock::new();
+    static PYTEST_ERROR: OnceLock<Regex> = OnceLock::new();
+    static UNITTEST: OnceLock<Regex> = OnceLock::new();
+    number(r"(?m)^test result: .*?\b(\d+) failed;", text, &CARGO)
+        .or_else(|| number(r"(?m)^\s*Tests:?\s+.*?\b(\d+) failed", text, &JEST))
+        .or_else(|| number(r"(?m)^(?:#|ℹ) (?:fail|cancelled) (\d+)", text, &NODE))
+        .or_else(|| {
+            let failed = number(r"(?m)^=*\s*(\d+) failed\b.* in [\d.]+s", text, &PYTEST);
+            let errors = number(r"(?m)^=*\s*(?:\d+ \w+, )*(\d+) errors?\b.* in [\d.]+s", text, &PYTEST_ERROR);
+            failed.into_iter().chain(errors).reduce(|a, b| a + b)
+        })
+        .or_else(|| number(r"(?m)^FAILED \(.*?(?:failures|errors)=(\d+)", text, &UNITTEST))
+}
+
 /// How many were left out or do not count, in the words of the common tools.
 fn skipped(text: &str) -> Option<u32> {
     static CARGO: OnceLock<Regex> = OnceLock::new();
@@ -255,14 +282,15 @@ fn failed(text: &str) -> Vec<String> {
     static LINE: OnceLock<Regex> = OnceLock::new();
     let re = LINE.get_or_init(|| {
         Regex::new(concat!(
-            r"^(?:(?:FAILED|ERROR) (?P<pytest>\S+?::.+?)(?: - .*)?",
+            r"^(?:(?:FAILED|ERROR|SUBFAILED[(\[].*[)\]]) (?P<pytest>\S+?::.+?)(?: - .*)?",
             r"|(?:FAIL|ERROR): (?P<unittest>\S+) \(.*\).*",
             r"|\s*--- FAIL: (?P<go>\S+) \(.*",
             r"|test (?P<cargo>\S+) (?:- should panic )?\.\.\. FAILED",
             r"|(?P<quiet>\S+) --- FAILED",
             r"|\s*● (?P<jest>\S.* › .+)",
             r"|\s*FAIL\s+(?P<vitest>\S+ > .+?)",
-            r"|\s*not ok \d+ - (?P<tap>.+?)(?: # .*)?)\s*$"
+            r"|\s*not ok \d+ - (?P<tap>.+?)(?: # .*)?",
+            r"|\s*✖ (?P<node>.+?) \(\d[\d.]*ms\))\s*$"
         ))
         .expect("built-in pattern")
     });
@@ -270,7 +298,7 @@ fn failed(text: &str) -> Vec<String> {
     for c in text.lines().filter_map(|l| re.captures(l)) {
         let Some(name) = c.iter().skip(1).flatten().next() else { continue };
         let name = name.as_str().trim().to_string();
-        if !out.contains(&name) && out.len() < 200 {
+        if !out.contains(&name) && out.len() < 1000 {
             out.push(name);
         }
     }
@@ -280,14 +308,42 @@ fn failed(text: &str) -> Vec<String> {
     out
 }
 
+/// Where the failures are: classes, packages and files. Two of them can have a test of the same name.
+fn places(text: &str) -> Vec<String> {
+    static PLACE: OnceLock<Regex> = OnceLock::new();
+    let re = PLACE.get_or_init(|| {
+        Regex::new(concat!(
+            r"^(?:(?:FAIL|ERROR): (\S+ \(.+)",
+            r"|error: test failed, to rerun pass (.+)",
+            r"|\s*FAIL\s+(\S+).*",
+            r"|\s*location: '(.+?)(?::\d+)*'",
+            r"|test at (.+?)(?::\d+)+)\s*$"
+        ))
+        .expect("built-in pattern")
+    });
+    let mut out: Vec<String> = vec![];
+    for c in text.lines().filter_map(|l| re.captures(l)) {
+        let Some(place) = c.iter().skip(1).flatten().next().map(|m| m.as_str()) else { continue };
+        if !out.iter().any(|o| o == place) {
+            out.push(place.into());
+        }
+    }
+    out
+}
+
 /// The exit code decides; the text only adds details.
 pub fn read(ok: bool, text: &str) -> Checked {
-    let failed = if ok { vec![] } else { failed(text) };
+    let (failed, places, broken) = match ok {
+        true => (vec![], vec![], None),
+        false => (failed(text), places(text), broken(text)),
+    };
     Checked {
         ok,
         passed: passed(text),
         skipped: skipped(text),
         failed,
+        places,
+        broken,
         time: crate::session::now(),
         ..Checked::default()
     }
@@ -409,6 +465,39 @@ mod tests {
     }
 
     #[test]
+    fn knows_two_tests_of_the_same_name_apart() {
+        let a = places(
+            "FAIL: test_x (m.A.test_x)\nFAIL\tapp/a\t0.1s\nerror: test failed, to rerun pass `-p a --lib`",
+        );
+        let b = places(
+            "FAIL: test_x (m.B.test_x)\nFAIL\tapp/b\t0.1s\nerror: test failed, to rerun pass `-p b --lib`",
+        );
+        assert!(a.len() == 3 && a.iter().all(|p| !b.contains(p)), "{a:?}");
+        let line = |n: u32| places(&format!("  location: '/w/a.test.js:{n}:1'"));
+        assert!(line(3) == line(4) && line(3).len() == 1);
+        assert_eq!(places("test at tests/a.test.js:3:1\n"), ["tests/a.test.js"]);
+    }
+
+    #[test]
+    fn counts_what_failed() {
+        for (text, n) in [
+            (
+                "test result: FAILED. 3 passed; 1 failed; 0 ignored\ntest result: FAILED. 0 passed; 2 failed;\n",
+                3,
+            ),
+            ("Tests:       2 failed, 3 passed, 5 total\n", 2),
+            ("      Tests  2 failed | 3 passed (5)\n", 2),
+            ("# pass 9\n# fail 4\n# cancelled 1\n", 5),
+            ("== 2 failed, 3 passed, 1 error in 0.1s ==\n", 3),
+            ("1 error in 0.1s\n", 1),
+            ("Ran 5 tests in 0.1s\n\nFAILED (failures=2, skipped=1)\n", 2),
+        ] {
+            assert_eq!(read(false, text).broken, Some(n), "{text}");
+        }
+        assert_eq!(read(false, "Killed\n").broken, None);
+    }
+
+    #[test]
     fn counts_what_was_skipped() {
         for (text, n) in [
             (
@@ -436,6 +525,12 @@ mod tests {
                 Some(12),
                 vec!["tests/test_a.py::test_logout", "tests/test_b.py::T::test_x[a b]"],
             ),
+            (
+                "pytest, parts of a test",
+                "SUBFAILED(code='a b') tests/a.py::T::test_x - AssertionError: 'a' != 'b (c) d'\nSUBFAILED[odd] (i=1) tests/a.py::T::test_x - assert 1\n1 failed, 10 passed, 41 subtests passed in 0.06s\n",
+                Some(10),
+                vec!["tests/a.py::T::test_x"],
+            ),
             ("pytest, all bad", "FAILED a.py::test_x\n1 failed in 0.02s\n", None, vec!["a.py::test_x"]),
             (
                 "unittest",
@@ -448,6 +543,12 @@ mod tests {
                 "test a::ok ... ok\ntest a::bad ... FAILED\ntest result: FAILED. 3 passed; 1 failed; 0 ignored\ntest result: ok. 4 passed; 0 failed;\n",
                 Some(7),
                 vec!["a::bad"],
+            ),
+            (
+                "node 24",
+                "✖ outer (1.5ms)\nℹ tests 3\nℹ pass 1\nℹ fail 2\n\n✖ failing tests:\n\ntest at a.test.js:3:1\n✖ outer (1.5ms)\n",
+                Some(1),
+                vec!["outer"],
             ),
             ("cargo -q", "a::bad --- FAILED\n", None, vec!["a::bad"]),
             (

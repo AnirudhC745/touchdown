@@ -105,6 +105,9 @@ pub struct Tools {
     always: Mutex<HashSet<String>>,
     /// The user's own folder, if `root` is a copy of it.
     base: PathBuf,
+    /// `root` is a copy that has to stand on its own: commands cannot read the user's folder, except for
+    /// what git keeps there.
+    pub(crate) apart: bool,
     /// Commands can run in a sandbox.
     pub(crate) boxed: bool,
     /// The user's answer to running the check without one.
@@ -424,6 +427,7 @@ impl Tools {
             whole: whole.into(),
             always: Default::default(),
             base: s.base,
+            apart: false,
             boxed: s.boxed,
             open_check: Default::default(),
             outside: s.outside.into(),
@@ -1308,7 +1312,7 @@ impl Tools {
         let whole = self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
         if o.code.is_some() && whole {
             let seconds = o.took.as_secs_f64();
-            self.checked(Checked { seconds, ..self.results(o.code == Some(0), &shell::plain(&o.text)) });
+            self.checked(Checked { seconds, ..self.results(o.code == Some(0), &o) });
         }
         if o.code == Some(0) && whole {
             self.unchecked.store(false, Ordering::Relaxed);
@@ -1356,6 +1360,13 @@ impl Tools {
             true => {
                 let mut limits = Limits::project(&self.root, how.network, how.git);
                 limits.protect.extend(self.locked.iter().cloned());
+                if self.apart {
+                    let all = std::fs::read_dir(&self.base).map_err(|e| e.to_string())?.flatten();
+                    // Where a link leads can be a place that everybody needs.
+                    let own = all
+                        .filter(|e| e.file_name() != ".git" && e.file_type().is_ok_and(|t| !t.is_symlink()));
+                    limits.hide.extend(own.map(|e| e.path()));
+                }
                 sandbox::wrap(&argv, &limits).ok_or("no sandbox on this system")?
             }
             false => {
@@ -1368,6 +1379,16 @@ impl Tools {
         if !how.keys {
             for (k, _) in std::env::vars_os().filter(|(k, _)| secret_env(&k.to_string_lossy())) {
                 cmd.env_remove(k);
+            }
+        }
+        if self.apart {
+            // An activated Python environment is in `PATH` with its full address.
+            for (k, v) in std::env::vars_os().filter(|(k, _)| !secret_env(&k.to_string_lossy())) {
+                let Some(v) = v.to_str() else { continue };
+                let new = crate::text::move_paths(v, &self.base, &self.root);
+                if new != v {
+                    cmd.env(k, new);
+                }
             }
         }
         cmd.envs([
@@ -1417,8 +1438,13 @@ impl Tools {
         self.ui.event(Event::Checked(c));
     }
 
-    fn results(&self, ok: bool, text: &str) -> Checked {
-        crate::results::read(ok, &self.redactor.clean(text))
+    fn results(&self, ok: bool, o: &shell::Output) -> Checked {
+        let mut c = crate::results::read(ok, &shell::plain(o.whole.as_ref().unwrap_or(&o.text)));
+        c.cut = o.whole.is_none();
+        for name in c.failed.iter_mut().chain(&mut c.places) {
+            *name = self.redactor.clean(name);
+        }
+        c
     }
 
     /// Which tests failed when exactly these files were tested, if that ever happened.
@@ -1528,7 +1554,7 @@ impl Tools {
             let o = run(&few)?;
             took += o.took;
             let text = shell::plain(&o.text);
-            let mut c = self.results(false, &text);
+            let mut c = self.results(false, &o);
             if o.code.is_some_and(|c| c != 0) && !c.failed.is_empty() {
                 let known = c.failed.iter().all(|f| self.confirmed.lock().unwrap().contains(f));
                 let sure = match crate::results::only(line, &c.failed).filter(|_| !known) {
@@ -1557,7 +1583,7 @@ impl Tools {
             return Ok((Check { timed_out: true, text, ..Check::default() }, words));
         }
         let ok = first.code == Some(0);
-        let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &text) };
+        let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &first) };
         if ok {
             self.checked(c);
             return Ok((Check { ok, text, ..Check::default() }, format!("passed, {}", secs(took))));
@@ -1599,7 +1625,7 @@ impl Tools {
                 "Flaky: {} failed once and passed when the same code was tested again.",
                 self.redactor.clean(&some(&flaky))
             )));
-            self.checked(Checked { flaky, ..self.results(true, &text) });
+            self.checked(Checked { flaky, ..self.results(true, &o) });
             return Ok((
                 Check { ok: true, text, ..Check::default() },
                 format!("passed the second time, {}", secs(took)),
@@ -1609,7 +1635,7 @@ impl Tools {
             return real(c, text, took);
         }
         let text = shell::plain(&o.text);
-        let second = self.results(false, &text);
+        let second = self.results(false, &o);
         let gone: Vec<String> = c.failed.iter().filter(|f| !second.failed.contains(f)).cloned().collect();
         if !gone.is_empty() && !second.failed.is_empty() {
             *hint = format!(

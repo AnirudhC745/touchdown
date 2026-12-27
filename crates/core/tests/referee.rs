@@ -220,10 +220,78 @@ fn installed_packages_come_along() {
     let v = judge(&b, check);
     assert_eq!(v.call, Call::FailedBefore, "{v:?}");
     // Packages that lead back to the user's files would test the new code twice.
-    put(&b, "node_modules/dep/app.pth", b.project.to_str().unwrap());
+    std::os::unix::fs::symlink(&b.project, b.project.join("node_modules/app")).unwrap();
     let v = judge(&b, check);
     assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
     assert!(v.reason.contains("point to your working files"), "{}", v.reason);
+}
+
+/// As `pip install -e .` leaves it: the program names its Python with the full address, and a note in the
+/// environment leads to the user's folder.
+#[test]
+fn a_project_that_is_installed_in_its_own_environment_is_compared() {
+    let b = bed(&[(".gitignore", ".venv\n"), ("readme", ""), ("src/code.sh", "echo good\n")]);
+    let root = b.project.to_str().unwrap();
+    put(&b, ".venv/lib/python3/site-packages/app.pth", &format!("{root}/src\n"));
+    // Stands for pytest: it finds the code only through the note.
+    let tool = "for f in $(cat \"$ENVDIR/lib/python3/site-packages/app.pth\"); do\n\
+                [ \"$(sh $f/code.sh)\" = good ] || { echo 'FAILED test_a.py::test_code'; exit 1; }\ndone\n\
+                echo '1 passed in 0.01s'\n";
+    put(&b, ".venv/bin/check", &format!("ENVDIR='{root}/.venv'\n{tool}"));
+    let check = "sh .venv/bin/check";
+    assert_eq!(judge(&b, check).call, Call::Touchdown);
+    put(&b, "src/code.sh", "echo bad\n");
+    let v = judge(&b, check);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    // The command may name the folder too.
+    let v = judge(&b, &format!("sh {root}/.venv/bin/check"));
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    git(&b.project, &["commit", "-qam", "bad"]);
+    put(&b, "readme", "more");
+    let v = judge(&b, check);
+    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    // An address that nobody can recognise is closed in the copy, so it cannot give a wrong answer.
+    let hidden = format!("d=$(echo '{}' | tr '#' '/')\nENVDIR=$d/.venv\n{tool}", root.replace('/', "#"));
+    put(&b, ".venv/bin/check", &hidden);
+    let v = judge(&b, check);
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+}
+
+#[test]
+fn results_count_anywhere_in_a_long_output() {
+    // The names of the failed tests stand in the middle, which is left out of what is shown.
+    let fill = format!("yes {} | head -400\n", "x".repeat(200));
+    let test = |end: &str| {
+        format!(
+            "{fill}echo 'not ok 1 - adds'; echo \"location: '/w/a.test.js:3:1'\"\n{fill}echo '# pass 7'; echo '# fail 1'; {end}\n"
+        )
+    };
+    let b = bed(&[("check.sh", &test("exit 1")), ("readme", "")]);
+    put(&b, "readme", "more");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.failed_before), (Call::FailedBefore, vec!["adds".to_string()]));
+    // Failed tests ran too, so there is nothing to say about fewer tests.
+    let b = bed(&[("check.sh", "echo '# pass 8'; echo '# fail 0'\n")]);
+    put(&b, "check.sh", "echo '# pass 7'; echo '# fail 1'; exit 1\n");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.before, v.notes.len()), (Call::NoGood, Some((8, 0)), 0), "{v:?}");
+    // And without that number nothing is claimed.
+    put(&b, "check.sh", "echo '# pass 7'; exit 1\n");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.notes.len()), (Call::NoGood, 0), "{v:?}");
+}
+
+#[test]
+fn many_failures_are_compared_by_their_full_names() {
+    // The output is longer than what is kept of it.
+    let long = "x".repeat(400);
+    let test = format!(
+        "for i in $(seq 60); do echo {long}; echo \"FAILED test_a.py::A::test_$i\"; done; echo '60 failed in 1s'; exit 1\n"
+    );
+    let b = bed(&[("check.sh", &test)]);
+    put(&b, "readme", "more");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
 }
 
 #[test]
