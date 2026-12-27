@@ -38,6 +38,7 @@ fn a_session_cut_off_inside_a_letter_goes_on() {
     // What is said next must not be glued to the half line, or it would be lost too.
     let asked: Vec<String> = Session::points(&brain, &id).into_iter().map(|p| p.text).collect();
     assert_eq!(asked, ["first", "second"]);
+    assert_eq!(Session::asked(&brain), ["first", "second"]);
     assert_eq!(Session::read(&brain, &id).unwrap().1.len(), 4);
 }
 

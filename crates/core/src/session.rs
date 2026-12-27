@@ -188,11 +188,11 @@ impl Session {
         for (_, path) in files {
             let Ok(f) = File::open(path) else { continue };
             let turns: Vec<String> = BufReader::new(f)
-                .lines()
+                .split(b'\n')
                 .map_while(|l| l.ok())
                 // Most of a file is what tools said; that need not be understood.
-                .filter(|l| l.starts_with(r#"{"type":"turn""#))
-                .filter_map(|l| match serde_json::from_str(&l).ok()? {
+                .filter(|l| l.starts_with(br#"{"type":"turn""#))
+                .filter_map(|l| match serde_json::from_slice(&l).ok()? {
                     Line::Turn { text, .. } if text != WENT_ON => Some(text),
                     _ => None,
                 })
