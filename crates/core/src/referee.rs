@@ -595,6 +595,14 @@ fn outside(text: &str) -> Option<&'static str> {
         "dns error",
         "max retries exceeded",
         "are you connected to the internet",
+        // Node says no more than this when a test uses `fetch`.
+        "fetch failed",
+        "failed to fetch",
+        "network request failed",
+        "error sending request",
+        "net::err_",
+        "unknownhostexception",
+        "php_network_getaddresses",
     ]) {
         return Some("Tests seem to need the internet, which they do not get here");
     }
@@ -606,6 +614,7 @@ fn outside(text: &str) -> Option<&'static str> {
         "can't connect to",
         "connection to server at",
         "docker daemon",
+        "java.net.connectexception",
     ]) {
         return Some("Tests seem to need a service that does not answer, such as a database");
     }
@@ -1147,6 +1156,8 @@ mod tests {
             "socket.gaierror: [Errno 8] nodename nor servname provided, or not known",
             "dial tcp: lookup example.com: no such host",
             "Error: connect ECONNREFUSED 127.0.0.1:5432",
+            "  error: 'fetch failed'\n  code: 'ERR_TEST_FAILURE'",
+            "java.net.UnknownHostException: example.com",
             "psycopg.OperationalError: connection to server at \"localhost\" failed",
             "PermissionError: [Errno 1] Operation not permitted",
         ] {
