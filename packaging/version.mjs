@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // The version lives in Cargo.toml; Cargo.lock and CHANGELOG.md follow it. This keeps the three together.
+// The plugin for Claude Code gets the new number too, and runs the version before it, which npm has already.
 //
 //   node packaging/version.mjs show            the version in Cargo.toml
 //   node packaging/version.mjs check           fail when the files disagree
@@ -70,6 +71,14 @@ const bump = (which) => {
   write("Cargo.toml", read("Cargo.toml").replace(/(\[workspace\.package\]\nversion = ")[^"]+/, `$1${version}`))
   write("Cargo.lock", read("Cargo.lock").replace(LOCKED, `$1${version}$3`))
   write("CHANGELOG.md", read("CHANGELOG.md").replace(UNRELEASED, `${UNRELEASED}\n## ${version} - ${today}\n`))
+  const plugin = "plugins/touchdown-ref"
+  if (version !== current && fs.existsSync(path.join(root, plugin))) {
+    const about = `${plugin}/.claude-plugin/plugin.json`
+    write(about, read(about).replace(/("version": ")[^"]+/, `$1${version}`))
+    for (const name of [`${plugin}/hooks/ref.mjs`, `${plugin}/skills/touchdown-ref/SKILL.md`]) {
+      write(name, read(name).replace(/(@deepvariance\/touchdown@)[0-9A-Za-z.-]+/g, `$1${current}`))
+    }
+  }
   console.log(version)
 }
 
