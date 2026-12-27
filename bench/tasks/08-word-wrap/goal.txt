@@ -1,0 +1,1 @@
+wrap() leaves words that are longer than the width in one piece, so lines come out too long. Break such words at the width. Do not change the tests.
