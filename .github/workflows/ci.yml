@@ -47,6 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
       - run: cargo build --release --locked
       - run: |
           size=$(stat -c %s target/release/touchdown)
@@ -55,3 +56,15 @@ jobs:
           packaging/archive.sh target/release linux-x64 dist
           ALLOW_MISSING=1 node packaging/build.mjs "$(node packaging/version.mjs show)" "$GITHUB_REPOSITORY" @deepvariance/touchdown dist out
           packaging/test.sh dist out
+      # Our own action with the program from above, on tests that take seconds.
+      - if: github.event_name == 'pull_request'
+        id: ref
+        uses: ./
+        env:
+          TOUCHDOWN_URL: file://${{ github.workspace }}/dist
+        with:
+          check: node --test packaging/*.test.mjs
+      - if: github.event_name == 'pull_request'
+        env:
+          VERDICT: ${{ steps.ref.outputs.verdict }}
+        run: '[ "$VERDICT" = touchdown ]'
