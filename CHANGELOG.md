@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `Ctrl+V` adds a screenshot from the clipboard, on macOS and Linux
 - A model that cannot see pictures gets the message without them, and you are told
 - New conversation files can be read only by you
+- Searching a large project is about three times faster, and finding a name about twice as fast
+- A search says which files were too large to look into, and reading a file says when a very long line was cut
+- A conversation that was cut off by a crash or a full disk opens again, and nothing said after that is lost
+- Adding a note never replaces a notes file that was saved in another text format
+- One broken character in a model's answer no longer makes Touchdown ask, and pay, again
 
 ## 0.4.2 - 2026-12-26
 
