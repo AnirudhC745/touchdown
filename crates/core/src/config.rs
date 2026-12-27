@@ -95,7 +95,17 @@ impl Home {
     }
 
     pub fn save_key(&self, provider: &str, key: Option<&Secret>) -> Result<()> {
-        let mut keys = self.keys();
+        // Never written over when they cannot be read: that would lose every key in it.
+        let path = self.path("keys.toml");
+        let mut keys: BTreeMap<String, String> = match fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            text => text.ok().and_then(|t| toml::from_str(&t).ok()).ok_or_else(|| {
+                format!(
+                    "{} cannot be read, so nothing was changed and your keys are still in it. Correct the file or move it away, then try again.",
+                    path.display()
+                )
+            })?,
+        };
         match key {
             Some(k) => keys.insert(provider.into(), k.expose().into()),
             None => keys.remove(provider),
