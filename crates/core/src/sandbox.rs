@@ -149,14 +149,27 @@ fn bare(link: &Path, own: &Path) -> Option<PathBuf> {
 pub(crate) fn secret_folders(home: &Path) -> Vec<PathBuf> {
     let home = real(home);
     let mut all: Vec<PathBuf> = SECRET_FOLDERS.iter().map(|f| real(&home.join(f))).collect();
-    for i in 0..all.len() {
-        let inside = std::fs::read_dir(&all[i]).into_iter().flatten().flatten();
-        let links = inside.filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()));
-        all.extend(links.filter_map(|e| e.path().canonicalize().ok()).filter(|p| p.is_file()));
+    for (i, f) in SECRET_FOLDERS.iter().enumerate() {
+        // Browsers keep thousands of files, and nobody links to single ones.
+        let browser = ["Library/", ".mozilla", ".config/google-chrome"].iter().any(|b| f.starts_with(b));
+        linked_files(&all[i].clone(), if browser { 1 } else { 3 }, &mut all);
     }
     // A link to the home folder or above would close everything.
     all.retain(|p| !home.starts_with(p));
     all
+}
+
+/// The files behind links in `dir` and the folders in it, such as `.gnupg/private-keys-v1.d`.
+fn linked_files(dir: &Path, levels: usize, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_symlink() {
+            out.extend(e.path().canonicalize().ok().filter(|p| p.is_file()));
+        } else if kind.is_dir() && levels > 1 && e.file_name() != "bin" && e.file_name() != "cli-plugins" {
+            // Those two hold programs, which commands may need.
+            linked_files(&e.path(), levels - 1, out);
+        }
+    }
 }
 
 fn real(p: &Path) -> PathBuf {
@@ -209,6 +222,20 @@ fn mac_profile(l: &Limits) -> String {
     }
     let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
     s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
+    // The rules go by path, so the folders above a closed place keep their names.
+    let writable: Vec<PathBuf> = l.write.iter().map(|p| real(p)).collect();
+    let mut above: Vec<PathBuf> = secret
+        .iter()
+        .chain(&l.protect)
+        .flat_map(|p| real(p).ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
+        .filter(|a| writable.iter().any(|w| a.starts_with(w)))
+        .collect();
+    above.sort();
+    above.dedup();
+    if !above.is_empty() {
+        let above: Vec<String> = above.iter().map(|p| format!("(literal {})", q(p))).collect();
+        s += &format!("(deny file-write-unlink {})\n", above.join(" "));
+    }
     s += "(deny file-read-data file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))\n\
           (allow file-read-data (regex #\"/\\.env\\.(example|sample|template|dist)$\"))\n";
     if !l.write.is_empty() {
@@ -289,8 +316,10 @@ fn linux_args(l: &Limits) -> Vec<String> {
             .build();
         for e in walk.flatten().filter(|e| e.depth() > 0) {
             let name = e.file_name().to_string_lossy();
-            if name.starts_with(".env") && !crate::redact::is_example(&name) {
-                hide(&mut a, e.path());
+            // It can be a link too, for example to the one of the main working copy.
+            let at = real(e.path());
+            if name.starts_with(".env") && !crate::redact::is_example(&name) && !real(root).starts_with(&at) {
+                hide(&mut a, &at);
             }
         }
     }
@@ -354,20 +383,23 @@ mod tests {
     #[test]
     fn private_places_are_closed_where_links_lead() {
         let home = std::env::temp_dir().join(format!("td-private-{}", std::process::id()));
-        for d in ["dot/azure", "dot/plain", ".docker", ".config"] {
+        for d in ["dot/azure", "dot/plain", ".docker/cli-plugins", ".config", ".gnupg/private-keys-v1.d"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
         let home = home.canonicalize().unwrap();
         let link = |to: &str, at: &str| std::os::unix::fs::symlink(home.join(to), home.join(at)).unwrap();
-        for f in ["dot/azure/token", "dot/login", "dot/plain/notes"] {
+        for f in ["dot/azure/token", "dot/login", "dot/plain/notes", "dot/key", "dot/program"] {
             std::fs::write(home.join(f), "needle").unwrap();
         }
         link("dot/azure", ".azure");
         link("dot/login", ".docker/config.json");
         link("dot/plain", ".docker/more");
+        link("dot/key", ".gnupg/private-keys-v1.d/key");
+        link("dot/program", ".docker/cli-plugins/program");
         link("", ".config/gh");
         let closed = secret_folders(&home);
         assert!(closed.contains(&home.join("dot/azure")) && closed.contains(&home.join("dot/login")));
+        assert!(closed.contains(&home.join("dot/key")) && !closed.contains(&home.join("dot/program")));
         // Neither a whole folder behind a link in there, nor the home folder.
         assert!(!closed.iter().any(|p| home.join("dot/plain").starts_with(p)), "{closed:?}");
         if available() {
@@ -381,6 +413,53 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_closed_place_stays_closed_when_folders_are_renamed() {
+        let root = std::env::temp_dir().join(format!("td-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("cloud/azure")).unwrap();
+        std::fs::write(root.join("cloud/azure/token"), "needle").unwrap();
+        if available() {
+            let mut limits = Limits::project(&root, false, false);
+            limits.hide.push(root.join("cloud/azure"));
+            let run = |line: &str| {
+                let argv = ["sh", "-c", line].map(String::from);
+                let o = wrap(&argv, &limits).unwrap().current_dir(&root).output().unwrap();
+                String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+            };
+            let text = run("mv cloud other; cat cloud/azure/token other/azure/token");
+            assert!(!text.contains("needle"), "{text}");
+            // The rest of the project works as before.
+            let text = run("mkdir a cloud/b && echo ok > a/f && mv a c && mv c cloud/b/c && cat cloud/b/c/f");
+            assert_eq!(text, "ok\n");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn on_linux_the_env_file_behind_a_link_is_closed() {
+        let d = std::env::temp_dir().join(format!("td-env-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("copy")).unwrap();
+        let d = d.canonicalize().unwrap();
+        std::fs::write(d.join("env"), "needle").unwrap();
+        std::os::unix::fs::symlink(d.join("env"), d.join("copy/.env")).unwrap();
+        std::os::unix::fs::symlink(&d, d.join("copy/.env-all")).unwrap();
+        let limits = Limits { write: vec![d.join("copy")], ..Default::default() };
+        let args = linux_args(&limits);
+        let named = |p: &Path| args.iter().any(|a| Path::new(a) == p);
+        assert!(named(&d.join("env")) && !named(&d.join("copy/.env")), "{args:?}");
+        // A link to a folder around the project would close the project.
+        assert!(!named(&d) && !named(&d.join("copy/.env-all")), "{args:?}");
+        if cfg!(target_os = "linux") && available() {
+            let argv = ["sh", "-c", "echo works; cat \"$0\"", &d.join("copy/.env").to_string_lossy()]
+                .map(String::from);
+            let o = wrap(&argv, &limits).unwrap().output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "works\n", "{o:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Runs only where such a service is up, or where the test may stand in for one (as root).
