@@ -219,15 +219,20 @@ fn detects_just() {
     let t = temp("just");
     let p = t.join("p");
     let file = p.join("justfile");
-
-    fs::write(&file, "build:\n    echo build\n").unwrap();
-    assert_eq!(check_command(&p), None);
-
-    fs::write(&file, "test := \"x\"\n").unwrap();
-    assert_eq!(check_command(&p), None);
-
-    fs::write(&file, "test target=\"all\": fmt\n    cargo test {{target}}\n").unwrap();
-    assert_eq!(check_command(&p).as_deref(), Some("just test"));
+    let cases = [
+        ("build:\n    echo build\n", None),
+        ("test := \"x\"\n", None),
+        ("build:\n    test -f a || echo \"no: a\"\n", None),
+        ("test target:\n    cargo test\n", None),
+        ("test +args:\n    cargo test\n", None),
+        ("test target=\"all\": fmt\n    cargo test {{target}}\n", Some("just test")),
+        ("test *args:\n    cargo test\n", Some("just test")),
+        ("@test:\n    cargo test\n", Some("just test")),
+    ];
+    for (contents, expected) in cases {
+        fs::write(&file, contents).unwrap();
+        assert_eq!(check_command(&p).as_deref(), expected, "{contents}");
+    }
 }
 
 #[test]

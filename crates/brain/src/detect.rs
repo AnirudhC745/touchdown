@@ -178,12 +178,18 @@ fn package_tool(root: &Path) -> &'static str {
 }
 
 fn just_target(root: &Path, target: &str) -> bool {
-    // A just recipe can have parameters and dependencies, so check the name before its colon.
-    // `test := value` is a variable assignment, not a recipe.
     fs::read_to_string(root.join("justfile")).is_ok_and(|text| {
         text.lines().any(|line| {
-            let Some((head, body)) = line.trim().split_once(':') else { return false };
-            head.split_whitespace().next() == Some(target) && !body.trim_start().starts_with('=')
+            // Recipes start at column zero. An optional @ suppresses command echo.
+            let line = line.strip_prefix('@').unwrap_or(line);
+            let Some((head, body)) = line.split_once(':') else { return false };
+            if body.trim_start().starts_with('=') {
+                return false;
+            }
+            let mut words = head.split_whitespace();
+            words.next() == Some(target)
+                && !head.starts_with(char::is_whitespace)
+                && words.all(|arg| arg.starts_with('*') || arg.contains('='))
         })
     })
 }
