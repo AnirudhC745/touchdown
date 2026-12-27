@@ -3,6 +3,7 @@ use crate::goal::{self, Files, Goal, passed, tail};
 use crate::input::Input;
 use crate::logo;
 use crate::markdown::Markdown;
+use crate::notify::{self, Terminal};
 use crate::picture::{self, Picture};
 use crate::screen::{Page, Screen};
 use crate::style::*;
@@ -238,6 +239,13 @@ pub struct App<W: Write> {
     /// Text was just put on the clipboard.
     copied: Option<Instant>,
     desk: Desk,
+    terminal: Terminal,
+    /// Whether the terminal has the keyboard. Many say so only when it changes, and some never do.
+    focused: Option<bool>,
+    /// When the user last did something here.
+    active: Instant,
+    /// The user was called and has not come back yet.
+    called: bool,
     /// A picture is being read from the clipboard.
     pasting: Option<Cancel>,
     spent_before: f64,
@@ -283,6 +291,10 @@ impl<W: Write> App<W> {
             copied: None,
             // Tests bring their own programs and never read the real clipboard.
             desk: if cfg!(test) { Desk::default() } else { Desk::here() },
+            terminal: if cfg!(test) { Terminal::default() } else { Terminal::here() },
+            focused: None,
+            active: Instant::now(),
+            called: false,
             pasting: None,
             spent_before: 0.0,
             failed: None,
@@ -911,6 +923,7 @@ impl<W: Write> App<W> {
         match m {
             Msg::Term(e) => self.term(e),
             Msg::Pasted(r) => self.pasted(r),
+            Msg::Signal(code) => self.screen.send(&code),
             Msg::Agent(Event::Member(i, e)) => self.member(i, *e),
             Msg::Agent(Event::MemberEnd(i, ok, words)) => self.end_member(i, ok, words),
             Msg::Picture(Some(i), id, p) => self.within(i + 1, |a| a.news(Msg::Picture(None, id, p))),
@@ -921,11 +934,11 @@ impl<W: Write> App<W> {
 
     fn news(&mut self, m: Msg) {
         match m {
-            Msg::Term(_) | Msg::Pasted(_) => {}
+            Msg::Term(_) | Msg::Pasted(_) | Msg::Signal(_) => {}
             Msg::Agent(e) => self.agent(e),
             Msg::Ask(q, reply) => {
                 self.asking.push(Asking { q, reply, since: Instant::now(), why: None });
-                self.bell(5);
+                self.call("needs your answer", 5);
             }
             Msg::Picture(_, id, p) => {
                 if let Some(m) =
@@ -964,6 +977,7 @@ impl<W: Write> App<W> {
             }
             Msg::Asked(texts) => self.input.add_older(texts.iter().map(|t| typed(t)).collect()),
             Msg::Tested(ok, ideas) => {
+                self.call(if ok { "done, the check passes" } else { "the check still fails" }, 30);
                 self.end_work();
                 let words = self.v.goal.words();
                 self.say(&if ok { green(&capital(&words)) } else { yellow("The tests do not pass yet.") });
@@ -1042,11 +1056,44 @@ impl<W: Write> App<W> {
         }
     }
 
-    fn bell(&mut self, after: u64) {
-        // Only when the user has probably looked away.
-        if self.v.busy.is_some_and(|b| b.elapsed().as_secs() >= after) {
-            let _ = std::io::stderr().write_all(b"\x07");
+    /// Whether the user probably looks elsewhere. `after`: seconds of work that make one look away.
+    fn is_away(&self, after: u64) -> bool {
+        let long = self.v.busy.is_some_and(|b| b.elapsed().as_secs() >= after);
+        let idle = self.active.elapsed().as_secs();
+        match self.focused {
+            Some(false) => true,
+            // The window is in front, but perhaps nobody sits there.
+            Some(true) => long && idle >= 180,
+            None => long && idle >= 5,
         }
+    }
+
+    /// Calls the user back, once until they do something here.
+    fn call(&mut self, what: &str, after: u64) {
+        if self.called || !self.router.config.read().unwrap().notify || !self.is_away(after) {
+            return;
+        }
+        self.called = true;
+        let folder = self.opening.root.file_name().unwrap_or_default().to_string_lossy();
+        let words = notify::words(&folder, what);
+        if !self.terminal.is_slow() {
+            return self.screen.send(&self.terminal.code(&words));
+        }
+        let (terminal, tx) = (self.terminal.clone(), self.tx.clone());
+        std::thread::spawn(move || tx.send(Msg::Signal(terminal.code(&words))).is_ok());
+    }
+
+    /// Notes that the user is here.
+    fn notice_user(&mut self, e: &Term) {
+        match e {
+            Term::FocusLost => return self.focused = Some(false),
+            Term::Resize(..) => return,
+            Term::FocusGained => self.focused = Some(true),
+            // A window without the keyboard can still be scrolled, but not typed in.
+            Term::Key(_) | Term::Paste(_) => self.focused = self.focused.map(|_| true),
+            Term::Mouse(_) => {}
+        }
+        (self.active, self.called) = (Instant::now(), false);
     }
 
     fn new_game(&mut self) {
@@ -1066,7 +1113,15 @@ impl<W: Write> App<W> {
     }
 
     fn done(&mut self, r: Result<Outcome, String>, files: &[String]) {
-        self.bell(30);
+        let what = match &r {
+            Ok(Outcome::Passed) => "done, the check passes",
+            Ok(Outcome::Builds) => "done, it builds",
+            Ok(Outcome::Finished) => "done",
+            Ok(Outcome::Failing) => "the check still fails",
+            Ok(Outcome::Stopped) => "stopped",
+            Err(_) => "stopped by an error",
+        };
+        self.call(what, 30);
         let took = self.v.busy.map_or(0, |b| b.elapsed().as_secs());
         self.end_work();
         let root = self.opening.root.clone();
@@ -1914,6 +1969,7 @@ impl<W: Write> App<W> {
     }
 
     fn term(&mut self, e: Term) {
+        self.notice_user(&e);
         match e {
             Term::Key(k) if k.kind != KeyEventKind::Release => self.key(k),
             Term::Paste(t) => {
@@ -2911,6 +2967,84 @@ mod tests {
         // Pasted text is still just text.
         b.app.handle(Msg::Term(Term::Paste("two\r\nlines".into())));
         assert_eq!(b.app.input.text, "two\nlines");
+    }
+
+    /// Everything that was sent to the terminal since the last call, to look for codes in it.
+    fn sent(b: &mut Bed) -> String {
+        let raw = String::from_utf8_lossy(&b.out.0.lock().unwrap()).into_owned();
+        b.see();
+        raw
+    }
+
+    #[test]
+    fn a_user_who_looks_elsewhere_is_called_once() {
+        let mut b = Bed::new("call", vec![], Mode::Auto);
+        let bed = |a: &mut App<Shared>, vars: &'static [(&str, &str)]| {
+            a.terminal =
+                Terminal::from(|k| vars.iter().find(|v| v.0 == k).map_or(String::new(), |v| v.1.into()));
+        };
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        let ask = |b: &mut Bed| {
+            let q = Question {
+                title: "Run \x1b]9;evil\x07 sk-secret?".into(),
+                detail: String::new(),
+                reason: String::new(),
+                can_always: false,
+                from: None,
+            };
+            b.app.handle(Msg::Ask(q, mpsc::channel().0));
+        };
+        assert!(sent(&mut b).contains("\x1b[?1004h"), "asks for focus reports");
+        bed(&mut b.app, &[("TERM", "xterm-kitty")]);
+        let done = "\x1b]99;i=touchdown;Touchdown in app: done\x1b\\";
+        let question = "\x1b]99;i=touchdown;Touchdown in app: needs your answer\x1b\\";
+        // In front of the window: nothing, however long it takes.
+        b.app.handle(Msg::Term(Term::FocusGained));
+        (b.app.v.busy, b.app.active) = (Some(ago(100)), ago(100));
+        b.app.handle(Msg::Done(Ok(Outcome::Finished), vec![]));
+        assert!(!sent(&mut b).contains("\x1b]99"));
+        // In front, but nobody has touched it for minutes.
+        (b.app.v.busy, b.app.active) = (Some(ago(200)), ago(200));
+        b.app.handle(Msg::Done(Ok(Outcome::Finished), vec![]));
+        assert!(sent(&mut b).contains(done));
+        // Somewhere else: at once, and several questions call once. Nothing of them is shown.
+        b.app.handle(Msg::Term(Term::FocusGained));
+        b.app.handle(Msg::Term(Term::FocusLost));
+        b.app.v.busy = Some(ago(1));
+        ask(&mut b);
+        ask(&mut b);
+        let s = sent(&mut b);
+        assert_eq!((s.matches(question).count(), s.matches("\x1b]").count()), (1, 1), "{s:?}");
+        assert!(!s.contains('\x07') && !s.contains("sk-secret"));
+        b.app.asking.clear();
+        b.app.handle(Msg::Done(Ok(Outcome::Finished), vec![]));
+        assert!(!sent(&mut b).contains("\x1b]"), "they have not come back yet");
+        // Back again and gone again.
+        b.app.handle(Msg::Term(Term::FocusGained));
+        b.app.handle(Msg::Term(Term::FocusLost));
+        b.app.v.busy = Some(ago(1));
+        b.app.handle(Msg::Done(Err("the key sk-secret is wrong".into()), vec![]));
+        assert!(sent(&mut b).contains("Touchdown in app: stopped by an error\x1b\\"));
+        // Turned off, nothing at all.
+        b.app.handle(Msg::Term(Term::FocusGained));
+        b.app.handle(Msg::Term(Term::FocusLost));
+        b.app.router.config.write().unwrap().notify = false;
+        ask(&mut b);
+        assert!(!sent(&mut b).contains("\x1b]"));
+        b.app.leave();
+        assert!(sent(&mut b).contains("\x1b[?1004l"));
+    }
+
+    #[test]
+    fn a_terminal_that_says_nothing_about_focus_gets_the_bell_as_before() {
+        let mut b = Bed::new("bell", vec![], Mode::Auto);
+        let ago = |s| Instant::now() - Duration::from_secs(s);
+        for (work, idle, bell) in [(31, 31, true), (20, 20, false), (31, 1, false)] {
+            (b.app.v.busy, b.app.active, b.app.called) = (Some(ago(work)), ago(idle), false);
+            sent(&mut b);
+            b.app.handle(Msg::Done(Ok(Outcome::Finished), vec![]));
+            assert_eq!(sent(&mut b).contains('\x07'), bell, "{work} {idle}");
+        }
     }
 
     #[test]

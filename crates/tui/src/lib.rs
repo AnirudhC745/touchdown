@@ -6,6 +6,7 @@ mod goal;
 mod input;
 mod logo;
 mod markdown;
+mod notify;
 pub mod picture;
 pub mod plain;
 mod screen;

@@ -247,6 +247,9 @@ pub struct Config {
     /// The panel beside the conversation, in windows that are wide enough.
     #[serde(skip_serializing_if = "Clone::clone")]
     pub panel: bool,
+    /// A notification or the bell when the work is done or a question waits, and the user looks elsewhere.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub notify: bool,
 }
 
 /// How long a model thinks before it answers. More is slower and costs more.
@@ -319,6 +322,7 @@ impl Default for Config {
             web: Web::default(),
             theme: String::new(),
             panel: true,
+            notify: true,
         }
     }
 }

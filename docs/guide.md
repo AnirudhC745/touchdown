@@ -51,6 +51,18 @@ Before the first message, and after a task, it offers a few next steps that fit 
 
 Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.
 
+### When you look elsewhere
+
+Touchdown calls you when the work is done or when it needs your answer, but only if you are probably not looking, and only once until you come back.
+
+- **iTerm2, Ghostty, kitty, WezTerm, Warp, foot and Konsole** show a notification of the system. VS Code shows one in its own window. The terminal's and the system's own notification settings still decide.
+- **Every other terminal** gets the bell, as do Zellij and `screen`.
+- **tmux** needs `set -g allow-passthrough on` for notifications, and rings the bell without it. With `set -g focus-events on` Touchdown also knows when you look at another pane.
+
+If the terminal reports that its window is not in front, you are called at once. If it is in front, only after three minutes without a key. If the terminal says nothing about that, you are called when the work took more than 30 seconds, or 5 seconds for a question.
+
+The message holds the name of the project's folder and a few fixed words, never code or what the model wrote. `notify = false` in `config.toml` turns it all off, also the bell.
+
 ### Sending something again
 
 `↑` in the text box brings back your messages, one after the other, also those of earlier conversations in this project. `Ctrl+R` lists them with the newest first: type a word to filter, choose with the arrows or `Ctrl+R` again, and press `Enter`. The message then waits in the text box, so you can change it before you send it.
@@ -64,7 +76,7 @@ Copy a screenshot and press `Ctrl+V` in the text box, also on a Mac. The box the
 - **Linux** needs `wl-clipboard` on Wayland or `xclip` on X11.
 - **Over SSH** Touchdown cannot reach the clipboard of your computer. Copy the picture to that machine and add it with `@file`.
 - **Some terminals** use `Ctrl+V` to paste text, and Touchdown then never sees the key. Give text pasting another key there, or use `@file`.
-- **The model** has to be able to see pictures. If it cannot, Touchdown tells you.
+- **The model** has to be able to see pictures. If it cannot, Touchdown tells you. When you switch to such a model later, earlier pictures stay in the conversation but are not sent to it.
 
 Touchdown reads the clipboard only when you press the key. It makes no file for the picture. The last 20 pictures stay in memory until you leave; one that you send is also saved with the conversation in `.brain/sessions/`, as with `@file`. A very large picture is made smaller first.
 
@@ -221,6 +233,7 @@ check_minutes = 15     # the check is stopped after this time
 effort = "auto"        # how long the model thinks: auto, low, medium or high
 theme = "dark"         # dark or light; left out, the terminal is asked
 panel = false          # hides the panel with tests and changed files
+notify = false         # no notification and no bell
 
 [presets]
 balanced = "deepseek/deepseek-v4.1-flash-1214"
