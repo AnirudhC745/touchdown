@@ -305,9 +305,7 @@ fn failed(text: &str) -> Vec<String> {
         let Some(name) = c.iter().skip(1).flatten().next() else { continue };
         let group = |l: &&str| l.trim() == "failureType: 'subtestsFailed'";
         let about = lines[i + 1..].iter().take_while(|l| l.trim() != "...").take(12);
-        if c.name("node").is_some() && i < list
-            || c.name("tap").is_some() && about.into_iter().any(|l| group(&l))
-        {
+        if c.name("node").is_some() && i < list || c.name("tap").is_some() && about.into_iter().any(group) {
             continue;
         }
         let name = name.as_str().trim().to_string();
