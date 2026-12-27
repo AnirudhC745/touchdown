@@ -7,7 +7,8 @@ set -e
 source dev-container-features-test-lib
 
 check "touchdown starts" bash -c "touchdown --version | grep -E '^touchdown [0-9]+\.[0-9]+\.[0-9]+'"
-check "it is there for everybody" test "$(command -v touchdown)" = /usr/local/bin/touchdown
+# On Fedora, /usr/local/sbin is a link to /usr/local/bin and comes first.
+check "it is there for everybody" test "$(readlink -f "$(command -v touchdown)")" = /usr/local/bin/touchdown
 check "only root can change it" test "$(stat -c "%u %a" /usr/local/bin/touchdown)" = "0 755"
 check "bubblewrap" bwrap --version
 check "git" git --version
