@@ -38,6 +38,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("pom.xml") {
         return Some("mvn -q test".into());
     }
+    if just_target(root, "test") {
+        return Some("just test".into());
+    }
     if make_target(root, "test") {
         return Some("make test".into());
     }
@@ -172,6 +175,17 @@ fn package_tool(root: &Path) -> &'static str {
         .iter()
         .find(|(f, _)| root.join(f).exists())
         .map_or("npm", |x| x.1)
+}
+
+fn just_target(root: &Path, target: &str) -> bool {
+    // A just recipe can have parameters and dependencies, so check the name before its colon.
+    // `test := value` is a variable assignment, not a recipe.
+    fs::read_to_string(root.join("justfile")).is_ok_and(|text| {
+        text.lines().any(|line| {
+            let Some((head, body)) = line.trim().split_once(':') else { return false };
+            head.split_whitespace().next() == Some(target) && !body.trim_start().starts_with('=')
+        })
+    })
 }
 
 fn make_target(root: &Path, target: &str) -> bool {
