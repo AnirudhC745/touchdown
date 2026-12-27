@@ -264,7 +264,7 @@ fn clone(s: &Source, temp: &Path, to: &Path, cancel: &Cancel) -> Result<()> {
 }
 
 /// Links in a downloaded project could lead to the user's own files.
-fn no_links(dir: &Path) {
+pub(crate) fn no_links(dir: &Path) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         match e.file_type() {
             Ok(t) if t.is_dir() => no_links(&e.path()),

@@ -445,3 +445,21 @@ fn a_call_that_was_cut_off_never_runs() {
     assert!(r.calls().is_empty() && r.text() == "ok");
     assert!(seen.iter().any(|d| matches!(d, Delta::Retry { .. })));
 }
+
+#[test]
+fn an_endless_stream_from_a_tool_server_comes_to_an_end() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut c, _) = l.accept().unwrap();
+        let _ = c.read(&mut [0; 4096]);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
+        let part = format!("data: {}\n", "x".repeat(1 << 20));
+        while c.write_all(part.as_bytes()).is_ok() {}
+    });
+    let limit = std::time::Duration::from_secs(60);
+    let none = &mut |_| {};
+    let a = rpc::post(&url, &[], &json!({}), limit, &Cancel::default(), &|_| true, none).unwrap();
+    assert!(a.message.is_none());
+}
