@@ -39,7 +39,8 @@ pub fn check_command(root: &Path) -> Option<String> {
         return Some("mvn -q test".into());
     }
     if has_haskell_test_suite(root) {
-        return Some(if has("stack.yaml") { "stack test" } else { "cabal test" }.into());
+        let command = if has("stack.yaml") { "stack test" } else { "cabal test" };
+        return Some(command.into());
     }
     if make_target(root, "test") {
         return Some("make test".into());
