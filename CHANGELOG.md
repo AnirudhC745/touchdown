@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `↑` brings back what you sent before, also in earlier conversations of the project
+- `Ctrl+R` searches in your earlier messages
+
 ## 0.4.2 - 2026-12-26
 
 - Signing in from an editor works. Editors start `touchdown acp login`, and that waited forever
