@@ -158,13 +158,13 @@ impl Brain {
         for (path, f) in self.map.ranked() {
             let mut line = path.to_string();
             let mut sep = ": ";
-            for d in f.defs.iter().take(12) {
-                if line.len() + d.name.len() > 180 {
+            for name in f.defs.names().take(12) {
+                if line.len() + name.len() > 180 {
                     line += ", …";
                     break;
                 }
                 line += sep;
-                line += &d.name;
+                line += name;
                 sep = ", ";
             }
             if out.len() + line.len() + 1 > max_chars {

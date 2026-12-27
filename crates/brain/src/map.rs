@@ -4,16 +4,17 @@ use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 pub(crate) const MAX_FILES: usize = 40_000;
 const MAX_CODE_BYTES: u64 = 4 * 1024 * 1024;
 /// For data and logs, which are long more often than they are useful.
 const MAX_OTHER_BYTES: u64 = 512 * 1024;
+const BUFFER: usize = 64 * 1024;
 /// Only generated files define more. `find` still sees the rest: it takes definitions from the file itself.
 const MAX_DEFS: usize = 2000;
 
@@ -26,14 +27,39 @@ pub struct FileInfo {
     /// How often other files mention what this file defines.
     #[serde(rename = "u")]
     pub used: u32,
-    #[serde(rename = "d", default, skip_serializing_if = "Vec::is_empty")]
-    pub defs: Vec<Definition>,
+    #[serde(rename = "d", default, skip_serializing_if = "Defs::is_empty")]
+    pub(crate) defs: Defs,
     /// Text that was too long to read.
     #[serde(rename = "x", default, skip_serializing_if = "std::ops::Not::not")]
     too_long: bool,
     /// Hashes of the words in it, sorted. Kept in `words.bin`.
     #[serde(skip)]
     words: Vec<u32>,
+}
+
+/// The definitions of one file, as `12 name` lines in one text. A large project has a million of them,
+/// and as separate strings they would take several times the memory.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Defs(Box<str>);
+
+impl Defs {
+    fn new(all: &[Definition]) -> Defs {
+        let lines: Vec<String> = all.iter().map(|d| format!("{} {}", d.line, d.name)).collect();
+        Defs(lines.join("\n").into())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.split('\n').filter_map(|l| l.split_once(' '))
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.iter().map(|d| d.1)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -68,12 +94,14 @@ fn words(text: &str) -> Vec<u32> {
         .collect();
     v.sort_unstable();
     v.dedup();
+    // Most words of a file repeat, so without this most of the memory would stay reserved for nothing.
+    v.shrink_to_fit();
     v
 }
 
 /// The word other files use for a definition, if it is long enough to mean something.
-fn word_of(d: &Definition) -> Option<u32> {
-    let word = symbols::short(&d.name).trim_end_matches(['?', '!']);
+fn word_of(name: &str) -> Option<u32> {
+    let word = symbols::short(name).trim_end_matches(['?', '!']);
     (word.len() >= 4).then(|| word_hash(word))
 }
 
@@ -176,14 +204,29 @@ fn read_file(root: &Path, path: &str, (modified, size): (u64, u64)) -> FileInfo 
     defs.truncate(MAX_DEFS);
     let lock = path.ends_with(".lock") || path.ends_with("lock.json");
     let words = if lock { vec![] } else { words(&text) };
-    FileInfo { modified, size, used: 0, defs, too_long, words }
+    FileInfo { modified, size, used: 0, defs: Defs::new(&defs), too_long, words }
+}
+
+/// Writes a file beside the old one and renames it, so a crash never leaves half a file.
+fn write(
+    dir: &Path,
+    name: &str,
+    fill: impl FnOnce(&mut BufWriter<fs::File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let mut to = BufWriter::with_capacity(BUFFER, fs::File::create(&tmp)?);
+    fill(&mut to)?;
+    to.into_inner()?;
+    fs::rename(&tmp, dir.join(name))
 }
 
 impl Map {
     pub(crate) fn load(dir: &Path) -> Map {
-        fs::read(dir.join("map.json"))
+        // Read piece by piece, also below: on macOS the memory of a large buffer stays with the program
+        // after it is freed.
+        fs::File::open(dir.join("map.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice::<Map>(&b).ok())
+            .and_then(|f| serde_json::from_reader::<_, Map>(BufReader::with_capacity(BUFFER, f)).ok())
             .filter(|m| m.version == VERSION)
             .and_then(|m| m.with_words(dir))
             .unwrap_or(Map { version: VERSION, ..Map::default() })
@@ -192,18 +235,21 @@ impl Map {
     /// Adds the words. None if they are missing or belong to another map: files without words would
     /// silently be hidden from `find`.
     fn with_words(mut self, dir: &Path) -> Option<Map> {
-        let bytes = fs::read(dir.join("words.bin")).ok()?;
-        let mut nums = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c));
+        let mut file = BufReader::with_capacity(BUFFER, fs::File::open(dir.join("words.bin")).ok()?);
+        let mut bytes = vec![];
+        let mut nums = |n: usize| {
+            bytes.clear();
+            file.by_ref().take(n as u64 * 4).read_to_end(&mut bytes).ok()?;
+            let v: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+            (v.len() == n).then_some(v)
+        };
         // Same order as `files`; the first number proves both files belong together.
-        if nums.next()? as usize != self.files.len() {
+        if nums(1)?[0] as usize != self.files.len() {
             return None;
         }
         for f in self.files.values_mut() {
-            let n = nums.next()? as usize;
-            f.words = nums.by_ref().take(n).collect();
-            if f.words.len() != n {
-                return None;
-            }
+            let n = nums(1)?[0] as usize;
+            f.words = nums(n)?;
         }
         Some(self)
     }
@@ -254,18 +300,15 @@ impl Map {
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
-        let mut bin = (self.files.len() as u32).to_le_bytes().to_vec();
-        for f in self.files.values() {
-            bin.extend_from_slice(&(f.words.len() as u32).to_le_bytes());
-            f.words.iter().for_each(|w| bin.extend_from_slice(&w.to_le_bytes()));
-        }
-        for (name, bytes) in [("words.bin", bin), ("map.json", serde_json::to_vec(self)?)] {
-            // Written beside and renamed, so a crash never leaves half a file.
-            let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-            fs::write(&tmp, bytes)?;
-            fs::rename(&tmp, dir.join(name))?;
-        }
-        Ok(())
+        write(dir, "words.bin", |to| {
+            to.write_all(&(self.files.len() as u32).to_le_bytes())?;
+            for f in self.files.values() {
+                to.write_all(&(f.words.len() as u32).to_le_bytes())?;
+                f.words.iter().try_for_each(|w| to.write_all(&w.to_le_bytes()))?;
+            }
+            Ok(())
+        })?;
+        write(dir, "map.json", |to| Ok(serde_json::to_writer(to, self)?))
     }
 
     pub(crate) fn refresh(&mut self, root: &Path, dir: &Path, max_files: usize) -> io::Result<Refresh> {
@@ -327,8 +370,8 @@ impl Map {
 
     fn rank(&mut self) {
         let mut count: HashMap<u32, u32> = HashMap::new();
-        for d in self.files.values().flat_map(|f| &f.defs) {
-            count.extend(word_of(d).map(|h| (h, 0)));
+        for name in self.files.values().flat_map(|f| f.defs.names()) {
+            count.extend(word_of(name).map(|h| (h, 0)));
         }
         for w in self.files.values().flat_map(|f| &f.words) {
             if let Some(n) = count.get_mut(w) {
@@ -336,7 +379,7 @@ impl Map {
             }
         }
         for f in self.files.values_mut() {
-            let mut names: Vec<u32> = f.defs.iter().filter_map(word_of).collect();
+            let mut names: Vec<u32> = f.defs.names().filter_map(word_of).collect();
             names.sort_unstable();
             names.dedup();
             // A name used almost everywhere (`new`, `main`) says little, so each one counts up to 20.
@@ -348,12 +391,12 @@ impl Map {
         let Some(file) = self.files.get(path).filter(|_| !is_test(path)) else { return vec![] };
         // Each name with the number of files that define it. A name that many files define (`new`,
         // `main`, `Config`) does not point to one of them.
-        let mut own: Vec<(u32, u32)> = file.defs.iter().filter_map(word_of).map(|h| (h, 0)).collect();
+        let mut own: Vec<(u32, u32)> = file.defs.names().filter_map(word_of).map(|h| (h, 0)).collect();
         own.sort_unstable();
         own.dedup();
         for f in self.files.values() {
             let place = |h: u32| own.binary_search_by_key(&h, |o| o.0).ok();
-            let mut here: Vec<usize> = f.defs.iter().filter_map(word_of).filter_map(place).collect();
+            let mut here: Vec<usize> = f.defs.names().filter_map(word_of).filter_map(place).collect();
             here.sort_unstable();
             here.dedup();
             here.into_iter().for_each(|i| own[i].1 += 1);
@@ -451,9 +494,9 @@ impl Map {
                 .files
                 .iter()
                 .flat_map(|(p, f)| f.defs.iter().map(move |d| (p, d)))
-                .filter(|(_, d)| d.name.to_lowercase().contains(&low))
+                .filter(|(_, (_, name))| name.to_lowercase().contains(&low))
                 .take(10)
-                .map(|(p, d)| format!("{p}:{}: {}", d.line, d.name))
+                .map(|(p, (line, name))| format!("{p}:{line}: {name}"))
                 .collect();
             let similar = match near.is_empty() {
                 true => String::new(),
@@ -517,12 +560,28 @@ mod tests {
         assert_eq!(Map::load(&d).len(), 4);
         // A map of an older version, or words that do not fit, are read again and not trusted.
         let text = fs::read_to_string(d.join("map.json")).unwrap();
-        fs::write(d.join("map.json"), text.replace("\"version\":2", "\"version\":1")).unwrap();
+        fs::write(d.join("map.json"), text.replace("\"version\":3", "\"version\":2")).unwrap();
         assert!(Map::load(&d).is_empty());
         fs::write(d.join("map.json"), text).unwrap();
         let words = fs::read(d.join("words.bin")).unwrap();
         fs::write(d.join("words.bin"), &words[..words.len() - 4]).unwrap();
         assert!(Map::load(&d).is_empty());
+    }
+
+    #[test]
+    fn definitions_keep_their_names_and_lines() {
+        let all: Vec<Definition> =
+            [(1, "a"), (20, "Foo::bar"), (300, "12 rules: \"what\", \\ and é"), (300, "b")]
+                .map(|(line, name)| Definition { name: name.into(), line })
+                .into();
+        let saved = serde_json::to_string(&Defs::new(&all)).unwrap();
+        let read: Defs = serde_json::from_str(&saved).unwrap();
+        let read: Vec<Definition> = read
+            .iter()
+            .map(|(line, name)| Definition { name: name.into(), line: line.parse().unwrap() })
+            .collect();
+        assert_eq!(read, all);
+        assert!(Defs::new(&[]).is_empty() && Defs::new(&[]).iter().next().is_none());
     }
 
     #[test]

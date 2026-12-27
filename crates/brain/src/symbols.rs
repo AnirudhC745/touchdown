@@ -1,15 +1,12 @@
 //! Finds definitions with one small pattern set per language.
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Definition {
-    #[serde(rename = "n")]
     pub name: String,
-    #[serde(rename = "l")]
     pub line: u32,
 }
 
