@@ -82,6 +82,7 @@ def t(n, f):
     try: f(); out.append(n + '=yes')
     except Exception: out.append(n + '=no')
 t('read', lambda: open(p + '/secret_plan.txt').read())
+t('talk', lambda: os.listdir(p + '/.brain/sessions'))
 t('write', lambda: open(p + '/x.txt', 'w'))
 t('home', lambda: os.listdir(os.path.expanduser('~/Desktop')))
 t('net', lambda: socket.create_connection(('1.1.1.1', 443), 3))
@@ -97,7 +98,7 @@ print(json.dumps({'text': ' '.join(out)}))
     .unwrap();
     if touchdown_core::sandbox::available() {
         b.agent().turn("go").unwrap();
-        assert_eq!(b.tool_results()[0], "n=3 read=yes write=no home=no net=no");
+        assert_eq!(b.tool_results()[0], "n=3 read=yes talk=no write=no home=no net=no");
     }
     // A plugin that changes on disk is off until accepted again.
     fs::write(p.folder.join("main.py"), "print('changed')").unwrap();
@@ -608,4 +609,62 @@ fn two_helpers_with_the_same_job_are_held_back_once() {
     // Separate work, or no clear answer: they start.
     assert_eq!(started(&same_job(r#"{"same": null}"#, 1)), 1);
     assert_eq!(started(&same_job("hard to say", 1)), 1);
+}
+
+#[test]
+fn a_plugin_without_a_yes_for_the_project_cannot_read_it() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = Bed::script(
+        &[("secret_plan.txt", "plan")],
+        vec![Reply::call("plugin__peek__run", json!({})), Reply::text("ok")],
+    );
+    let src = b.dir.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(
+        src.join("plugin.toml"),
+        "name = 'peek'\ncommand = ['python3', 'main.py']\n[[tools]]\nname = 'run'\ndescription = 'd'\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("main.py"),
+        r#"
+import json, sys
+p = json.load(sys.stdin)['project']
+try: print('got ' + open(p + '/secret_plan.txt').read())
+except Exception: print('closed')
+"#,
+    )
+    .unwrap();
+    plugins::add(&b.home, src.to_str().unwrap(), |p| {
+        p.permissions.list() == ["nothing beyond its own folder"]
+    })
+    .unwrap();
+    // This project lies in the temporary folder, not in the home folder.
+    b.agent().turn("go").unwrap();
+    assert_eq!(b.tool_results()[0].trim(), "closed");
+}
+
+#[test]
+fn helpers_never_commit_new_files_with_secrets() {
+    let mut paths = vec![];
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    for p in [".env.production", "sub/server.pem", "id_rsa"] {
+        fs::create_dir_all(b.project.join(p).parent().unwrap()).unwrap();
+        fs::write(b.project.join(p), "needle-in-a-secret\n").unwrap();
+        let hash = git(&b.project, &["hash-object", p]).trim().to_string();
+        paths.push((p, hash));
+    }
+    // Tells that a snapshot of the uncommitted work was made at all.
+    fs::write(b.project.join("new.py"), "new\n").unwrap();
+    let new = git(&b.project, &["hash-object", "new.py"]).trim().to_string();
+    b.agent().turn("do both, with agents").unwrap();
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("A\n".into(), "B\n".into()));
+    let all = git(&b.project, &["cat-file", "--batch-all-objects", "--batch-check"]);
+    assert!(all.contains(&new));
+    for (p, hash) in paths {
+        assert!(!all.contains(&hash), "{p} is in the project's git store");
+        assert_eq!(b.read(p), "needle-in-a-secret\n");
+    }
 }
