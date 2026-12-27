@@ -1,0 +1,12 @@
+{
+  "name": "touchdown",
+  "description": "Checks the work of a coding agent with your own tests. No model, no key.",
+  "owner": { "name": "tensorfactory.ai" },
+  "plugins": [
+    {
+      "name": "touchdown-ref",
+      "source": "./plugins/touchdown-ref",
+      "description": "Runs your tests when Claude says it is done, and tells it once if it broke one."
+    }
+  ]
+}
