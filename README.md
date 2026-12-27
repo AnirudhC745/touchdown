@@ -35,6 +35,28 @@ touchdown
 
 The first time, choose a model provider: paste a key, sign in with your ChatGPT plan, or use a free model on your own computer with Ollama. Then type what you need, for example "sessions expire too early, find out why and fix it".
 
+## Check the work of any agent
+
+After another coding agent, or you, changed something, let the ref look at it. It runs your tests and needs no model, no key and no installation:
+
+```sh
+npx @deepvariance/touchdown ref
+```
+
+This is its answer in a small sample project, where one test had failed all along and we broke another on purpose:
+
+```
+  ━━━━━━━━━━━━●──────────────────────────┃
+  NO GOOD
+  1 test fails that passed at your last commit, 0e0f7de. 1 more failed there
+  too.
+  ✗ takes off a discount
+  ✗ before too: shows cents
+  npm test · 0.9s · in a sandbox, without internet
+```
+
+If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. It can also run [on every pull request](docs/guide.md#in-a-pull-request). [More about the ref](docs/guide.md#the-ref).
+
 ## What it can do
 
 - **Finish the job.** When it thinks it is done, it runs your project's tests. If something fails, it goes back, fixes it and tests again.

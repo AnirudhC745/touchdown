@@ -4,11 +4,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-27
+
+New: the ref
+
 - `touchdown ref` runs your tests on the work of any coding agent and gives a verdict: TOUCHDOWN, NO GOOD, FAILED BEFORE TOO or NO CALL. It needs no model and no key, and also shows skipped tests and changed or deleted test files
-- Long test output no longer hides which tests failed
+- A GitHub Action that runs `touchdown ref` on a pull request and writes the verdict into the job summary. It needs only `contents: read`, and no key
+
+Better at finishing a task:
+
 - When the model thinks until its answer is full, it now goes on from where it was. Before, it started to think from the beginning, sometimes several times in a row
 - When the agent has only looked around for a while, it is reminded to make a first version of the change and test it
-- A GitHub Action that runs `touchdown ref` on a pull request and writes the verdict into the job summary. It needs only `contents: read`, and no key
+- Long test output no longer hides which tests failed
 
 ## 0.6.0 - 2026-12-27
 
