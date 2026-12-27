@@ -28,6 +28,8 @@ pub enum Msg {
     Done(Result<Outcome, String>, Vec<String>),
     /// What to offer on the start screen, and the last test result if it still holds.
     Ideas(Vec<Idea>, Option<Checked>),
+    /// What the user asked for in earlier conversations here, the oldest first.
+    Asked(Vec<String>),
     /// The tests ran because the user asked for it.
     Tested(bool, Vec<Idea>),
     /// Something short to show, or an error.
@@ -166,6 +168,9 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
         };
         let _ = tx.send(Msg::Ready(ready(&agent)));
         offer(&agent, &tx);
+        // On its own, because years of conversations take a moment to read.
+        let (brain, asked) = (agent.tools.brain.lock().unwrap().dir().to_path_buf(), tx.clone());
+        std::thread::spawn(move || drop(asked.send(Msg::Asked(Session::asked(&brain)))));
         for job in rx {
             let answer = match job {
                 job @ (Job::Turn(_) | Job::GoOn) => {

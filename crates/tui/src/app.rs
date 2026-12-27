@@ -50,6 +50,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/quit", "leave"),
 ];
 
+/// How a skill that was called by name is put to the model.
+const USE_SKILL: &str = "Use the skill `";
 const DOTS: usize = 3;
 /// Columns of the panel, and how wide a window must be to have one.
 const SIDE: usize = 28;
@@ -96,6 +98,8 @@ enum Pick {
     Model,
     Provider,
     Session,
+    /// Something that was asked before, to ask it again.
+    Asked,
     /// An earlier message to go back to.
     Point,
     /// What goes back with that message: its id and text.
@@ -121,7 +125,7 @@ impl Picker {
         };
         let mut v: Vec<_> = self.all.iter().filter(|(v, l)| has(&format!("{v} {l}"))).collect();
         // A match in the name comes before one in the description.
-        v.sort_by_key(|(name, _)| !has(name));
+        v.sort_by_cached_key(|(name, _)| !has(name));
         v
     }
 }
@@ -950,6 +954,7 @@ impl<W: Write> App<W> {
                     }
                 }
             }
+            Msg::Asked(texts) => self.input.add_older(texts.iter().map(|t| typed(t)).collect()),
             Msg::Tested(ok, ideas) => {
                 self.end_work();
                 let words = self.v.goal.words();
@@ -1364,7 +1369,7 @@ impl<W: Write> App<W> {
                 for (c, d) in COMMANDS {
                     t += &format!("{} {}\n", code(&format!("{c:<11}")), d);
                 }
-                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n@file adds a file or picture. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
+                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
                 self.say(&t);
             }
             "model" if args.is_empty() => self.pick_model(),
@@ -1515,7 +1520,7 @@ impl<W: Write> App<W> {
             _ => {
                 let known = self.ready.as_ref().unwrap().tools.skills().iter().any(|s| s.name == name);
                 if known {
-                    let t = format!("Use the skill `{name}`. {args}");
+                    let t = format!("{USE_SKILL}{name}`. {args}");
                     self.show_user(&format!("/{name} {args}"));
                     self.send(Job::Turn(t), "Thinking");
                 } else {
@@ -1632,6 +1637,19 @@ impl<W: Write> App<W> {
         let all = points.into_iter().rev();
         let all = all.map(|p| (p.id, clean(&p.text).replace('\n', " "))).collect();
         self.picker = Some(Picker { what: Pick::Point, all, filter: String::new(), at: 0 });
+    }
+
+    /// Everything that was asked in this project, to send it again or change it first.
+    fn pick_asked(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        // The newest is the most likely one, so it comes first.
+        let all = self.input.sent().iter().rev().filter(|t| seen.insert(t.as_str()));
+        let label = |t: &str| clean(&t.chars().take(300).collect::<String>()).replace('\n', " ");
+        let all: Vec<_> = all.map(|t| (t.clone(), label(t))).collect();
+        if all.is_empty() {
+            return self.say(&dim("You have not sent anything here yet."));
+        }
+        self.picker = Some(Picker { what: Pick::Asked, all, filter: String::new(), at: 0 });
     }
 
     fn set_mode(&mut self, m: Mode) {
@@ -1822,6 +1840,10 @@ impl<W: Write> App<W> {
     // ---- keys -------------------------------------------------------------------------------
 
     fn suggestions(&self) -> Vec<(String, String)> {
+        // Up and down go on through the earlier messages, also when one of them is a command.
+        if self.input.is_browsing() {
+            return vec![];
+        }
         let (start, word) = self.input.word();
         if start == 0 && word.starts_with('/') && self.input.at == self.input.text.len() {
             let skills = self
@@ -1961,8 +1983,13 @@ impl<W: Write> App<W> {
             KeyCode::Up if !hints.is_empty() => self.suggest = self.suggest.saturating_sub(1),
             KeyCode::Down if !hints.is_empty() => self.suggest = (self.suggest + 1).min(hints.len() - 1),
             KeyCode::Char('p') if ctrl => self.turn_panel(),
+            KeyCode::Char('r') if ctrl => self.pick_asked(),
             KeyCode::Down if self.can_choose() => {
                 self.v.chosen = Some(self.v.chosen.map_or(0, |i| (i + 1).min(self.v.ideas.len() - 1)));
+            }
+            // Above the first offer on the start screen are the earlier messages.
+            KeyCode::Up if self.can_choose() && self.screen.is_empty() && self.v.chosen == Some(0) => {
+                self.input.up()
             }
             KeyCode::Up if self.can_choose() && self.v.chosen.is_some() => {
                 // On the start screen the first stays chosen; later, up goes back to the text box.
@@ -2073,6 +2100,10 @@ impl<W: Write> App<W> {
             KeyCode::Esc => self.picker = None,
             KeyCode::Up => p.at = p.at.saturating_sub(1),
             KeyCode::Down => p.at = (p.at + 1).min(n.saturating_sub(1)),
+            // As in a shell, the same key goes on to the next one.
+            KeyCode::Char('r') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                p.at = (p.at + 1).min(n.saturating_sub(1))
+            }
             KeyCode::PageUp => p.at = p.at.saturating_sub(10),
             KeyCode::PageDown => p.at = (p.at + 10).min(n.saturating_sub(1)),
             KeyCode::Char(c) => {
@@ -2089,6 +2120,11 @@ impl<W: Write> App<W> {
                     Pick::Model => self.use_model(&v),
                     Pick::Provider => self.login(&v),
                     Pick::Session => self.send(Job::Resume(v), "Opening"),
+                    Pick::Asked => {
+                        // What was being written stays within reach of the up key.
+                        self.input.take();
+                        self.input.set(&v);
+                    }
                     Pick::Point => {
                         let text = self
                             .saved()
@@ -2235,6 +2271,7 @@ impl<W: Write> App<W> {
                     Pick::Model => "Model:",
                     Pick::Provider => "Connect:",
                     Pick::Session => "Conversation:",
+                    Pick::Asked => "Earlier message:",
                     Pick::Point => "Go back to before:",
                     Pick::Back(..) => "Take back:",
                     Pick::Skill(_) => "Add a skill:",
@@ -2462,6 +2499,14 @@ fn copy<W: Write>(screen: &mut Screen<W>, text: String) {
     }
 }
 
+/// A saved request as the user typed it.
+fn typed(text: &str) -> String {
+    match text.strip_prefix(USE_SKILL).and_then(|t| t.split_once("`. ")) {
+        Some((name, args)) => format!("/{name} {args}").trim_end().into(),
+        None => text.into(),
+    }
+}
+
 /// Advice for the command line, as it is done inside the app.
 fn here(e: &str) -> String {
     clean(e).replace("`touchdown login", "`/login")
@@ -2680,6 +2725,68 @@ mod tests {
         b.write("@a.t");
         b.key(KeyCode::Tab);
         assert_eq!(b.app.input.text, "@a.txt ");
+    }
+
+    #[test]
+    fn messages_of_earlier_conversations_come_back() {
+        let ctrl_r = |b: &mut Bed| {
+            b.app.handle(Msg::Term(Term::Key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))));
+            b.app.draw();
+        };
+        let mut b = Bed::new("asked", vec![], Mode::Auto);
+        ctrl_r(&mut b);
+        assert!(b.see().contains("You have not sent anything here yet"), "{}", b.see());
+        let skill = b.dir.join("home/skills/notes");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: notes\ndescription: Write notes\n---\nWrite.")
+            .unwrap();
+        b.app.ready.as_ref().unwrap().tools.refresh_skills();
+        for text in ["fix the footer", "make the header blue", "/notes 1.4"] {
+            b.write(text);
+            b.key(KeyCode::Enter);
+            b.until(|a| a.v.busy.is_none());
+        }
+        // The next day.
+        let mut b = Bed::open(b.dir.clone(), Fake::new(vec![]), Mode::Auto, None, (70, 30));
+        b.until(|a| a.input.sent().len() == 3 && !a.v.ideas.is_empty());
+        for text in ["/notes 1.4", "make the header blue", "fix the footer", "fix the footer"] {
+            b.key(KeyCode::Up);
+            assert_eq!(b.app.input.text, text);
+        }
+        // Down leads back to the offers of the start screen.
+        (0..3).for_each(|_| b.key(KeyCode::Down));
+        assert!(b.app.input.text.is_empty() && b.see().contains("Summarise these files"), "{}", b.see());
+
+        b.write("a draft");
+        ctrl_r(&mut b);
+        let s = b.see();
+        assert!(s.contains("Earlier message:") && s.contains("1 of 3"), "{s}");
+        assert!(s.find("/notes 1.4").unwrap() < s.find("fix the footer").unwrap(), "newest first:\n{s}");
+        ctrl_r(&mut b);
+        assert!(b.see().contains("2 of 3"), "{}", b.see());
+        b.key(KeyCode::Esc);
+        assert_eq!(b.app.input.text, "a draft");
+        ctrl_r(&mut b);
+        b.write("foot");
+        assert!(!b.see().contains("header"), "{}", b.see());
+        b.key(KeyCode::Enter);
+        // It waits in the box and is not sent by itself; the draft is one key away.
+        assert_eq!(b.app.input.text, "fix the footer");
+        assert!(b.app.v.busy.is_none() && b.fake.chats().is_empty());
+        b.key(KeyCode::Up);
+        assert_eq!(b.app.input.text, "a draft");
+        b.key(KeyCode::Down);
+        assert_eq!(b.app.input.text, "fix the footer");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(b.fake.chats().len(), 1);
+        // A command among them does not hold up the way back.
+        b.write("/cost");
+        b.key(KeyCode::Enter);
+        b.key(KeyCode::Up);
+        assert_eq!(b.app.input.text, "/cost");
+        b.key(KeyCode::Up);
+        assert_eq!(b.app.input.text, "fix the footer");
     }
 
     #[test]

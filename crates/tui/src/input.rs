@@ -39,6 +39,25 @@ impl Input {
         t
     }
 
+    /// Puts messages of earlier conversations before those of this one.
+    pub fn add_older(&mut self, mut older: Vec<String>) {
+        older.retain(|t| !self.history.contains(t));
+        if let Some((i, _)) = &mut self.browsing {
+            *i += older.len();
+        }
+        self.history.splice(0..0, older);
+    }
+
+    /// Everything that was sent, the oldest first.
+    pub fn sent(&self) -> &[String] {
+        &self.history
+    }
+
+    /// An earlier message is in the box, as it was sent.
+    pub fn is_browsing(&self) -> bool {
+        self.browsing.is_some()
+    }
+
     fn before(&self) -> usize {
         self.text[..self.at].char_indices().next_back().map_or(0, |(i, _)| i)
     }
@@ -216,5 +235,22 @@ mod tests {
         assert_eq!(i.text, "draft");
         let (rows, c) = i.view(5);
         assert_eq!((rows.len(), c), (2, (1, 0)));
+    }
+
+    #[test]
+    fn older_messages_come_before_those_of_this_conversation() {
+        let mut i = Input::default();
+        i.insert("new");
+        i.take();
+        i.insert("draft");
+        i.up();
+        // They may arrive while the user is already looking back.
+        i.add_older(vec!["old".into(), "new".into(), "older".into()]);
+        assert_eq!((i.text.as_str(), i.sent().len()), ("new", 3));
+        i.up();
+        assert_eq!(i.text, "older");
+        i.down();
+        i.down();
+        assert_eq!((i.text.as_str(), i.is_browsing()), ("draft", false));
     }
 }

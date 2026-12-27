@@ -8,6 +8,8 @@
 | `Alt+Enter`, or `\` then `Enter` | new line |
 | `↑` `↓`, then `Enter` | choose one of the suggestions |
 | `←` `→` | switch between agents |
+| `↑` | bring back what you sent before, also in earlier conversations of this project |
+| `Ctrl+R` | search in what you sent before |
 | `Esc` | stop |
 | `Esc` `Esc` | go back to an earlier message |
 | `Shift+Tab` | change the mode |
@@ -47,6 +49,12 @@ Touchdown fills the terminal window and lays everything out again when you chang
 Before the first message, and after a task, it offers a few next steps that fit the project. Choose one with the arrows and `Enter`, or ignore them and type.
 
 Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.
+
+### Sending something again
+
+`↑` in the text box brings back your messages, one after the other, also those of earlier conversations in this project. `Ctrl+R` lists them with the newest first: type a word to filter, choose with the arrows or `Ctrl+R` again, and press `Enter`. The message then waits in the text box, so you can change it before you send it.
+
+This reads the last 500 different messages from `.brain/sessions/`. Nothing extra is saved. Secrets that Touchdown recognises stay hidden there, so you may have to type them again.
 
 ## Agents
 
