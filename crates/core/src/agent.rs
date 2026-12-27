@@ -176,7 +176,7 @@ struct Looked {
 }
 
 /// Stands for the user's request in the list of turns when there was none.
-const WENT_ON: &str = "(went on)";
+pub(crate) const WENT_ON: &str = "(went on)";
 
 /// What the user really wrote at these points.
 fn words_of(points: &[Point]) -> Vec<String> {

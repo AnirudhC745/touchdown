@@ -394,6 +394,35 @@ fn sessions_resume_even_after_a_crash() {
 }
 
 #[test]
+fn earlier_requests_can_be_found_again() {
+    let b = Bed::script(&[], vec![]);
+    let brain = b.project.join(".brain");
+    assert!(Session::asked(&brain).is_empty());
+    let mut a = b.agent();
+    a.turn("add a login page").unwrap();
+    a.turn("use sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaa for it").unwrap();
+    a.turn("run it").unwrap();
+    // Not something the user typed.
+    a.go_on().unwrap();
+    // Messages that were taken back are often the ones to try again.
+    let first = a.points()[0].id.clone();
+    a.rewind(&first, false).unwrap();
+    // Another conversation, on a later day; its file name starts with the time.
+    let old = brain.join("sessions").join(format!("{}.jsonl", a.session_id()));
+    fs::rename(&old, brain.join("sessions/1000-1.jsonl")).unwrap();
+    let mut a = b.agent();
+    a.turn("translate\nthe page").unwrap();
+    a.turn("run it").unwrap();
+    let all = Session::asked(&brain);
+    assert_eq!(all.len(), 4, "{all:?}");
+    assert_eq!(
+        (all[0].as_str(), all[2].as_str(), all[3].as_str()),
+        ("add a login page", "translate\nthe page", "run it")
+    );
+    assert!(all[1].starts_with("use ") && !all[1].contains("sk-aaaa"), "{}", all[1]);
+}
+
+#[test]
 fn long_conversations_are_shortened() {
     let long = Reply::Raw(
         400,

@@ -1,9 +1,11 @@
 //! Conversations on disk: one `.jsonl` file each, only ever added to.
 
 use crate::Result;
+use crate::agent::WENT_ON;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use touchdown_models::Message;
@@ -157,6 +159,43 @@ impl Session {
     /// The user's requests in a saved conversation, oldest first.
     pub fn points(brain: &Path, id: &str) -> Vec<Point> {
         fs::read_to_string(path(brain, id)).map(|t| Replay::read(&t).points).unwrap_or_default()
+    }
+
+    /// What the user asked for in this project, in any conversation: the oldest first, each text once.
+    pub fn asked(brain: &Path) -> Vec<String> {
+        const MOST: usize = 500;
+        let mut files: Vec<(u64, PathBuf)> = fs::read_dir(brain.join("sessions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let id = e.file_name().to_str()?.strip_suffix(".jsonl")?.to_string();
+                Some((id.split('-').next()?.parse().ok()?, e.path()))
+            })
+            .collect();
+        files.sort_by(|a, b| b.cmp(a));
+        // Collected from the newest to the oldest, so that a repeated text keeps its latest place.
+        let (mut out, mut seen) = (vec![], HashSet::new());
+        for (_, path) in files {
+            let Ok(f) = File::open(path) else { continue };
+            let turns: Vec<String> = BufReader::new(f)
+                .lines()
+                .map_while(|l| l.ok())
+                // Most of a file is what tools said; that need not be understood.
+                .filter(|l| l.starts_with(r#"{"type":"turn""#))
+                .filter_map(|l| match serde_json::from_str(&l).ok()? {
+                    Line::Turn { text, .. } if text != WENT_ON => Some(text),
+                    _ => None,
+                })
+                .collect();
+            out.extend(turns.into_iter().rev().filter(|t| seen.insert(t.clone())));
+            if out.len() >= MOST {
+                out.truncate(MOST);
+                break;
+            }
+        }
+        out.reverse();
+        out
     }
 
     /// The system prompt and messages of a saved conversation.
