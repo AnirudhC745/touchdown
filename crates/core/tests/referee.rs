@@ -595,3 +595,21 @@ fn an_old_file_that_git_does_not_know_is_no_open_work() {
     let check = format!("test -f new.txt && {PY}");
     assert_eq!(judge(&b, &check).call, Call::FailedBefore);
 }
+
+/// As jest reports it. The ref cannot ask jest for single tests, so it has to know that the same tests ran.
+#[test]
+fn a_new_failure_next_to_an_old_one_is_told_apart() {
+    let run = "a=$(cat code.js)\necho 'FAIL a.test.js'\necho '  \u{25cf} all \u{203a} old'\n\
+               case $a in bad) echo '  \u{25cf} all \u{203a} new'; echo 'Tests: 2 failed, 3 passed, 5 total';;\n\
+               *) echo 'Tests: 1 failed, 4 passed, 5 total';; esac\nexit 1\n";
+    let b = bed(&[("run.sh", run), ("code.js", "good\n"), ("data.json", "1")]);
+    put(&b, "code.js", "bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["all \u{203a} new".to_string()][..]), "{v:?}");
+    assert_eq!(v.failed_before, ["all \u{203a} old"], "{v:?}");
+    // Tests can be made from data, and then nobody knows whether the same ones ran.
+    put(&b, "data.json", "2");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.failed_before.len()), (Call::NoGood, 0), "{v:?}");
+    assert!(v.reason.contains("may not have run"), "{}", v.reason);
+}

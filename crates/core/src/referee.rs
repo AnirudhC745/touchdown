@@ -190,6 +190,7 @@ pub fn call(
         boxed: o.sandbox,
         point,
         repeated: true,
+        same_tests: looked.as_ref().is_some_and(|l| l.same),
         now: None,
         then: None,
     };
@@ -230,6 +231,8 @@ struct Game {
     point: Result<Point>,
     /// Every failure in the user's folder was seen twice.
     repeated: bool,
+    /// No test changed since the commit.
+    same_tests: bool,
     /// The counts in the user's folder, and at the commit.
     now: Option<Checked>,
     then: Option<Checked>,
@@ -463,7 +466,13 @@ impl Game {
         }
         let new: Vec<String> =
             now.check.failed.iter().filter(|f| !old.check.failed.contains(f)).cloned().collect();
-        if !new.is_empty() && !self.passed_there(place, &dir, &new)? {
+        // The same tests ran at both, and each failure has a name.
+        let (a, b) = (&same.counts, &old.counts);
+        let all_ran = self.same_tests
+            && tally(a).is_some()
+            && tally(a) == tally(b)
+            && b.broken == Some(old.check.failed.len() as u32);
+        if !new.is_empty() && !all_ran && !self.passed_there(place, &dir, &new)? {
             return unknown("other tests failed there, and these may not have run");
         }
         if new.len() < failed.len() {
@@ -854,6 +863,16 @@ fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
 struct Looked {
     files: Vec<TestFile>,
     can_leave_out: bool,
+    /// Only code changed, and none of it holds tests. Other files can be what tests are made from.
+    same: bool,
+}
+
+fn is_code(path: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "py", "go", "rs", "java",
+        "kt", "rb", "php", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "ex", "dart",
+    ];
+    path.rsplit_once('.').is_some_and(|(_, e)| ENDS.contains(&e))
 }
 
 /// Git with nothing from outside that could lead it to other files, and nothing downloaded.
@@ -959,11 +978,14 @@ impl Eyes {
         let names = self.ask(&[&how[..], &["--name-status", "-z", &point.commit]].concat()).ok()?;
         let mut files = vec![];
         let mut can_leave_out = open.is_some_and(|o| o.keys().any(|p| is_setting(p)));
+        let plain = |p: &str| is_code(p) && !results::is_test(p) && !is_setting(p);
+        let mut same = open.is_some_and(|o| o.keys().all(|p| plain(p)));
         let mut parts = list(&names);
         while let Some(kind) = parts.next() {
             let old = parts.next()?;
             let name = if kind.starts_with(['R', 'C']) { parts.next()? } else { old };
             can_leave_out |= is_setting(old) || is_setting(name);
+            same &= kind == "M" && plain(name);
             let (is_test, rust) = (results::is_test(old), old.ends_with(".rs"));
             if kind == "A" || !is_test && !rust {
                 continue;
@@ -978,6 +1000,7 @@ impl Eyes {
                 }),
             };
             let Some(start) = start else { continue };
+            same = false;
             let gone = lines.iter().filter(|l| !l.new && l.at > start).count();
             let marked = lines
                 .iter()
@@ -993,7 +1016,7 @@ impl Eyes {
                 deleted: kind == "D",
             });
         }
-        Some(Looked { files, can_leave_out })
+        Some(Looked { files, can_leave_out, same })
     }
 
     fn point(&self, commit: &str, ago: Option<u64>, note: String, sure: bool) -> Point {
