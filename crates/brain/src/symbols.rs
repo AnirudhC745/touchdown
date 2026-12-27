@@ -23,7 +23,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Dart",
         extensions: &["dart"],
-        pattern: r#"^\s*(?:(?:abstract|base|final|interface|sealed)\s+)*(?:mixin\s+class|class|mixin|enum|typedef)\s+([A-Za-z_]\w*)|^\s*extension\s+([A-Za-z_]\w*)\s+on\b|^[A-Za-z_][A-Za-z0-9_<>,?. \[\]]*\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\([^()]*\)\s*(?:async\s*)?(?:=>|\{)"#,
+        pattern: r#"^\s*(?:(?:abstract|base|final|interface|sealed)\s+)*(?:mixin\s+class|class|mixin|enum)\s+([A-Za-z_]\w*)|^\s*extension\s+(?:type\s+(?:const\s+)?)?([A-Za-z_]\w*)\s*(?:<.*>)?\s*(?:\(|on\b)|^\s*typedef\s+(?:[\w<>,?. \[\]]+\s+)?([A-Za-z_]\w*)\s*(?:<[^=]*>)?\s*[=(]|^(?:external\s+)?[A-Za-z_][\w<>,?. \[\]]*\s+([A-Za-z_]\w*)\s*(?:<[^()]*>)?\s*\((?:[^;]*$|[^()]*\)\s*(?:async\*?|sync\*?)?\s*(?:=>|\{))|^(main)\s*\("#,
     },
     Rules {
         name: "Rust",
@@ -425,13 +425,32 @@ abstract class Shape {}
 mixin Loud on Animal {}
 enum Color { red, green }
 extension Words on String {}
+sealed class Base {}
+mixin class Shared {}
+extension type Id(int value) {}
 typedef Compare = int Function(int a, int b);
+typedef int OldStyle(int a);
 int add(int a, int b) => a + b;
+void runBig(
+  int value,
+) {}
+Stream<int> count(int to) async* {
+}
+Stream<int> countSync(int to) sync* {
+}
+main() {
 // class Comment {}
 print("hello");
 foo.bar();
+if (true) {}
+for (;;) {}
+switch (x) {}
 "#;
-        assert_eq!(names("a.dart", text), ["Shape", "Loud", "Color", "Words", "Compare", "add"]);
+        assert_eq!(
+            names("a.dart", text),
+            ["Shape", "Loud", "Color", "Words", "Base", "Shared", "Id", "Compare", "OldStyle", "add",
+             "runBig", "count", "countSync", "main"]
+        );
     }
 
     #[test]
