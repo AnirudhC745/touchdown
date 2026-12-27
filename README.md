@@ -11,17 +11,17 @@ Touchdown is a coding agent that lives in your terminal. Tell it what you want i
 ## Install
 
 ```sh
-curl -fsSL https://github.com/deepvariance/touchdown/releases/latest/download/install.sh | bash
+npm install -g @deepvariance/touchdown
 ```
 
-Or use a package manager:
+Or use one of these:
 
 ```sh
-npm install -g @deepvariance/touchdown
-bun install -g --trust @deepvariance/touchdown
 brew install deepvariance/tap/touchdown
+bun install -g --trust @deepvariance/touchdown
 mise use -g github:deepvariance/touchdown      # mise waits a day before it takes a new release
 cargo binstall --git https://github.com/deepvariance/touchdown touchdown-cli
+curl -fsSL https://github.com/deepvariance/touchdown/releases/latest/download/install.sh | bash
 ```
 
 It runs on macOS and Linux. On Windows, use it [inside WSL](docs/windows.md).

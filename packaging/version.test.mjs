@@ -20,7 +20,11 @@ function project(version, changelog = "# Changelog\n\n## Unreleased\n\n- New thi
     const r = spawnSync(process.execPath, [script, ...args], { env: { ...process.env, TOUCHDOWN_ROOT: dir }, encoding: "utf8" })
     return { ok: r.status === 0, out: r.stdout.trim(), err: r.stderr.trim() }
   }
-  return { run, read: (name) => fs.readFileSync(file(name), "utf8") }
+  const write = (name, text) => {
+    fs.mkdirSync(path.dirname(file(name)), { recursive: true })
+    fs.writeFileSync(file(name), text)
+  }
+  return { run, write, read: (name) => fs.readFileSync(file(name), "utf8") }
 }
 
 test("a bump changes all three files and nothing else", () => {
@@ -36,6 +40,18 @@ test("a bump changes all three files and nothing else", () => {
   assert.ok(p.run("check").ok)
   // Nothing new since then.
   assert.match(p.run("bump", "patch").err, /Nothing to release/)
+})
+
+test("the plugin gets the new number and runs the version before", () => {
+  const p = project("0.1.0")
+  const at = "plugins/touchdown-ref"
+  p.write(`${at}/.claude-plugin/plugin.json`, '{ "version": "0.1.0" }')
+  p.write(`${at}/hooks/ref.mjs`, 'const PACKAGE = "@deepvariance/touchdown@0.0.9"')
+  p.write(`${at}/skills/touchdown-ref/SKILL.md`, "npx -y @deepvariance/touchdown@0.0.9 ref")
+  assert.ok(p.run("bump", "minor").ok)
+  assert.equal(p.read(`${at}/skills/touchdown-ref/SKILL.md`), "npx -y @deepvariance/touchdown@0.1.0 ref")
+  assert.equal(p.read(`${at}/.claude-plugin/plugin.json`), '{ "version": "0.2.0" }')
+  assert.equal(p.read(`${at}/hooks/ref.mjs`), 'const PACKAGE = "@deepvariance/touchdown@0.1.0"')
 })
 
 test("every kind of bump", () => {
