@@ -32,7 +32,8 @@ const PY: &str = "python3 -m pytest -q";
 fn bed(files: &[(&str, &str)]) -> Bed {
     let b = Bed::script(files, vec![]);
     git(&b.project, &["add", "-A"]);
-    git(&b.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    // Git keeps no parts of a second, so what comes in the same second could be from before or after.
+    commit_at(&b, "first", -10);
     b
 }
 
@@ -497,7 +498,7 @@ fn good_work_costs_no_second_run() {
 fn commit_at(b: &Bed, message: &str, seconds: i64) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     let o = std::process::Command::new("git")
-        .args(["commit", "-qam", message])
+        .args(["commit", "--allow-empty", "-qam", message])
         .env("GIT_COMMITTER_DATE", format!("{} +0000", now + seconds))
         .current_dir(&b.project)
         .status();
