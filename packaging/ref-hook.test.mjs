@@ -72,7 +72,7 @@ test("a broken test goes back to the agent, once", () => {
   assert.deepEqual(Object.keys(r), ["decision", "reason"])
   assert.equal(r.decision, "block")
   assert.match(r.reason, /NO GOOD\. 1 test fails that passed[^]*Failing:\n- login\n[^]*failed before too\. Leave them alone[^]*\n- cents\n[^]*Do not change, skip or delete a test/)
-  assert.equal(fs.readFileSync(p.seen, "utf8"), "-y @deepvariance/touchdown ref --json\n")
+  assert.match(fs.readFileSync(p.seen, "utf8"), /^-y @deepvariance\/touchdown@\d+\.\d+\.\d+ ref --json\n$/)
   // It changed nothing: no second run.
   assert.equal(p.stop({ stop_hook_active: true }), null)
   assert.equal(p.runs(), 1)
