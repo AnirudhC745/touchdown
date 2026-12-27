@@ -1143,6 +1143,8 @@ struct State {
     /// Those of them that were there before the commit and did not change since, so they belong to it too.
     kept: Vec<String>,
     packages: BTreeSet<String>,
+    /// Git submodules with files in them, at the same commit then and now.
+    modules: BTreeSet<String>,
     /// Why a test could fail in the last commit's copy although it passed there at the time.
     doubt: Option<String>,
 }
@@ -1155,10 +1157,11 @@ impl State {
         if eyes.word(&["config", "--get", "core.sparseCheckout"]).is_some_and(|v| v == "true") {
             return Err("only a part of the project is checked out".into());
         }
+        let mut modules = vec![];
         for c in [commit.as_str(), "HEAD"] {
-            if list(&eyes.ask(&["ls-tree", "-r", "-z", c]).map_err(e)?).any(|l| l.starts_with("160000")) {
-                return Err("the project has git submodules".into());
-            }
+            let all = eyes.ask(&["ls-tree", "-r", "-z", c]).map_err(e)?;
+            let links = list(&all).filter(|l| l.starts_with("160000")).map(String::from);
+            modules.push(links.collect::<Vec<_>>());
             if eyes.ask(&["grep", "-q", "-e", "filter=", c, "--", ":(glob)**/.gitattributes"]).is_ok() {
                 return Err("the project uses git filters, such as large file storage".into());
             }
@@ -1173,6 +1176,21 @@ impl State {
         let parts: Vec<&str> = list(&diff).collect();
         let changed: Vec<(String, bool)> =
             parts.as_chunks::<2>().0.iter().map(|[kind, p]| (p.to_string(), *kind == "D")).collect();
+        let same = modules[0] == modules[1];
+        let modules: BTreeSet<String> =
+            modules.concat().iter().filter_map(|l| Some(l.split_once('\t')?.1.to_string())).collect();
+        // One that was never downloaded is an empty folder, and it will be in the copy too.
+        let filled = |p: &String| fs::read_dir(root.join(p)).is_ok_and(|mut d| d.next().is_some());
+        let modules: BTreeSet<String> = modules.into_iter().filter(filled).collect();
+        // Git names those at another commit, but we never let it look into them on its own.
+        let clean = |p: &String| {
+            let dir = root.join(p);
+            let status = ["status", "--porcelain", "-uall"];
+            dir.join(".git").exists() && text(plain_git(&dir).args(status)).is_ok_and(|s| s.trim().is_empty())
+        };
+        if !same || changed.iter().any(|(p, _)| modules.contains(p)) || !modules.iter().all(clean) {
+            return Err("a git submodule changed since then".into());
+        }
         let others = ["ls-files", "-o", "--exclude-standard", "-z"];
         let untracked = eyes.ask(&others).map_err(e)?;
         let ignored =
@@ -1212,7 +1230,7 @@ impl State {
             doubt.get_or_insert("the packages that the project needs changed since then".into());
         }
         let objects = eyes.path("objects")?;
-        Ok(State { commit, objects, changed, new, kept, packages, doubt })
+        Ok(State { commit, objects, changed, new, kept, packages, modules, doubt })
     }
 
     /// Makes the copy of that commit equal to the user's files.
@@ -1319,10 +1337,15 @@ impl Place {
         let store = format!("{}\n", state.objects.display());
         fs::write(dir.join(".git/objects/info/alternates"), store).map_err(|e| failed(e.to_string()))?;
         text(plain_git(&dir).args(["checkout", "-q", "--detach", &state.commit])).map_err(failed)?;
-        for p in &state.packages {
+        for p in state.packages.iter().chain(&state.modules) {
             stop()?;
             let to = dir.join(p);
             inside(&dir, p).map_err(|e| failed(e.to_string()))?;
+            let module = state.modules.contains(p);
+            if module {
+                // Git made an empty folder.
+                let _ = fs::remove_dir(&to);
+            }
             if fs::symlink_metadata(&to).is_ok() {
                 continue;
             }
@@ -1334,6 +1357,10 @@ impl Place {
                 fs::create_dir_all(d).map_err(|e| failed(e.to_string()))?;
             }
             packages(&root.join(p), &to, (root, &dir), boxed, cancel)?;
+            if module && fs::symlink_metadata(to.join(".git")).is_ok_and(|m| m.is_file()) {
+                // It leads to the git folder of the user's project, which the copy does not have.
+                fs::remove_file(to.join(".git")).map_err(|e| failed(e.to_string()))?;
+            }
         }
         // Dependencies need not be built twice. The files of the new copy are newer than what was built
         // from the first, so cargo builds the project itself again.

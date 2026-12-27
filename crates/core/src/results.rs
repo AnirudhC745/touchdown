@@ -295,8 +295,18 @@ fn failed(text: &str) -> Vec<String> {
         .expect("built-in pattern")
     });
     let mut out: Vec<String> = vec![];
-    for c in text.lines().filter_map(|l| re.captures(l)) {
+    let lines: Vec<&str> = text.lines().collect();
+    // Node lists the failed tests again at the end, without the groups around them.
+    let list = lines.iter().position(|l| *l == "✖ failing tests:").unwrap_or(0);
+    for (i, c) in lines.iter().enumerate().filter_map(|(i, l)| Some((i, re.captures(l)?))) {
         let Some(name) = c.iter().skip(1).flatten().next() else { continue };
+        let group = |l: &&str| l.trim() == "failureType: 'subtestsFailed'";
+        let about = lines[i + 1..].iter().take_while(|l| l.trim() != "...").take(12);
+        if c.name("node").is_some() && i < list
+            || c.name("tap").is_some() && about.into_iter().any(|l| group(&l))
+        {
+            continue;
+        }
         let name = name.as_str().trim().to_string();
         if !out.contains(&name) && out.len() < 1000 {
             out.push(name);
@@ -546,9 +556,15 @@ mod tests {
             ),
             (
                 "node 24",
-                "✖ outer (1.5ms)\nℹ tests 3\nℹ pass 1\nℹ fail 2\n\n✖ failing tests:\n\ntest at a.test.js:3:1\n✖ outer (1.5ms)\n",
+                "▶ outer\n  ✖ bad (0.2ms)\n✖ outer (1.5ms)\nℹ tests 3\nℹ pass 1\nℹ fail 2\n\n✖ failing tests:\n\ntest at a.test.js:3:1\n✖ bad (0.2ms)\n",
                 Some(1),
-                vec!["outer"],
+                vec!["bad"],
+            ),
+            (
+                "node 22, to a pipe",
+                "    not ok 2 - bad\n      ---\n      failureType: 'testCodeFailure'\n      ...\nnot ok 1 - outer\n  ---\n  type: 'suite'\n  failureType: 'subtestsFailed'\n  ...\n# pass 1\n# fail 1\n",
+                Some(1),
+                vec!["bad"],
             ),
             ("cargo -q", "a::bad --- FAILED\n", None, vec!["a::bad"]),
             (

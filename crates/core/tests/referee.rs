@@ -613,3 +613,23 @@ fn a_new_failure_next_to_an_old_one_is_told_apart() {
     assert_eq!((v.call, v.failed_before.len()), (Call::NoGood, 0), "{v:?}");
     assert!(v.reason.contains("may not have run"), "{}", v.reason);
 }
+
+#[test]
+fn submodules_come_along_while_they_stay_the_same() {
+    let b = bed(&[("readme", ""), ("check.sh", "sh data/run.sh\n"), ("code", "good\n")]);
+    let data = "[ \"$(cat code)\" = good ] || { echo 'FAILED test_a.py::test_code'; exit 1; }\necho '1 passed in 0.01s'\n";
+    let other = bed(&[("run.sh", data)]);
+    let from = other.project.to_str().unwrap();
+    git(&b.project, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", from, "data"]);
+    git(&b.project, &["commit", "-qm", "data"]);
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    git(&b.project, &["commit", "-qam", "bad"]);
+    put(&b, "readme", "more");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    put(&b, "data/run.sh", &format!("{data}true\n"));
+    let v = judge(&b, "sh check.sh");
+    assert!(v.call == Call::NoGood && v.reason.contains("a git submodule changed"), "{v:?}");
+}
