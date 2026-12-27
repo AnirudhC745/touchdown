@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Finds the tests of Haskell projects with Stack or Cabal, and the `test` recipe of a `justfile`. Thanks to @MonikaDvorackova
+- The map of a project knows Terraform and Dart. Thanks to @MonikaDvorackova
+
 ## 0.5.0 - 2026-12-27
 
 Safety. Please update: some of these holes are in every earlier version.
