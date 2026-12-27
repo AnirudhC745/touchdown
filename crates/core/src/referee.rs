@@ -337,8 +337,15 @@ impl Game {
             )));
         }
         if let Some(why) = outside(text) {
-            let reason = format!("{why}, and they fail. That says nothing about the code.");
-            return Ok(with(Verdict { failed: failed.clone(), ..Verdict::new(Call::NoCall, reason) }));
+            let mut reason = format!("{why}, and they fail. That says nothing about the code.");
+            if self.boxed && why == NOT_ALLOWED {
+                reason += &format!(
+                    " The sandbox closes files called `.env`, for example. To know, run it yourself: {}",
+                    self.line
+                );
+            }
+            let v = with(Verdict { failed: failed.clone(), ..Verdict::new(Call::NoCall, reason) });
+            return Ok(Verdict { output: signs(text), ..v });
         }
         self.repeated = !now.check.hint.starts_with("This was one run");
         let before = match (self.point.clone(), eyes) {
@@ -709,6 +716,8 @@ fn says_fail(text: &str) -> bool {
     broken_code(text) || finds(&COUNT, count, text)
 }
 
+const NOT_ALLOWED: &str = "Tests seem to need something that the sandbox or this computer does not allow";
+
 /// Signs that the tests want something from outside the sandbox.
 fn outside(text: &str) -> Option<&'static str> {
     let t = text.to_lowercase();
@@ -759,7 +768,30 @@ fn outside(text: &str) -> Option<&'static str> {
     }
     (codes(&["EPERM", "EROFS", "EACCES"])
         || has(&["operation not permitted", "read-only file system", "permission denied"]))
-    .then_some("Tests seem to need something that the sandbox or this computer does not allow")
+    .then_some(NOT_ALLOWED)
+}
+
+/// The lines that `outside` goes by, so that the user can see what is missing.
+fn signs(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut last = "";
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        if outside(line).is_some() {
+            // Rust says where on the line before.
+            for l in [last, line].into_iter().filter(|l| *l == line || l.contains("panicked at ")) {
+                let l = crate::text::one_line(l, 200);
+                if !found.contains(&l) {
+                    found.push(l);
+                }
+            }
+        }
+        if found.len() >= 4 {
+            break;
+        }
+        last = line;
+    }
+    found.truncate(4);
+    found
 }
 
 /// Something that has to be installed. The code can also be at fault, for example with a wrong import.
