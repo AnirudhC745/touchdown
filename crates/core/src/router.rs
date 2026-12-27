@@ -6,7 +6,7 @@ use crate::{Result, account};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 use touchdown_models::{
-    Cancel, Catalog, Delta, Error, Kind, ModelInfo, Provider, Reply, Request, Secret, Wire,
+    Cancel, Catalog, Delta, Error, Kind, Message, ModelInfo, Provider, Reply, Request, Secret, Wire,
 };
 
 /// How hard the work is; `Auto` maps these to models.
@@ -350,6 +350,9 @@ impl Router {
         cancel: &Cancel,
         on: &mut dyn FnMut(Delta),
     ) -> Result<Reply, Error> {
+        // A provider refuses the whole request when its model cannot see, so pictures from earlier stay here.
+        let seen = if t.info.sees_images { None } else { without_pictures(req.messages) };
+        let req = &Request { messages: seen.as_deref().unwrap_or(req.messages), ..*req };
         let reply = t.provider.complete(req, cancel, on)?;
         self.charge(t.info.cost(&reply.usage));
         Ok(reply)
@@ -362,6 +365,22 @@ impl Router {
     pub fn spent(&self) -> f64 {
         *self.spent.lock().unwrap()
     }
+}
+
+/// The same messages with a note where a picture was. None when there are no pictures.
+fn without_pictures(all: &[Message]) -> Option<Vec<Message>> {
+    all.iter().any(|m| m.pictures() > 0).then(|| {
+        let mut all = all.to_vec();
+        for m in &mut all {
+            if let Message::User { text, images } = m
+                && !images.is_empty()
+            {
+                images.clear();
+                *text += "\n\n(A picture belongs here. It was left out, because you cannot see pictures. Ask the user if you need to know what it shows.)";
+            }
+        }
+        all
+    })
 }
 
 pub fn builtin(id: &str) -> Option<ProviderConfig> {

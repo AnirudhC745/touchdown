@@ -37,7 +37,7 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 | `touchdown models [kind]` | list the models and their prices |
 | `touchdown check "npm test"` | set the command that tests this project |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
-| `touchdown skills`, `plugin`, `mcp` | extend it |
+| `touchdown skills`, `plugin`, `mcp` | extend it. Skills in `~/.agents/skills`, which other agents share, [work as your own](extending.md#skills) |
 | `touchdown stats` | time, cost and checks of your past requests here |
 | `touchdown doctor` | check that everything is ready |
 
@@ -50,6 +50,36 @@ Touchdown fills the terminal window and lays everything out again when you chang
 Before the first message, and after a task, it offers a few next steps that fit the project. Choose one with the arrows and `Enter`, or ignore them and type.
 
 Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.
+
+### When you look elsewhere
+
+Touchdown calls you when the work is done or when it needs your answer, but only if you are probably not looking, and only once until you come back.
+
+- **iTerm2, Ghostty, kitty, WezTerm, Warp, foot and Konsole** show a notification of the system. VS Code shows one in its own window. The terminal's and the system's own notification settings still decide.
+- **Every other terminal** gets the bell, as do `screen` and Zellij before 0.46.1. A newer Zellij makes its own mark and message, see [below](#status-in-the-tab).
+- **tmux** needs `set -g allow-passthrough on` for notifications, and rings the bell without it. With `set -g focus-events on` Touchdown also knows when you look at another pane.
+
+If the terminal reports that its window is not in front, you are called at once. If it is in front, only after three minutes without a key. If the terminal says nothing about that, you are called when the work took more than 30 seconds, or 5 seconds for a question.
+
+The message holds the name of the project's folder and a few fixed words, never code or what the model wrote. `notify = false` in `config.toml` turns it all off, also the bell and the status below.
+
+### Status in the tab
+
+Some terminals show in the tab or in a list of sessions what a program is doing. Touchdown tells them with the open code [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), for example iTerm2 from 3.7.5, kitty from 0.50, Zellij from 0.46.1 and cmux from 0.65.1. Others ignore it.
+
+| State | When |
+|---|---|
+| idle | it waits for your next goal, or you stopped the work |
+| working | it works |
+| blocked | it needs your answer, or a model provider |
+| done | the check passes, it builds, or there was nothing to check; a few words say which |
+| error | the check still fails, or an error or a limit ended the work |
+
+Only these states and a few fixed words are sent, never your task, a command, a file name or what the model wrote. Closing the app takes the status away. Only a failed start stays, so that you see it. `touchdown run`, `touchdown acp` and anything that writes to a file or a pipe never send it.
+
+This is a state, not a message, so by default you still get one notification. In iTerm2 you can also turn on notifications for a state; then turn off one of the two. `notify = false` turns off both here, because some terminals make a message of their own from the state.
+
+tmux from 3.9 reads the state too. Older versions drop it. `screen`, the plain Linux console and very old GNOME terminals get nothing.
 
 ### Sending something again
 
@@ -64,7 +94,7 @@ Copy a screenshot and press `Ctrl+V` in the text box, also on a Mac. The box the
 - **Linux** needs `wl-clipboard` on Wayland or `xclip` on X11.
 - **Over SSH** Touchdown cannot reach the clipboard of your computer. Copy the picture to that machine and add it with `@file`.
 - **Some terminals** use `Ctrl+V` to paste text, and Touchdown then never sees the key. Give text pasting another key there, or use `@file`.
-- **The model** has to be able to see pictures. If it cannot, Touchdown tells you.
+- **The model** has to be able to see pictures. If it cannot, Touchdown tells you. When you switch to such a model later, earlier pictures stay in the conversation but are not sent to it.
 
 Touchdown reads the clipboard only when you press the key. It makes no file for the picture. The last 20 pictures stay in memory until you leave; one that you send is also saved with the conversation in `.brain/sessions/`, as with `@file`. A very large picture is made smaller first.
 
@@ -221,6 +251,7 @@ check_minutes = 15     # the check is stopped after this time
 effort = "auto"        # how long the model thinks: auto, low, medium or high
 theme = "dark"         # dark or light; left out, the terminal is asked
 panel = false          # hides the panel with tests and changed files
+notify = false         # no notification, no bell and no status in the tab
 
 [presets]
 balanced = "deepseek/deepseek-v4.1-flash-1214"

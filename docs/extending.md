@@ -19,6 +19,8 @@ Or give a link and say what it is: "add this skill: https://github.com/owner/rep
 
 Touchdown only copies the skill's files. It never runs `npx` or anything else to install a skill, so a site whose install line runs its own program needs the GitHub link instead.
 
+Skills that other agents share in `~/.agents/skills/`, where `npx skills add -g` puts them, work as your own without a second step. If two skills have the same name, the first of these counts: `~/.config/touchdown/skills/`, `~/.agents/skills/`, plugins, the project. Touchdown did not ask you about the shared ones, so look at what you add there. `/skills remove` leaves them alone, because other agents use them too. A shared skill whose files are in the project you are working on does not count as yours there, because the agent may change those files.
+
 ### Write your own
 
 Ask the agent to write one, or make a folder with a `SKILL.md`. Put it in `~/.config/touchdown/skills/` for yourself, or in `.touchdown/skills/` for a project. `.agents/skills/` and `.claude/skills/` in a project work too. A new skill in your own folder is found by itself. For a new one in a project, type `/skills trust`.

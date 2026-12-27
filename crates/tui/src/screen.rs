@@ -4,9 +4,9 @@ use crate::style::{cut, dim, fit, width, wrap};
 use std::io::Write;
 
 /// Own page, no automatic line breaks, and the mouse for scrolling and copying.
-const ENTER: &str = "\x1b[?1049h\x1b[?7l\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const ENTER: &str = "\x1b[?1049h\x1b[?7l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h";
 /// Gives the terminal back as it was.
-pub const LEAVE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l";
+pub const LEAVE: &str = "\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l";
 
 /// Lays out one part of the conversation for a window of this many columns and rows.
 type Layout = Box<dyn Fn(usize, usize) -> Vec<String>>;

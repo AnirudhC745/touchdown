@@ -6,9 +6,11 @@ mod goal;
 mod input;
 mod logo;
 mod markdown;
+mod notify;
 pub mod picture;
 pub mod plain;
 mod screen;
+mod status;
 pub mod style;
 mod worker;
 
@@ -47,7 +49,7 @@ impl Raw {
 fn restore() {
     // After a crash the page is still open; its message must land on the normal one.
     if FULL.swap(false, Ordering::Relaxed) {
-        print!("{}", screen::LEAVE);
+        print!("{}{}", screen::LEAVE, status::after_crash(&status::SHOWN));
     }
     let _ = execute!(io::stdout(), DisableBracketedPaste, crossterm::cursor::Show);
     let _ = terminal::disable_raw_mode();

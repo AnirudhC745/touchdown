@@ -443,6 +443,43 @@ fn a_model_that_cannot_see_gets_the_message_without_the_picture() {
 }
 
 #[test]
+fn earlier_pictures_stay_when_the_model_changes() {
+    let b = Bed::script(&[("page.png", "")], vec![]);
+    fs::write(b.project.join("page.png"), touchdown_models::fake::PNG).unwrap();
+    let mut a = b.agent();
+    let has_picture = || {
+        let c = b.chats().last().unwrap().to_string();
+        assert!(c.contains("look at"), "{c}");
+        c.contains("image_url")
+    };
+    a.choice = "t/fast".into();
+    a.turn("look at @page.png").unwrap();
+    assert!(has_picture());
+    a.choice = "t/balanced".into();
+    a.turn("make it blue").unwrap();
+    a.turn("and larger").unwrap();
+    assert!(!has_picture());
+    assert!(b.chats().last().unwrap().to_string().contains("you cannot see pictures"));
+    // A question on the side goes to the same model.
+    side_question(&a.tools, "t/balanced", a.session_id(), "why?", &Default::default()).unwrap();
+    assert!(!has_picture());
+    let told = |b: &Bed| {
+        let events = b.ui.events.lock().unwrap();
+        events.iter().filter(|e| matches!(e, Event::Notice(n) if n.contains("cannot see pictures"))).count()
+    };
+    assert_eq!(told(&b), 1, "said once");
+    // Nothing was lost: not here, and not in the saved conversation.
+    a.choice = "t/fast".into();
+    a.turn("compare again").unwrap();
+    assert!(has_picture());
+    let id = a.session_id().to_string();
+    let mut a = b.agent_with(|o| o.resume = Some(id));
+    a.choice = "t/fast".into();
+    a.turn("once more").unwrap();
+    assert!(has_picture() && told(&b) == 1);
+}
+
+#[test]
 fn a_pasted_picture_goes_with_the_message() {
     let b = Bed::script(&[], vec![]);
     let name = b.router.pictures.keep(touchdown_models::fake::PNG).unwrap();
