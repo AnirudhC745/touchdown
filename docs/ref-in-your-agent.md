@@ -124,12 +124,12 @@ npx -y @deepvariance/touchdown ref </dev/null
 
 It tests your folder as it is now, also what you have not committed. `git push --no-verify` goes around it.
 
-With [pre-commit](https://pre-commit.com), put this in `.pre-commit-config.yaml` and run `pre-commit install -t pre-push`. It needs a release newer than 0.7.0, and no Node:
+With [pre-commit](https://pre-commit.com), put this in `.pre-commit-config.yaml` and run `pre-commit install -t pre-push`. It needs no Node:
 
 ```yaml
 repos:
   - repo: https://github.com/deepvariance/touchdown
-    rev: ""                                  # `pre-commit autoupdate` puts the newest release here
+    rev: v0.7.1                              # `pre-commit autoupdate` puts the newest release here
     hooks:
       - id: touchdown-ref
         args: [--check, npm test]            # may be left out
