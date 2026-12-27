@@ -36,6 +36,7 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 | `touchdown login [provider]` | add a provider, a key or web search. `logout` removes it |
 | `touchdown models [kind]` | list the models and their prices |
 | `touchdown check "npm test"` | set the command that tests this project |
+| `touchdown ref` | run this project's tests and give a verdict, whoever wrote the code |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
 | `touchdown skills`, `plugin`, `mcp` | extend it. Skills in `~/.agents/skills`, which other agents share, [work as your own](extending.md#skills) |
 | `touchdown stats` | time, cost and checks of your past requests here |
@@ -193,6 +194,41 @@ With pytest, `cargo test` and `go test`, the first repeat runs only the tests th
 **Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
 After each edit the model is also told which tests use the changed file, so it can run those first.
+
+## The ref
+
+Your coding agent says done. The ref checks the replay.
+
+```sh
+touchdown ref                     # run the tests and give a verdict
+touchdown ref --since a1b2c3d     # compare with this commit
+touchdown ref --json              # for scripts
+```
+
+It works with any coding agent, and needs no model, key or account. It runs the check of your project (see above) in the sandbox, without internet, with the same time limit and the same second try for tests that fail. When tests fail, it runs them again on an earlier commit, in a temporary copy that it removes afterwards. Your files, branches, stash and git index stay as they are.
+
+| Verdict | What it means | Exit code |
+|---|---|---|
+| `TOUCHDOWN` | All tests pass. That means your tests pass, not that the work is right | 0 |
+| `NO GOOD` | Tests fail. It names them, and says whether they passed at the earlier commit or that nobody knows since when | 2 |
+| `FAILED BEFORE TOO` | The tests that fail also failed at the earlier commit, so do not blame the changes since then | 3 |
+| `NO CALL` | The tests cannot tell. It says why: there are none, a program is missing, time ran out, they need the internet or a service, or they are flaky | 4 |
+
+Exit code 1 is an error, such as a wrong option, and 130 means that you stopped it.
+
+**What it compares with.** While there are changes that are not committed, your last commit. When everything is committed, as many agents do, the commit where your work left the main branch (`origin/HEAD`, `main` or `master`), or else the commit before the last one. The verdict always names the commit. If an agent commits its work and other files are still open, name the commit before the work with `--since`.
+
+**When it does not compare.** First it runs the tests on a clean copy of your files as they are. If they behave differently there, the copy proves nothing, and it says that it does not know since when they fail. The same goes for projects without commits, with submodules, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. `node_modules` and `.venv` are copied along, unless they point back to your working files.
+
+**Good to know.** After a failure it runs your tests at least two more times, so slow tests take a while. Your tests run in your project folder, so what they write stays there; the ref tells you when git sees such files. Without a sandbox, it asks before it runs anything, like the check.
+
+With `--json` the last line is the result:
+
+```json
+{"type":"result","verdict":"no_good","reason":"…","check":"npm test","passed":12,"failed":["login › sends mail"],"failed_before":[],"passed_before":true,"output":[],"commit":"a1b2c3d Add login","commits_ago":0,"written":[],"sandbox":true,"seconds":4.2,"error":null}
+```
+
+`verdict` is `touchdown`, `no_good`, `failed_before`, `no_call`, `stopped` or `error`. `passed_before` is `null` when nobody knows. `output` has a few lines when no test could be named.
 
 ## `.brain`
 

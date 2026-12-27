@@ -12,6 +12,7 @@ pub mod plain;
 mod screen;
 mod status;
 pub mod style;
+pub mod verdict;
 mod worker;
 
 pub use app::App;

@@ -20,6 +20,7 @@ pub mod pictures;
 pub mod plugins;
 pub mod prompt;
 pub mod redact;
+pub mod referee;
 pub mod results;
 pub mod router;
 pub mod rules;

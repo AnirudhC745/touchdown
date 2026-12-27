@@ -53,6 +53,21 @@ fn ignores_a_brain_from_somewhere_else() {
 }
 
 #[test]
+fn a_visit_leaves_no_trace() {
+    let t = temp("visit");
+    let p = t.join("p");
+    let b = Brain::visit(&p, &t.join("home"), &t.join("v1")).unwrap();
+    assert!(!p.join(".brain").exists() && !t.join("home").exists() && b.dir() == t.join("v1"));
+    // What the user set counts.
+    fs::write(Brain::open(&p, &t.join("home")).unwrap().dir().join("check"), "make test").unwrap();
+    let b = Brain::visit(&p, &t.join("home"), &t.join("v2")).unwrap();
+    assert_eq!(fs::read_to_string(b.dir().join("check")).unwrap(), "make test");
+    // What came with the project does not.
+    let b = Brain::visit(&p, &t.join("other-home"), &t.join("v3")).unwrap();
+    assert!(b.ignored_foreign && !b.dir().join("check").exists());
+}
+
+#[test]
 fn notes_have_no_duplicates_and_stay_out_of_git() {
     let t = temp("notes");
     let p = t.join("p");

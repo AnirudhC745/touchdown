@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
+use touchdown_core::referee::Verdict;
 use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Event, Outcome, Question, Ui};
 use touchdown_tui::plain::Plain;
@@ -101,5 +102,24 @@ pub fn result(
         "type": "result", "outcome": outcome, "text": answer, "error": r.as_ref().err(),
         "files": files, "session": s.session, "model": s.model, "steps": steps, "seconds": seconds(since),
         "cost_usd": cost, "tokens": {"input": s.input, "cached": s.cached, "output": s.output},
+    }));
+}
+
+/// The last line of `touchdown ref --json`.
+pub fn verdict(r: &Result<Verdict, String>, since: Instant) {
+    let v = match r {
+        Ok(v) => v,
+        Err(e) => {
+            return line(
+                &json!({"type": "result", "verdict": "error", "error": e, "seconds": seconds(since)}),
+            );
+        }
+    };
+    line(&json!({
+        "type": "result", "verdict": v.call.name(), "reason": v.reason, "check": v.check,
+        "passed": v.passed, "failed": v.failed, "failed_before": v.failed_before,
+        "passed_before": v.passed_before, "output": v.output, "commit": v.commit, "commits_ago": v.commits_ago,
+        "written": v.written, "sandbox": v.boxed,
+        "seconds": seconds(since), "error": null,
     }));
 }

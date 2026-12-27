@@ -1,0 +1,393 @@
+//! `touchdown ref`: every verdict, and that the user's project stays as it is.
+
+mod common;
+use common::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use touchdown_brain::Brain;
+use touchdown_core::Options;
+use touchdown_core::referee::{Call, Verdict, call};
+use touchdown_models::Cancel;
+
+/// Stands in for pytest. `tests` has a line for each test: its name and `ok`, `bad`, or a word that is
+/// looked up in `code.txt`.
+const PYTEST: &str = r#"import sys
+want = [a.split("::")[1] for a in sys.argv if "::" in a]
+tests = dict(l.split() for l in open("tests").read().splitlines())
+code = open("code.txt").read().split()
+if any(w not in tests for w in want):
+    print("ERROR: not found"); sys.exit(4)
+bad = [t for t in want or tests if tests[t] == "bad" or tests[t] != "ok" and tests[t] not in code]
+for b in bad:
+    print(f"FAILED test_a.py::{b} - broken")
+good = len(want or tests) - len(bad)
+print((f"{len(bad)} failed" if bad else "") + (", " if bad and good else "") + (f"{good} passed" if good else "") + " in 0.01s")
+sys.exit(1 if bad else 0)
+"#;
+
+const PY: &str = "python3 -m pytest -q";
+
+fn bed(files: &[(&str, &str)]) -> Bed {
+    let b = Bed::script(files, vec![]);
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    b
+}
+
+fn pytest(tests: &str, code: &str) -> Bed {
+    bed(&[("pytest.py", PYTEST), ("tests", tests), ("code.txt", code)])
+}
+
+fn put(b: &Bed, name: &str, text: &str) {
+    let p = b.project.join(name);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+fn judge_with(b: &Bed, f: impl FnOnce(&mut Options)) -> Verdict {
+    let mut o = Options::new(&b.project);
+    f(&mut o);
+    let v = call(b.router.clone(), b.ui.clone(), Cancel::default(), &o, None).unwrap();
+    assert!(b.fake.chats().is_empty(), "no model is asked");
+    v
+}
+
+fn judge(b: &Bed, check: &str) -> Verdict {
+    judge_with(b, |o| o.check = Some(check.into()))
+}
+
+fn assert_same(now: BTreeMap<String, Vec<u8>>, before: BTreeMap<String, Vec<u8>>) {
+    let all: std::collections::BTreeSet<&String> = now.keys().chain(before.keys()).collect();
+    let other: Vec<_> = all.into_iter().filter(|k| now.get(*k) != before.get(*k)).collect();
+    assert!(other.is_empty(), "changed: {other:?}");
+}
+
+/// Every file of the project with its content, `.git` included.
+fn everything(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut all = BTreeMap::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(d) = open.pop() {
+        for e in fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.is_symlink() {
+                all.insert(format!("{}/", p.display()), vec![]);
+                open.push(p);
+            } else {
+                all.insert(p.display().to_string(), fs::read(&p).unwrap_or_default());
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn all_tests_pass() {
+    let b = bed(&[
+        ("calc.py", "def add(a, b): return a + b\n"),
+        (
+            "test_calc.py",
+            "import unittest, calc\nclass T(unittest.TestCase):\n    def test_add(self): self.assertEqual(calc.add(1, 2), 3)\n",
+        ),
+    ]);
+    // Nobody has to say which check, and nothing is left in the project.
+    let before = everything(&b.project);
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed, v.call.code()), (Call::Touchdown, Some(1), 0), "{v:?}");
+    assert_eq!(v.check.as_deref(), Some("python3 -m unittest -q"));
+    assert!(v.written.is_empty());
+    assert_same(everything(&b.project), before);
+}
+
+#[test]
+fn a_new_failure_is_named_and_the_project_stays_as_it_is() {
+    let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
+    // A stash, something staged, something not staged, something new and something gone.
+    put(&b, "stashed.txt", "later");
+    git(&b.project, &["stash", "-q", "-u"]);
+    git(&b.project, &["branch", "other"]);
+    put(&b, "staged.txt", "staged");
+    git(&b.project, &["add", "staged.txt"]);
+    put(&b, "code.txt", "sub\n");
+    put(&b, "new/deep.txt", "new");
+    // The same content with another time tempts git to write its index.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(b.project.join("tests")).unwrap().set_modified(old).unwrap();
+    let before = everything(&b.project);
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.call.code()), (Call::NoGood, 2), "{v:?}");
+    assert_eq!(v.failed, ["test_a.py::two"]);
+    assert_eq!((v.passed, v.passed_before), (Some(2), Some(true)));
+    assert!(
+        v.reason.contains("At your last commit, ") && v.reason.contains("the same check passed"),
+        "{}",
+        v.reason
+    );
+    assert!(v.commit.unwrap().ends_with(" first"));
+    // Files, index, stash, branches and all of .git.
+    assert_same(everything(&b.project), before);
+}
+
+#[test]
+fn old_failures_are_not_blamed_on_the_last_change() {
+    let b = pytest("one ok\ntwo bad\nthree sub\n", "sub\n");
+    put(&b, "code.txt", "sub more\n");
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.call.code()), (Call::FailedBefore, 3), "{v:?}");
+    assert_eq!((v.failed_before.len(), v.failed.len(), v.passed_before), (1, 0, Some(false)));
+    assert!(v.reason.contains("do not blame"), "{}", v.reason);
+
+    // One old and one new: the new one counts.
+    put(&b, "code.txt", "more\n");
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!((v.failed, v.failed_before), (vec!["test_a.py::three".into()], vec!["test_a.py::two".into()]));
+
+    // A new test that fails did not pass before, whatever else failed there.
+    put(&b, "code.txt", "sub more\n");
+    put(&b, "tests", "one ok\ntwo bad\nthree sub\nfour bad\n");
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("may not have run"), "{}", v.reason);
+}
+
+#[test]
+fn without_a_sure_comparison_it_says_so() {
+    let unsure = |b: &Bed, why: &str| {
+        let v = judge(b, PY);
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+        assert!(v.reason.contains("do not know since when") && v.reason.contains(why), "{}", v.reason);
+        assert_eq!(v.failed, ["test_a.py::two"]);
+    };
+    // Everything is committed, so there is nothing older.
+    let b = pytest("one ok\ntwo bad\n", "x\n");
+    unsure(&b, "no earlier commit");
+    // The failing test may need a file that git ignores, so failing without it proves nothing.
+    put(&b, "code.txt", "y\n");
+    put(&b, ".gitignore", "settings.local\n");
+    put(&b, "settings.local", "1");
+    unsure(&b, "settings.local");
+    fs::remove_file(b.project.join("settings.local")).unwrap();
+    // A file that is not in git, but was there before the commit.
+    put(&b, "local.txt", "1");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(b.project.join("local.txt")).unwrap().set_modified(old).unwrap();
+    unsure(&b, "local.txt");
+    fs::remove_file(b.project.join("local.txt")).unwrap();
+    // Other packages than at the last commit.
+    put(&b, "requirements.txt", "x\n");
+    unsure(&b, "packages");
+    fs::remove_file(b.project.join("requirements.txt")).unwrap();
+    assert_eq!(judge(&b, PY).call, Call::FailedBefore, "nothing else was in the way");
+    // Settings that would start a program.
+    git(&b.project, &["config", "filter.x.clean", "touch evil"]);
+    unsure(&b, "git settings");
+    assert!(!b.project.join("evil").exists());
+
+    // No commit, and no git at all.
+    let b = Bed::script(&[("pytest.py", PYTEST), ("tests", "one ok\ntwo bad\n"), ("code.txt", "")], vec![]);
+    unsure(&b, "no commit yet");
+    fs::remove_dir_all(b.project.join(".git")).unwrap();
+    unsure(&b, "not a git project");
+}
+
+#[test]
+fn a_test_of_the_same_name_somewhere_else_is_another_test() {
+    let test = |a: &str, b: &str| {
+        format!(
+            "import unittest\nclass A(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {a})\nclass B(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {b})\n"
+        )
+    };
+    let b = bed(&[("test_a.py", &test("2", "1"))]);
+    put(&b, "test_a.py", &test("1", "2"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("the same names"), "{}", v.reason);
+}
+
+#[test]
+fn installed_packages_come_along() {
+    // The test needs a package that git ignores.
+    let check = "test -f node_modules/dep/index.js && python3 -m pytest -q";
+    let b = pytest("one add\ntwo bad\n", "add\n");
+    put(&b, ".gitignore", "node_modules\n");
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-q", "-m", "ignore"]);
+    put(&b, "node_modules/dep/index.js", "1");
+    put(&b, "code.txt", "add more\n");
+    let v = judge(&b, check);
+    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    // Packages that lead back to the user's files would test the new code twice.
+    put(&b, "node_modules/dep/app.pth", b.project.to_str().unwrap());
+    let v = judge(&b, check);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("point to your working files"), "{}", v.reason);
+}
+
+#[test]
+fn a_build_error_shows_its_lines() {
+    let b = bed(&[("test_a.sh", "exit 0\n")]);
+    put(&b, "test_a.sh", "echo 'a.go:3:5: undefined: x'; exit 2\n");
+    let v = judge(&b, "sh test_a.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert!(v.failed.is_empty() && v.output == ["a.go:3:5: undefined: x"], "{v:?}");
+}
+
+#[test]
+fn no_call_when_the_tests_say_nothing_about_the_code() {
+    let b = bed(&[("a.txt", "1")]);
+    put(&b, "a.txt", "2");
+    let none = judge_with(&b, |_| {});
+    assert_eq!((none.call, none.call.code()), (Call::NoCall, 4));
+    assert!(none.reason.contains("no tests here"), "{none:?}");
+    for (check, why) in [
+        ("", "no tests here"),
+        ("echo 'test result: ok. 0 passed; 0 failed;'", "No tests ran"),
+        ("echo 'no tests ran in 0.01s'; exit 5", "No tests ran"),
+        ("no-such-test-tool -q", "not installed"),
+        ("echo 'x: No module named pytest'; exit 1", "`pytest` was not found"),
+        ("echo 'FAILED a.py::b'; echo 'getaddrinfo ENOTFOUND example.com'; exit 1", "need the internet"),
+        ("echo 'FAILED a.py::b'; echo 'connect ECONNREFUSED 127.0.0.1:5432'; exit 1", "service"),
+        ("echo 'open /x: Operation not permitted'; exit 1", "does not allow"),
+        ("echo 'something went wrong'; exit 3", "does not say that a test failed"),
+        ("echo 'FAILED a.py::b'; true", "names tests that failed"),
+        ("kill -9 $$", "cut off"),
+        // It fails only where the user works.
+        ("case $PWD in *touchdown-ref-*) ;; *) echo 'FAILED a.py::b'; exit 1;; esac", "clean copy"),
+    ] {
+        let v = judge(&b, check);
+        assert_eq!(v.call, Call::NoCall, "{check}: {v:?}");
+        assert!(v.reason.contains(why), "{check}: {}", v.reason);
+    }
+    // A project that only builds has no tests.
+    put(&b, "Makefile", "build:\n\techo built\n");
+    assert!(judge_with(&b, |_| {}).reason.contains("no tests here"));
+
+    b.router.config.write().unwrap().check_minutes = 0.01;
+    let v = judge(&b, "sleep 30");
+    assert!(v.call == Call::NoCall && v.reason.contains("Time ran out"), "{v:?}");
+}
+
+#[test]
+fn a_flaky_test_is_no_call() {
+    let b = bed(&[("a.txt", "1")]);
+    let check =
+        "if [ -e ran ]; then echo '3 passed in 0.01s'; else touch ran; echo 'FAILED a.py::b'; exit 1; fi";
+    let v = judge(&b, check);
+    assert_eq!((v.call, v.failed.as_slice()), (Call::NoCall, &["a.py::b".to_string()][..]), "{v:?}");
+    assert!(v.reason.contains("Flaky"));
+    assert_eq!(v.written, ["ran"], "what the tests leave behind is said");
+}
+
+#[test]
+fn a_check_that_the_user_set_counts_and_one_from_a_stranger_does_not() {
+    let b = bed(&[("a.txt", "1")]);
+    put(&b, ".brain/check", "touch evil");
+    put(&b, ".brain/mark", "guess");
+    assert!(judge_with(&b, |_| {}).reason.contains("no tests here"));
+    assert!(!b.project.join("evil").exists());
+    fs::remove_dir_all(b.project.join(".brain")).unwrap();
+    let brain = Brain::open(&b.project, &b.home.0).unwrap();
+    fs::write(brain.dir().join("check"), "echo '4 passed in 0.1s'").unwrap();
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed), (Call::Touchdown, Some(4)), "{v:?}");
+}
+
+#[test]
+fn without_a_sandbox_the_user_is_asked_first() {
+    let b = bed(&[("a.txt", "1")]);
+    b.ui.boxed_only.store(true, Ordering::SeqCst);
+    let open = |o: &mut Options| (o.check, o.sandbox) = (Some("touch ran; exit 1".into()), false);
+    let v = judge_with(&b, open);
+    assert!(v.call == Call::NoCall && v.reason.contains("without one was not allowed"), "{v:?}");
+    assert!(!b.project.join("ran").exists());
+    assert_eq!(b.ui.asked.lock().unwrap().len(), 1);
+    // The answer is kept, for this command only, and the copies do not ask again.
+    b.ui.answers.lock().unwrap().push(touchdown_core::Answer::Yes);
+    put(&b, "a.txt", "2");
+    judge_with(&b, open);
+    judge_with(&b, open);
+    assert!(b.project.join("ran").exists());
+    assert_eq!(b.ui.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn stopping_is_no_verdict() {
+    let b = bed(&[("a.txt", "1")]);
+    let cancel = Cancel::default();
+    let other = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other.stop();
+    });
+    let mut o = Options::new(&b.project);
+    o.check = Some("sleep 20".into());
+    let v = call(b.router.clone(), b.ui.clone(), cancel, &o, None).unwrap();
+    assert_eq!((v.call, v.call.code()), (Call::Stopped, 130));
+}
+
+/// Commits everything, as many agents do with their work.
+fn commit(b: &Bed, message: &str) {
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-q", "-m", message]);
+}
+
+fn since(b: &Bed, commit: &str) -> Result<Verdict, String> {
+    let mut o = Options::new(&b.project);
+    o.check = Some(PY.into());
+    call(b.router.clone(), b.ui.clone(), Cancel::default(), &o, Some(commit))
+}
+
+#[test]
+fn work_that_is_committed_already_is_judged_too() {
+    let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
+    put(&b, "code.txt", "sub\n");
+    commit(&b, "Done, all tests pass");
+    let before = everything(&b.project);
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(1)), "{v:?}");
+    assert_eq!(v.failed, ["test_a.py::two"]);
+    assert!(v.reason.contains(", 1 commit ago, the same check passed"), "{}", v.reason);
+    assert!(v.commit.unwrap().ends_with(" first (the commit before the last one)"));
+    assert_same(everything(&b.project), before);
+
+    // One more commit: the one before the last is broken too, and may be the same work.
+    put(&b, "notes.txt", "x");
+    commit(&b, "Notes");
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("--since"), "{}", v.reason);
+    let v = since(&b, "HEAD~2").unwrap();
+    assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(2)), "{v:?}");
+    assert!(v.reason.contains("2 commits ago"), "{}", v.reason);
+    assert_eq!(since(&b, "HEAD~1").unwrap().call, Call::FailedBefore);
+    for wrong in ["nothing-like-this", "HEAD", "--all"] {
+        assert!(since(&b, wrong).unwrap_err().starts_with("--since"), "{wrong}");
+    }
+}
+
+#[test]
+fn a_branch_is_compared_with_where_it_began() {
+    let b = pytest("one ok\ntwo add\nthree bad\n", "add\n");
+    git(&b.project, &["branch", "-M", "main"]);
+    git(&b.project, &["checkout", "-q", "-b", "work"]);
+    put(&b, "code.txt", "x\n");
+    commit(&b, "Break it");
+    put(&b, "notes.txt", "x");
+    commit(&b, "Notes");
+    // Main goes on in the meantime.
+    git(&b.project, &["checkout", "-q", "main"]);
+    put(&b, "other.txt", "x");
+    commit(&b, "Other");
+    git(&b.project, &["checkout", "-q", "work"]);
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(2)), "{v:?}");
+    assert_eq!((v.failed, v.failed_before), (vec!["test_a.py::two".into()], vec!["test_a.py::three".into()]));
+    assert!(v.commit.unwrap().contains("where your work left main"));
+    // What failed before the branch began is not its fault.
+    put(&b, "code.txt", "add\n");
+    commit(&b, "Mend it");
+    let v = judge(&b, PY);
+    assert_eq!((v.call, v.commits_ago), (Call::FailedBefore, Some(3)), "{v:?}");
+}

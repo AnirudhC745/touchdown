@@ -41,12 +41,7 @@ impl Brain {
     pub fn open(root: &Path, home: &Path) -> io::Result<Brain> {
         let root = root.canonicalize()?;
         let private = private_dir(&root, home);
-        let local = root.join(".brain");
-        let mark = fs::read_to_string(private.join("mark")).ok();
-        let is_link = fs::symlink_metadata(&local).is_ok_and(|m| m.file_type().is_symlink());
-        let ours = !is_link && mark.is_some() && fs::read_to_string(local.join("mark")).ok() == mark;
-        let foreign = !ours && (is_link || local.exists());
-        let dir = if foreign { private.join("brain") } else { local };
+        let (dir, ours, foreign) = place(&root, &private);
         if !ours {
             fs::create_dir_all(&dir)?;
             fs::create_dir_all(&private)?;
@@ -63,6 +58,21 @@ impl Brain {
         }
         let map = Map::load(&dir);
         Ok(Brain { root, dir, map, ignored_foreign: foreign })
+    }
+
+    /// For a look at a project that leaves no trace in it: what the user set there is copied to `dir`, an
+    /// empty folder somewhere else, and everything new is written there.
+    pub fn visit(root: &Path, home: &Path, dir: &Path) -> io::Result<Brain> {
+        let root = root.canonicalize()?;
+        let (from, _, foreign) = place(&root, &private_dir(&root, home));
+        fs::create_dir_all(dir)?;
+        for f in ["check", "rules.toml"] {
+            match fs::copy(from.join(f), dir.join(f)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(Brain { root, dir: dir.into(), map: Map::default(), ignored_foreign: foreign })
     }
 
     /// Drops the record of a temporary project. Its folder is left alone.
@@ -179,6 +189,17 @@ impl Brain {
         }
         out
     }
+}
+
+/// Where the brain of `root` is, whether this computer made the one inside the project, and whether
+/// somebody else did.
+fn place(root: &Path, private: &Path) -> (PathBuf, bool, bool) {
+    let local = root.join(".brain");
+    let mark = fs::read_to_string(private.join("mark")).ok();
+    let is_link = fs::symlink_metadata(&local).is_ok_and(|m| m.file_type().is_symlink());
+    let ours = !is_link && mark.is_some() && fs::read_to_string(local.join("mark")).ok() == mark;
+    let foreign = !ours && (is_link || local.exists());
+    (if foreign { private.join("brain") } else { local }, ours, foreign)
 }
 
 fn private_dir(root: &Path, home: &Path) -> PathBuf {
