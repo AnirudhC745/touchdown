@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Terraform resources, data sources, modules, variables and outputs appear in the code map
+
 - `↑` brings back what you sent before, also in earlier conversations of the project
 - `Ctrl+R` searches in your earlier messages
 - `Ctrl+V` adds a screenshot from the clipboard, on macOS and Linux
