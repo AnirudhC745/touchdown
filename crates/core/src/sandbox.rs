@@ -200,6 +200,18 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
     }
 }
 
+/// The folders above these places that a command could rename, the outer ones first.
+fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf]) -> Vec<PathBuf> {
+    let write: Vec<PathBuf> = write.iter().map(|p| real(p)).collect();
+    let mut above: Vec<PathBuf> = places
+        .flat_map(|p| real(p).ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
+        .filter(|a| write.iter().any(|w| a.starts_with(w)))
+        .collect();
+    above.sort();
+    above.dedup();
+    above
+}
+
 fn mac_profile(l: &Limits) -> String {
     let home = real(&user_home());
     let q =
@@ -223,15 +235,7 @@ fn mac_profile(l: &Limits) -> String {
     let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
     s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
     // The rules go by path, so the folders above a closed place keep their names.
-    let writable: Vec<PathBuf> = l.write.iter().map(|p| real(p)).collect();
-    let mut above: Vec<PathBuf> = secret
-        .iter()
-        .chain(&l.protect)
-        .flat_map(|p| real(p).ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
-        .filter(|a| writable.iter().any(|w| a.starts_with(w)))
-        .collect();
-    above.sort();
-    above.dedup();
+    let above = folders_above(secret.iter().chain(&l.protect), &l.write);
     if !above.is_empty() {
         let above: Vec<String> = above.iter().map(|p| format!("(literal {})", q(p))).collect();
         s += &format!("(deny file-write-unlink {})\n", above.join(" "));
@@ -295,13 +299,21 @@ fn linux_args(l: &Limits) -> Vec<String> {
     for p in l.write.iter().filter(|p| p.exists()) {
         a.extend(["--bind".into(), s(p), s(p)]);
     }
+    // A folder above a closed place could be renamed, and the next command would find the place open under its
+    // new name. A mount cannot be renamed. This comes first, because it covers what is mounted below it.
+    let closed: Vec<PathBuf> =
+        secret_folders(&home).into_iter().chain(l.hide.iter().map(|p| real(p))).collect();
+    let existing: Vec<&PathBuf> = closed.iter().filter(|p| p.exists()).collect();
+    for p in folders_above(existing.into_iter(), &l.write) {
+        a.extend(["--bind".into(), s(&p), s(&p)]);
+    }
     for p in l.protect.iter().filter(|p| p.exists()) {
         a.extend(["--ro-bind".into(), s(p), s(p)]);
     }
     // `/var/run` is often a link, and a mount through a link fails.
     let mut doors: Vec<PathBuf> = DOORS.iter().filter_map(|d| Path::new(d).canonicalize().ok()).collect();
     doors.dedup();
-    for p in secret_folders(&home).into_iter().chain(l.hide.iter().map(|p| real(p))).chain(doors) {
+    for p in closed.into_iter().chain(doors) {
         hide(&mut a, &p);
     }
     // The project comes first in the list. Its parts may have `.env` files of their own.
@@ -431,6 +443,9 @@ mod tests {
             };
             let text = run("mv cloud other; cat cloud/azure/token other/azure/token");
             assert!(!text.contains("needle"), "{text}");
+            // The next command looks for closed places anew.
+            let text = run("cat cloud/azure/token other/azure/token");
+            assert!(!text.contains("needle") && root.join("cloud").exists(), "{text}");
             // The rest of the project works as before.
             let text = run("mkdir a cloud/b && echo ok > a/f && mv a c && mv c cloud/b/c && cat cloud/b/c/f");
             assert_eq!(text, "ok\n");
