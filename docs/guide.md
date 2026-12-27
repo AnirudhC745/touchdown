@@ -232,6 +232,40 @@ With `--json` the last line is the result:
 
 `verdict` is `touchdown`, `no_good`, `failed_before`, `no_call`, `stopped` or `error`. `passed_before` is `null` when nobody knows. `output` has a few lines when no test could be named.
 
+### In a pull request
+
+A GitHub Action runs the ref on each pull request and writes the verdict into the summary of the job. If your main branch is always green, it adds little: its use is to say whether the pull request broke the tests or they failed before.
+
+```yaml
+name: Ref
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  ref:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 2, persist-credentials: false }
+      - run: npm ci                          # what your tests need
+      - uses: deepvariance/touchdown@v0.7.0
+        with:
+          check: npm test                    # may be left out
+```
+
+It compares with the base of the pull request. `fetch-depth: 2` brings that commit along. Without it the action fetches what is missing, which works only while the checkout keeps its credentials or the repository is public. If you check out the branch itself instead of GitHub's merge, use `fetch-depth: 0`.
+
+| Input | What it does |
+|---|---|
+| `check` | The command that runs your tests. Without it, Touchdown finds it |
+| `fail-on` | The verdicts that make the check red. The default is `no-good, failed-before`; add `no-call` to be strict, or leave only `no-good` |
+
+`NO CALL` is a warning by default. A runner where the tests cannot run at all, such as one without a sandbox, is always red. The output `verdict` is `touchdown`, `no_good`, `failed_before`, `no_call` or `error`.
+
+**The tests of the pull request run there**, as in any CI, and so does what you install before. Use `on: pull_request` and give the job no secrets. Never use `pull_request_target`: it runs next to your secrets and a token that can write, so the action refuses it. The tests run in the sandbox, without internet. The action asks for no key, calls no model and does not comment on the pull request.
+
+The version of the action is also the version of Touchdown that it downloads, and it checks the checksum of the download. A tag can be moved; for a fixed version, write the full commit in place of `v0.7.0`. It works on Linux and macOS runners. On GitHub's own Linux runners it installs `bubblewrap` and allows it to make a sandbox; on your own runners, install it yourself, and `jq` as well.
+
 ## `.brain`
 
 Touchdown creates `.brain/` in your project. Git ignores it.

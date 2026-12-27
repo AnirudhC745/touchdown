@@ -1,0 +1,31 @@
+# Runs `touchdown ref` on a pull request. The guide explains it: docs/guide.md, "In a pull request".
+# It has to be in the root of the repository, or GitHub cannot list it.
+name: Touchdown ref
+description: Runs your tests on a pull request and says whether it broke them or they failed before. No model, no key.
+author: tensorfactory.ai
+branding:
+  icon: flag
+  color: green
+inputs:
+  check:
+    description: The command that runs your tests, such as "npm test". Without it, Touchdown finds it.
+    default: ""
+  fail-on:
+    description: "The verdicts that make this check red: no-good, failed-before, no-call"
+    default: no-good, failed-before
+outputs:
+  verdict:
+    description: touchdown, no_good, failed_before, no_call or error
+    value: ${{ steps.ref.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - id: ref
+      shell: bash
+      # Never put ${{ }} into `run`: a pull request can choose names that are commands.
+      env:
+        CHECK: ${{ inputs.check }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: '"$GITHUB_ACTION_PATH/packaging/action.sh"'

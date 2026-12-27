@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Long test output no longer hides which tests failed
 - When the model thinks until its answer is full, it now goes on from where it was. Before, it started to think from the beginning, sometimes several times in a row
 - When the agent has only looked around for a while, it is reminded to make a first version of the change and test it
+- A GitHub Action that runs `touchdown ref` on a pull request and writes the verdict into the job summary. It needs only `contents: read`, and no key
 
 ## 0.6.0 - 2026-12-27
 
