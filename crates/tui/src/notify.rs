@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 enum Way {
     #[default]
     Bell,
+    /// Nothing: this one makes its own message from the state that it gets, see `status`.
+    Own,
     /// `OSC 9`: iTerm2, Ghostty, WezTerm and Warp.
     Nine,
     /// `OSC 99`: kitty.
@@ -36,6 +38,10 @@ impl Terminal {
         let mut t = Terminal::default();
         if has("TMUX") {
             t.pane = Some(env("TMUX_PANE"));
+            return t;
+        }
+        if crate::status::zellij_shows_it(&env) {
+            t.way = Way::Own;
             return t;
         }
         // These pass on the bell; what else they pass on depends on their version.
@@ -87,6 +93,7 @@ fn by_name(name: &str) -> Option<Way> {
 fn code(way: Way, words: &str) -> String {
     match way {
         Way::Bell => "\x07".into(),
+        Way::Own => String::new(),
         Way::Nine => format!("\x1b]9;{words}\x1b\\"),
         // With the same name, a newer message takes the place of the old one.
         Way::Kitty => format!("\x1b]99;i=touchdown;{words}\x1b\\"),
@@ -142,6 +149,7 @@ mod tests {
             (&[("TERM_PROGRAM", "Apple_Terminal")], "\x07"),
             (&[("TERM", "alacritty")], "\x07"),
             (&[("ZELLIJ", "0"), ("TERM_PROGRAM", "ghostty")], "\x07"),
+            (&[("ZELLIJ", "0"), ("ZELLIJ_SESSION_ID", "a"), ("TERM_PROGRAM", "ghostty")], ""),
             (&[("STY", "1.x"), ("TERM", "screen")], "\x07"),
             (&[], "\x07"),
         ] {

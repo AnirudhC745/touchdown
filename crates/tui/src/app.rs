@@ -6,6 +6,7 @@ use crate::markdown::Markdown;
 use crate::notify::{self, Terminal};
 use crate::picture::{self, Picture};
 use crate::screen::{Page, Screen};
+use crate::status::{Sign, State};
 use crate::style::*;
 use crate::worker::{self, Job, Msg, Ready};
 use crossterm::event::{
@@ -240,6 +241,10 @@ pub struct App<W: Write> {
     copied: Option<Instant>,
     desk: Desk,
     terminal: Terminal,
+    /// What the terminal shows about the work, for example in its tab.
+    sign: Sign,
+    /// How the last work ended.
+    ended: State,
     /// Whether the terminal has the keyboard. Many say so only when it changes, and some never do.
     focused: Option<bool>,
     /// When the user last did something here.
@@ -292,6 +297,8 @@ impl<W: Write> App<W> {
             // Tests bring their own programs and never read the real clipboard.
             desk: if cfg!(test) { Desk::default() } else { Desk::here() },
             terminal: if cfg!(test) { Terminal::default() } else { Terminal::here() },
+            sign: if cfg!(test) { Sign::new(false) } else { Sign::here() },
+            ended: State::Idle,
             focused: None,
             active: Instant::now(),
             called: false,
@@ -573,7 +580,9 @@ impl<W: Write> App<W> {
                 dollars(self.v.status.spent)
             ))
         });
+        let code = self.sign.end(self.failed.is_some());
         self.screen.finish(self.failed.take().map(|e| red(&e)).or(last));
+        self.screen.send(&code.unwrap_or_default());
     }
 
     // ---- start screen -----------------------------------------------------------------------
@@ -978,6 +987,7 @@ impl<W: Write> App<W> {
             Msg::Asked(texts) => self.input.add_older(texts.iter().map(|t| typed(t)).collect()),
             Msg::Tested(ok, ideas) => {
                 self.call(if ok { "done, the check passes" } else { "the check still fails" }, 30);
+                self.ended = self.end_state(&Ok(if ok { Outcome::Passed } else { Outcome::Failing }));
                 self.end_work();
                 let words = self.v.goal.words();
                 self.say(&if ok { green(&capital(&words)) } else { yellow("The tests do not pass yet.") });
@@ -1096,6 +1106,29 @@ impl<W: Write> App<W> {
         (self.active, self.called) = (Instant::now(), false);
     }
 
+    /// What goes on, for the terminal. It belongs to the main conversation, whichever is on the screen.
+    fn state(&self) -> State {
+        let chooses = self.picker.is_some() || self.form.is_some();
+        match () {
+            _ if !self.asking.is_empty() => State::Asking,
+            _ if chooses && !self.router.has_model() => State::Login,
+            _ if self.view(0).busy.is_some() || !self.waiting.is_empty() => State::Working,
+            _ => self.ended,
+        }
+    }
+
+    /// A state of its own for each end. What the user stopped has not failed.
+    fn end_state(&self, r: &Result<Outcome, String>) -> State {
+        match r {
+            _ if self.cancel.is_stopped() => State::Idle,
+            Ok(Outcome::Passed) => State::Passed,
+            Ok(Outcome::Builds) => State::Builds,
+            Ok(Outcome::Finished) => State::Finished,
+            Ok(Outcome::Failing) => State::Failing,
+            Ok(Outcome::Stopped) | Err(_) => State::Broken,
+        }
+    }
+
     fn new_game(&mut self) {
         self.drop_crew();
         (self.v.goal, self.v.files) = Default::default();
@@ -1122,6 +1155,7 @@ impl<W: Write> App<W> {
             Err(_) => "stopped by an error",
         };
         self.call(what, 30);
+        self.ended = self.end_state(&r);
         let took = self.v.busy.map_or(0, |b| b.elapsed().as_secs());
         self.end_work();
         let root = self.opening.root.clone();
@@ -1336,6 +1370,7 @@ impl<W: Write> App<W> {
 
     fn send(&mut self, job: Job, activity: &str) {
         self.v.busy = Some(Instant::now());
+        self.ended = State::Idle;
         self.v.activity = activity.into();
         self.v.ideas.clear();
         self.v.chosen = None;
@@ -2264,6 +2299,10 @@ impl<W: Write> App<W> {
     // ---- footer -----------------------------------------------------------------------------
 
     pub fn draw(&mut self) {
+        let quiet = !self.router.config.read().unwrap().notify;
+        if let Some(code) = (!quiet).then(|| self.state()).and_then(|s| self.sign.show(s)) {
+            self.screen.send(&code);
+        }
         let tabs = self.bar();
         self.screen.top = tabs.len();
         let side = self.panel();
@@ -3033,6 +3072,106 @@ mod tests {
         assert!(!sent(&mut b).contains("\x1b]"));
         b.app.leave();
         assert!(sent(&mut b).contains("\x1b[?1004l"));
+    }
+
+    /// The states that the terminal was told since the last call.
+    fn states(b: &mut Bed) -> Vec<String> {
+        b.app.draw();
+        let raw = sent(b);
+        raw.split("\x1b]7501;")
+            .skip(1)
+            .map(|s| format!("\x1b]7501;{}\x1b\\", s.split('\x1b').next().unwrap()))
+            .collect()
+    }
+
+    fn codes(all: &[State]) -> Vec<String> {
+        all.iter().map(|s| s.code()).collect()
+    }
+
+    #[test]
+    fn the_terminal_knows_what_goes_on() {
+        let slow = json!({"command": "sleep 20"});
+        let answers =
+            vec![Reply::text("sk-secret"), Reply::Calls(String::new(), vec![("run_command".into(), slow)])];
+        let mut b = Bed::new("state", answers, Mode::Auto);
+        assert!(states(&mut b).is_empty(), "off, as for a pipe");
+        b.app.sign = Sign::new(true);
+        assert_eq!(states(&mut b), codes(&[State::Idle]));
+        assert!(states(&mut b).is_empty(), "the same is not said again");
+        // A whole turn. Nothing of the task or the answer is in it.
+        b.write("my task");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(states(&mut b), codes(&[State::Working, State::Finished]));
+        // The user stops the next one, which is no failure.
+        b.write("again");
+        b.key(KeyCode::Enter);
+        b.until(|a| !a.v.running.is_empty());
+        b.key(KeyCode::Esc);
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(states(&mut b), codes(&[State::Working, State::Idle]));
+        // Each end has its own state.
+        b.app.cancel.reset();
+        for (r, state) in [
+            (Ok(Outcome::Passed), State::Passed),
+            (Ok(Outcome::Builds), State::Builds),
+            (Ok(Outcome::Failing), State::Failing),
+            (Ok(Outcome::Stopped), State::Broken),
+            (Ok(Outcome::Finished), State::Finished),
+            (Err("the key sk-secret is wrong".into()), State::Broken),
+        ] {
+            b.app.handle(Msg::Done(r, vec![]));
+            assert_eq!(states(&mut b), codes(&[state]));
+        }
+        // The user's own run of the tests.
+        b.app.handle(Msg::Tested(true, vec![]));
+        assert_eq!(states(&mut b), codes(&[State::Passed]));
+        // A question, and the work goes on after the answer.
+        b.app.v.busy = Some(Instant::now());
+        let q = Question {
+            title: "Run sk-secret?".into(),
+            detail: String::new(),
+            reason: String::new(),
+            can_always: false,
+            from: None,
+        };
+        b.app.handle(Msg::Ask(q, mpsc::channel().0));
+        assert_eq!(states(&mut b), codes(&[State::Asking]));
+        b.app.asking[0].since = Instant::now() - Duration::from_secs(5);
+        b.key(KeyCode::Char('y'));
+        assert_eq!(states(&mut b), codes(&[State::Working]));
+        // Closed: it is taken back once.
+        b.app.leave();
+        let s = sent(&mut b);
+        assert!(s.ends_with("\x1b]7501;state=clear\x1b\\") && s.matches("]7501").count() == 1, "{s:?}");
+    }
+
+    #[test]
+    fn a_failed_start_stays_in_the_terminal_and_notify_turns_it_off() {
+        let mut b = Bed::new("state-end", vec![], Mode::Auto);
+        b.app.sign = Sign::new(true);
+        b.app.router.config.write().unwrap().notify = false;
+        assert!(states(&mut b).is_empty());
+        b.app.router.config.write().unwrap().notify = true;
+        assert_eq!(states(&mut b), codes(&[State::Idle]));
+        b.app.handle(Msg::Failed("no".into()));
+        b.app.leave();
+        let s = sent(&mut b);
+        assert!(s.ends_with(&State::Broken.code()) && !s.contains("state=clear"), "{s:?}");
+    }
+
+    #[test]
+    fn without_a_model_the_terminal_shows_that_a_provider_is_needed() {
+        let dir = Bed::folder("state-login");
+        let nobody = touchdown_models::Provider { key: None, ..Fake::new(vec![]).provider() };
+        let router = Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), nobody));
+        let mut app =
+            App::new(Shared::default(), (70, 30), router, Options::new(dir.join("app")), mpsc::channel().0);
+        assert!(app.state() == State::Idle && !app.router.has_model());
+        app.pick_provider();
+        assert_eq!(app.state(), State::Login);
+        app.picker = None;
+        assert_eq!(app.state(), State::Idle);
     }
 
     #[test]
