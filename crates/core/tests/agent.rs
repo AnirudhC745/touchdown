@@ -1739,3 +1739,17 @@ fn a_pipe_does_not_hold_up_the_work() {
     let r = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("it waits for the pipe");
     assert!(r.contains("neither a file nor a folder"), "{r}");
 }
+
+#[test]
+fn conversations_are_closed_to_other_people_on_this_computer() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = Bed::script(&[("a.txt", "x")], vec![Reply::text("ok")]);
+    let dir = b.project.join(".brain/sessions");
+    let mode = || fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    b.agent().turn("hi").unwrap();
+    assert_eq!(mode(), 0o700);
+    // An older version left the folder open.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    b.agent().turn("hi").unwrap();
+    assert_eq!(mode(), 0o700);
+}

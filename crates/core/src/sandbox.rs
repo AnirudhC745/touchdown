@@ -1,6 +1,6 @@
 //! Runs commands with the system's own sandbox: `sandbox-exec` on macOS, `bwrap` on Linux.
 
-use crate::config::user_home;
+use crate::config::{Home, user_home};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -118,8 +118,15 @@ impl Limits {
                 protect.push(git);
             }
         }
-        Limits { write, protect, hide: vec![root.join(".brain/sessions")], read_only_these: None, network }
+        let mut hide = own_secrets(&Home::default_path());
+        hide.push(root.join(".brain/sessions"));
+        Limits { write, protect, hide, read_only_these: None, network }
     }
+}
+
+/// Our own files with keys. The settings folder can be somewhere else than usual.
+fn own_secrets(home: &Home) -> Vec<PathBuf> {
+    ["keys.toml", "mcp-tokens.json", "chatgpt.json"].iter().map(|f| home.path(f)).collect()
 }
 
 /// The git folder behind a worktree of a bare repository, which can have any name. It counts only if it
@@ -275,6 +282,25 @@ fn linux_args(l: &Limits) -> Vec<String> {
 mod tests {
     use super::*;
     use std::os::unix::net::{UnixListener, UnixStream};
+
+    #[test]
+    fn our_own_keys_are_closed_in_any_folder() {
+        let home = Home(std::env::temp_dir().join(format!("td-own-{}", std::process::id())));
+        for name in ["keys.toml", "mcp-tokens.json", "chatgpt.json"] {
+            home.write_private(name, "needle").unwrap();
+            assert!(crate::redact::is_secret_file(&home.path(name)), "{name}");
+            if available() {
+                let mut limits = Limits::project(&std::env::temp_dir(), false, false);
+                limits.hide.extend(own_secrets(&home));
+                let argv = ["cat".to_string(), home.path(name).to_string_lossy().into_owned()];
+                let o = wrap(&argv, &limits).unwrap().output().unwrap();
+                assert!(!String::from_utf8_lossy(&o.stdout).contains("needle"), "{name}");
+            }
+        }
+        let limits = Limits::project(&std::env::temp_dir(), false, false);
+        assert!(own_secrets(&Home::default_path()).iter().all(|p| limits.hide.contains(p)));
+        std::fs::remove_dir_all(&home.0).unwrap();
+    }
 
     /// Runs only where such a service is up, or where the test may stand in for one (as root).
     #[test]

@@ -108,7 +108,9 @@ fn text(brain: &Path, id: &str) -> std::io::Result<String> {
 impl Session {
     pub fn create(brain: &Path, system: &str) -> Result<Session> {
         let dir = brain.join("sessions");
-        fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+        // Conversations can quote private files, and a project folder may be open to others.
+        crate::config::private_folder(&dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         let (time, mut n) = (now(), 0);
         let (id, file) = loop {
             let id = format!(
