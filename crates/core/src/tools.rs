@@ -16,10 +16,12 @@ use crate::skills::Skill;
 use crate::text::{middle_cut, one_line, some};
 use crate::ui::{Answer, Change, Event, Question, Ui};
 use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
+use ignore::{DirEntry, WalkState};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -155,6 +157,23 @@ fn out(text: impl Into<String>, summary: impl Into<String>) -> Result<Out> {
 /// Text for people, which cannot break a build.
 pub fn is_prose(p: &Path) -> bool {
     p.extension().is_some_and(|e| e == "md" || e == "txt")
+}
+
+/// Whether `search` looks into a file. `Some(false)` is text that is too long, `None` anything else.
+fn searchable(e: &DirEntry) -> Option<bool> {
+    let m = e.metadata().ok().filter(|m| m.is_file() && !is_secret_file(e.path()))?;
+    if m.len() < 2 << 20 {
+        return Some(true);
+    }
+    let mut start = vec![];
+    fs::File::open(e.path()).ok()?.take(1024).read_to_end(&mut start).ok()?;
+    (!start.contains(&0)).then_some(false)
+}
+
+/// The content of a file, unless it is not text.
+fn read_text(path: &Path) -> Option<String> {
+    let b = fs::read(path).ok().filter(|b| !b[..b.len().min(1024)].contains(&0))?;
+    Some(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 fn hash(b: &[u8]) -> u64 {
@@ -927,11 +946,15 @@ impl Tools {
         let mut s = String::new();
         let mut last = first - 1;
         for (i, line) in text.lines().enumerate().skip(first - 1).take(limit) {
-            let line = if line.len() > 2000 { crate::text::head(line, 2000) } else { line };
-            if s.len() + line.len() > MAX_OUTPUT * 2 - 200 {
+            let part = crate::text::head(line, 2000);
+            if s.len() + part.len() > MAX_OUTPUT * 2 - 200 {
                 break;
             }
-            s += &format!("{}\t{line}\n", i + 1);
+            s += &format!("{}\t{part}", i + 1);
+            if part.len() < line.len() {
+                s += &format!(" … (line cut, {} characters in all)", line.chars().count());
+            }
+            s.push('\n');
             last = i + 1;
         }
         if total == 0 {
@@ -1098,7 +1121,7 @@ impl Tools {
         if list.is_empty() { String::new() } else { format!(" Tests that use it: {}", list.join(", ")) }
     }
 
-    fn walk(&self, a: &Value) -> Result<ignore::Walk> {
+    fn walk(&self, a: &Value) -> Result<ignore::WalkBuilder> {
         let dir = match a["path"].as_str().filter(|p| !p.is_empty()) {
             Some(p) => self.path(p, false)?,
             None => self.root.clone(),
@@ -1115,7 +1138,7 @@ impl Tools {
             o.add(g).map_err(|e| format!("glob: {e}"))?;
             w.overrides(o.build().map_err(|e| format!("glob: {e}"))?);
         }
-        Ok(w.build())
+        Ok(w)
     }
 
     fn shown(&self, p: &Path) -> String {
@@ -1129,46 +1152,63 @@ impl Tools {
             .build()
             .or_else(|_| RegexBuilder::new(&regex::escape(pattern)).build())
             .map_err(|e| e.to_string())?;
-        let (mut s, mut hits, mut files) = (String::new(), 0, 0);
-        for e in self.walk(a)?.flatten() {
-            if self.cancel.is_stopped() {
-                return Err("Stopped by the user.".into());
-            }
-            let small = e.metadata().is_ok_and(|m| m.is_file() && m.len() < 2 << 20);
-            if !small || is_secret_file(e.path()) {
-                continue;
-            }
-            let Ok(b) = fs::read(e.path()) else { continue };
-            if b[..b.len().min(1024)].contains(&0) {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&b);
-            let before = hits;
-            for (i, line) in text.lines().enumerate().filter(|(_, l)| re.is_match(l)) {
-                hits += 1;
-                if hits <= 200 && hits - before <= 40 {
-                    s += &format!(
-                        "{}:{}: {}\n",
-                        self.shown(e.path()),
-                        i + 1,
-                        crate::text::head(line.trim_end(), 300)
-                    );
+        // Several threads count the matches in each file. The few that are shown are read again after
+        // that, so the answer is the same each time and nothing large is kept.
+        let found = Mutex::new((vec![], vec![]));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        self.walk(a)?.threads(threads).build_parallel().run(|| {
+            Box::new(|e| {
+                if self.cancel.is_stopped() {
+                    return WalkState::Quit;
                 }
-            }
-            files += (hits > before) as usize;
+                let Ok(e) = e else { return WalkState::Continue };
+                match searchable(&e) {
+                    Some(true) => {
+                        let n =
+                            read_text(e.path()).map_or(0, |t| t.lines().filter(|l| re.is_match(l)).count());
+                        if n > 0 {
+                            found.lock().unwrap().0.push((e.into_path(), n));
+                        }
+                    }
+                    Some(false) => found.lock().unwrap().1.push(self.shown(e.path())),
+                    None => {}
+                }
+                WalkState::Continue
+            })
+        });
+        if self.cancel.is_stopped() {
+            return Err("Stopped by the user.".into());
         }
-        if hits == 0 {
-            return out("No matches.", "no matches");
+        let (mut files, mut large) = found.into_inner().unwrap();
+        files.sort();
+        large.sort();
+        let (mut s, mut hits) = (String::new(), 0);
+        for (path, n) in &files {
+            let room = 200usize.saturating_sub(hits).min(40);
+            hits += n;
+            let Some(text) = (room > 0).then(|| read_text(path)).flatten() else { continue };
+            for (i, line) in text.lines().enumerate().filter(|(_, l)| re.is_match(l)).take(room) {
+                let part = crate::text::head(line.trim_end(), 300);
+                s += &format!("{}:{}: {part}\n", self.shown(path), i + 1);
+            }
         }
         if s.lines().count() < hits {
             s += &format!("({hits} matches in total; narrow the search to see the rest)\n");
         }
-        out(middle_cut(&s, MAX_OUTPUT), format!("{hits} matches in {files} files"))
+        let left_out = match large.len() {
+            0 => String::new(),
+            _ => format!("(Not searched, because larger than 2 MB: {})", some(&large)),
+        };
+        if hits == 0 {
+            return out(format!("No matches. {left_out}").trim_end(), "no matches");
+        }
+        out(middle_cut(&s, MAX_OUTPUT) + &left_out, format!("{hits} matches in {} files", files.len()))
     }
 
     fn list(&self, a: &Value) -> Result<Out> {
         let mut v: Vec<_> = self
             .walk(a)?
+            .build()
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
             .map(|e| (e.metadata().ok().and_then(|m| m.modified().ok()), self.shown(e.path())))
