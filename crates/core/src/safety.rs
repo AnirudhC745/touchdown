@@ -451,14 +451,16 @@ fn secret_path(a: &str) -> bool {
 /// Whether this file holds keys or passwords, by its name or its place. In the project itself, `root`,
 /// a folder with such a name is ordinary.
 pub(crate) fn secret(full: &Path, root: &Path) -> bool {
-    static HOMES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
-    let homes = HOMES.get_or_init(|| {
+    static HOMES: std::sync::OnceLock<(Vec<PathBuf>, Vec<PathBuf>)> = std::sync::OnceLock::new();
+    let (homes, folders) = HOMES.get_or_init(|| {
         let home = crate::config::user_home();
-        home.canonicalize().into_iter().chain([home]).collect()
+        let folders = crate::sandbox::secret_folders(&home);
+        (home.canonicalize().into_iter().chain([home]).collect(), folders)
     });
     crate::redact::is_secret_file(full)
         || !full.starts_with(root) && secret_path(&full.to_string_lossy())
         || homes.iter().any(|h| in_secret_folder(full, root, h))
+        || folders.iter().any(|f| full.starts_with(f) && !root.starts_with(f))
 }
 
 /// The places that the sandbox closes too. They stay closed when the project is the whole home folder,
@@ -796,8 +798,13 @@ pub fn tidy(p: &Path) -> PathBuf {
 
 /// The real location of a path that may not exist yet, following links in its parents.
 pub fn real_path(root: &Path, p: &str) -> PathBuf {
+    follow(root, full_path(root, p), 40)
+}
+
+/// The path as it was written, before any link is followed.
+pub(crate) fn full_path(root: &Path, p: &str) -> PathBuf {
     let home = p.strip_prefix("~/").map(|r| crate::config::user_home().join(r));
-    follow(root, tidy(&root.join(home.unwrap_or_else(|| PathBuf::from(p)))), 40)
+    tidy(&root.join(home.unwrap_or_else(|| PathBuf::from(p))))
 }
 
 /// `links` limits how many links to nowhere may follow each other.

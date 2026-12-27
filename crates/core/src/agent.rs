@@ -538,7 +538,7 @@ impl Agent {
             if helper && !full.starts_with(&self.tools.root) {
                 continue;
             }
-            if self.tools.closed(&full) {
+            if self.tools.closed(&full) || self.tools.closed(&crate::safety::full_path(&self.tools.root, p)) {
                 self.notice(format!("{p} may hold secrets, so it was not sent."));
                 continue;
             }

@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Secrets stay hidden when long text is cut, and search skips folders with keys
 - The file tools refuse the same private places as the sandbox, such as `~/.docker` and `~/.config/gh`
 - Links in a project can no longer lead the agent to your key files
+- Private folders and files that are links, as with many dotfiles setups, are closed too, for the file tools and in the sandbox
 - Comments and unusual text blocks can no longer hide a command from the safety rules
 - Saved conversations can be opened only by you, and plugins cannot read them. Older ones become private when you resume them
 - Helpers use only files of the project, and keep new secret files out of git

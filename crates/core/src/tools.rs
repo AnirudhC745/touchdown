@@ -875,7 +875,11 @@ impl Tools {
     /// Checks a path before use. Returns its real location.
     fn path(&self, p: &str, write: bool) -> Result<PathBuf> {
         let full = real_path(&self.root, p);
-        if is_secret_file(Path::new(p)) || self.closed(&full) {
+        // A private file may be a link to another place.
+        if is_secret_file(Path::new(p))
+            || self.closed(&full)
+            || self.closed(&safety::full_path(&self.root, p))
+        {
             return Err(format!(
                 "{p} may hold secrets, so it is never opened. Ask the user to change it, or work from an example file."
             ));
