@@ -105,6 +105,9 @@ verdict=$(jq -er '.verdict | select(IN("touchdown", "no_good", "failed_before", 
 reason=$(jq -r '.reason // .error // ""' "$tmp/result")
 # Such as fewer tests than before.
 notes=$(jq -r '.notes[]? | " " + .' "$tmp/result")
+names=$(jq -r '(.failed // []) as $f | $f[:3][] | tostring | gsub("[[:cntrl:]]"; " ") | .[:200]' "$tmp/result")
+more=$(jq -r '(.failed // [] | length) - 3 | select(. > 0) | "and \(.) more"' "$tmp/result")
+names=${names:+$'\n'$names}${more:+$'\n'$more}
 [ "$verdict" != error ] || fail "$reason"
 # Without a sandbox nothing ran at all. That is a mistake in the setup and no verdict, so it is never green.
 if [ "$verdict" = no_call ] && [ "$(jq -r .sandbox "$tmp/result")" = false ]; then
@@ -136,9 +139,9 @@ cat "$tmp/page" >> "$GITHUB_STEP_SUMMARY"
 echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
 
 if [[ $red == *" $verdict "* ]]; then
-    say error "$title" "$reason$notes"
+    say error "$title" "$reason$notes$names"
     exit 1
 fi
 kind=warning
 if [ "$verdict" = touchdown ] && [ -z "$notes" ]; then kind=notice; fi
-say "$kind" "$title" "$reason$notes"
+say "$kind" "$title" "$reason$notes$names"

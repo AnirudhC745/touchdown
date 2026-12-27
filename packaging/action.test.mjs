@@ -146,6 +146,11 @@ test("text of a pull request stays text", () => {
   assert.equal(action({}, { BASE_SHA: "--upload-pack=x" }).code, 1)
 })
 
+test("the log names the first failed tests", () => {
+  const r = action({ verdict: "no_good", reason: "4 tests fail.", failed: ["a", "b\n::error::c", "d", "e"] })
+  assert.match(r.log, /^::error title=NO GOOD::4 tests fail\.%0Aa%0Ab ::error::c%0Ad%0Aand 1 more$/m)
+})
+
 test("long lists are cut", () => {
   const failed = Array.from({ length: 70 }, (_, i) => `t${i} ${"x".repeat(1000)}`)
   const { summary } = action({ verdict: "no_good", failed })
@@ -199,7 +204,7 @@ test("only GitHub's own Linux runners are changed", () => {
   const put = (name, text) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 })
   put("uname", '[ "$1" = -m ] && echo x86_64 || echo Linux')
   put("bwrap", "exit 1")
-  put("sudo", `echo "$@" >> ${calls}; shift 3; cat "$@" >> ${calls}`)
+  put("sudo", `printf '%s\\n' "$*" >> ${calls}; shift 3; cat "$@" >> ${calls}`)
   execFileSync(path.join(here, "archive.sh"), [dist, "linux-x64", dist])
   const env = { PATH: `${bin}:${process.env.PATH}` }
   assert.equal(action({}, { ...env, RUNNER_ENVIRONMENT: "self-hosted" }).code, 0)
