@@ -241,7 +241,16 @@ fn a_project_that_is_installed_in_its_own_environment_is_compared() {
     let check = "sh .venv/bin/check";
     assert_eq!(judge(&b, check).call, Call::Touchdown);
     put(&b, "src/code.sh", "echo bad\n");
+    // Without a sandbox nothing keeps the copy away from the user's files, so nothing is compared.
+    b.ui.answers.lock().unwrap().push(touchdown_core::Answer::Yes);
+    let v = judge_with(&b, |o| (o.check, o.sandbox) = (Some(check.into()), false));
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("point to your working files"), "{}", v.reason);
+    b.ui.answers.lock().unwrap().clear();
     let v = judge(&b, check);
+    if !v.boxed {
+        return; // this computer has none, as Ubuntu 24.04 without bubblewrap's rights
+    }
     assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
     // The command may name the folder too.
     let v = judge(&b, &format!("sh {root}/.venv/bin/check"));
@@ -322,6 +331,7 @@ fn no_call_when_the_tests_say_nothing_about_the_code() {
         ("echo 'something went wrong'; exit 3", "does not say that a test failed"),
         ("echo 'FAILED a.py::b'; true", "names tests that failed"),
         ("kill -9 $$", "cut off"),
+        ("exit 137", "cut off"),
         // It fails only where the user works.
         ("case $PWD in *touchdown-ref-*) ;; *) echo 'FAILED a.py::b'; exit 1;; esac", "clean copy"),
     ] {
@@ -566,6 +576,7 @@ fn good_work_costs_no_second_run() {
 fn commit_at(b: &Bed, message: &str, seconds: i64) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     let o = std::process::Command::new("git")
+        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]) // it would still write to .git later
         .args(["commit", "--allow-empty", "-qam", message])
         .env("GIT_COMMITTER_DATE", format!("{} +0000", now + seconds))
         .current_dir(&b.project)

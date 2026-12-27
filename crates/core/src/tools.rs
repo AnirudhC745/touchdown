@@ -1588,7 +1588,9 @@ impl Tools {
             self.checked(c);
             return Ok((Check { ok, text, ..Check::default() }, format!("passed, {}", secs(took))));
         }
-        if first.code.is_none() {
+        // Killed or ended from outside, often because memory ran out. Shells, and bubblewrap on Linux, say
+        // that with 128 plus the number of the signal.
+        if first.code.is_none() || matches!(first.code, Some(137 | 143)) && c.failed.is_empty() {
             return Ok((Check { text, ..Check::default() }, "stopped".into()));
         }
         // What a shell says when it does not find a program.
