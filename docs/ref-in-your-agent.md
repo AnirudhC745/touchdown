@@ -124,6 +124,17 @@ npx -y @deepvariance/touchdown ref </dev/null
 
 It tests your folder as it is now, also what you have not committed. `git push --no-verify` goes around it.
 
+With [pre-commit](https://pre-commit.com), put this in `.pre-commit-config.yaml` and run `pre-commit install -t pre-push`. It needs a release newer than 0.7.0, and no Node:
+
+```yaml
+repos:
+  - repo: https://github.com/deepvariance/touchdown
+    rev: ""                                  # `pre-commit autoupdate` puts the newest release here
+    hooks:
+      - id: touchdown-ref
+        args: [--check, npm test]            # may be left out
+```
+
 ## On a pull request
 
 ```yaml
@@ -156,6 +167,7 @@ On 27 December 2026, on a Mac, with Touchdown 0.7.0:
 | Codex | The hook ran with the input from the documentation | Codex itself |
 | Cursor, Gemini CLI | The folder is the one in their documentation | The programs themselves |
 | git | Real pushes to a local repository, also from a linked worktree | |
+| pre-commit | Real pushes with pre-commit 4.3.0 to a local repository, also from a linked worktree | Linux |
 | GitHub Action | Its own tests run with every change | |
 
 If one of them does not work for you, please [tell us](https://github.com/deepvariance/touchdown/issues).
