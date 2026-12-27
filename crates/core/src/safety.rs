@@ -448,6 +448,20 @@ fn secret_path(a: &str) -> bool {
     .any(|s| a.contains(s) || a.ends_with(s.trim_end_matches('/')) && a.starts_with(['/', '~']))
 }
 
+/// Whether this file holds keys or passwords, by its name or its place.
+pub(crate) fn secret(full: &Path) -> bool {
+    crate::redact::is_secret_file(full) || secret_path(&full.to_string_lossy())
+}
+
+/// The text of a file that belongs to `folder`. A project may bring links; one that leads to keys or
+/// passwords is not followed, and neither is anything that is not a plain file.
+pub(crate) fn text_of(folder: &Path, name: &str) -> Option<String> {
+    let real = folder.join(name).canonicalize().ok().filter(|p| p.is_file())?;
+    let within = folder.canonicalize().is_ok_and(|f| real.starts_with(f));
+    let closed = if within { crate::redact::is_secret_file(&real) } else { secret(&real) };
+    if closed { None } else { std::fs::read_to_string(real).ok() }
+}
+
 fn outside(a: &str, root: &Path) -> bool {
     if a.starts_with('~') || a.starts_with("$HOME") || a.starts_with("${HOME}") {
         return true;

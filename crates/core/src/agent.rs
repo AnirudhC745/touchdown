@@ -533,7 +533,11 @@ impl Agent {
             if p.is_empty() || !full.is_file() {
                 continue;
             }
-            if crate::redact::is_secret_file(&full) {
+            // A helper's task was written by a model, so it names files of the project only.
+            if self.tools.lead.is_some() && !full.starts_with(&self.tools.root) {
+                continue;
+            }
+            if self.tools.closed(&full) {
                 self.notice(format!("{p} may hold secrets, so it was not sent."));
                 continue;
             }

@@ -416,6 +416,30 @@ fn a_full_path_in_a_task_leads_to_the_helpers_own_copy() {
 }
 
 #[test]
+fn a_task_cannot_attach_files_from_outside_the_project() {
+    let b = Bed::new(&[("a.py", "in the project\n")], |req| {
+        let text = last(req);
+        if req["messages"].as_array().unwrap().last().unwrap()["role"] == "tool"
+            || text.contains("You are one of 2")
+        {
+            return Reply::text("finished here");
+        }
+        // The small model is asked whether the two tasks are the same job.
+        let Some(file) = text.split("FILE").nth(1) else { return Reply::text(r#"{"same": []}"#) };
+        let job = |n: &str| json!({"name": n, "task": format!("{n} job with @{file} and @a.py")});
+        Reply::call("start_agents", json!({"agents": [job("left"), job("right")]}))
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    let file = b.dir.join("mine.txt");
+    fs::write(&file, "only for the user\n").unwrap();
+    b.agent().turn(&format!("go FILE{}FILE", file.display())).unwrap();
+    let chats = b.fake.chats();
+    assert!(chats.iter().any(|c| c.to_string().contains("in the project")));
+    assert!(chats.iter().all(|c| !c.to_string().contains("only for the user")));
+}
+
+#[test]
 fn helpers_follow_the_rules_and_the_mode_of_the_agent_that_started_them() {
     let files = [("a.py", "a\n"), ("keep/b.py", "b\n")];
     let b = crew_bed(&files, [("a.py", "a", "A"), ("keep/b.py", "b", "B")]);
