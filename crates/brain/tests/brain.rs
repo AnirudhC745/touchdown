@@ -215,6 +215,27 @@ fn notes_carry_a_date_and_the_brief_counts_what_it_drops() {
 }
 
 #[test]
+fn detects_just() {
+    let t = temp("just");
+    let p = t.join("p");
+    let file = p.join("justfile");
+    let cases = [
+        ("build:\n    echo build\n", None),
+        ("test := \"x\"\n", None),
+        ("build:\n    test -f a || echo \"no: a\"\n", None),
+        ("test target:\n    cargo test\n", None),
+        ("test +args:\n    cargo test\n", None),
+        ("test target=\"all\": fmt\n    cargo test {{target}}\n", Some("just test")),
+        ("test *args:\n    cargo test\n", Some("just test")),
+        ("@test:\n    cargo test\n", Some("just test")),
+    ];
+    for (contents, expected) in cases {
+        fs::write(&file, contents).unwrap();
+        assert_eq!(check_command(&p).as_deref(), expected, "{contents}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
