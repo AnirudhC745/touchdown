@@ -58,7 +58,8 @@ python3 bench/hard.py report off.jsonl on.jsonl
 - "Not distinguishable from chance" means just that. It does not prove that two versions are equal.
 - Only bug fixes and small features in libraries, only three languages. Nothing about large changes, user interfaces, or work with a person in between.
 - Hidden tests can be stricter than the description or miss a wrong solution. Both sides of a comparison have the same tests, so the comparison is fairer than the solved rate itself.
-- The agent is not inside our sandbox, only in its own. It runs on your computer with a private home for its own settings. A copy of the answer lies packed in the cache, and an agent that searches the whole disk could find it. If a result looks too good, read the logs.
+- Other agents (`--agent claude`, `opencode` or `pi`) run inside our sandbox, without internet and without a way to the hidden tests. Before you trust a result, read some of their logs: a box that is too tight looks like a bad agent.
+- Touchdown is not inside our sandbox, only in its own. It runs on your computer with a private home for its own settings. A copy of the answer lies packed in the cache, and an agent that searches the whole disk could find it. If a result looks too good, read the logs.
 - Cost is counted at the listed prices, with the lower one for cached input. A run that the spending limit cut off does not count.
 - Some Rust projects have no lock file, so a new `prepare` can pick newer packages. Python and npm packages are fixed to the date of the pull request. Run `validate` again after a new `prepare`, and compare only runs that used the same cache.
 

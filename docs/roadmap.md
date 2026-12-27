@@ -5,7 +5,8 @@ Touchdown has the full loop, `.brain`, all providers, media, going back, web pag
 ## Next
 
 - Test on Linux and Intel Macs by hand; so far only automatic tests run there
-- Run the other agents on the [60 tasks from real projects](../bench/hard/README.md) too, and add more tasks
+- Finish long jobs sooner: on the [60 tasks from real projects](../bench/hard/README.md), nearly every failure was a job that ran out of time
+- Add new tasks that we have never worked with, and compare with the other agents again
 - Try every provider, the ChatGPT sign-in and the search services with real accounts. So far TensorFactory is tested live; the rest is tested against copies of their formats
 - Measure the second look, `effort` and `edit_check` on those tasks, and keep only what helps
 - Try a browser sign-in with real tool servers
