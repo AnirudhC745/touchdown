@@ -708,7 +708,12 @@ impl Game {
             _ => return before,
         };
         // Of several steps, another one may have measured there.
-        if passed || then.measured && !old.counts.cut && !steps_after(line, &self.root) {
+        let shown = then.measured && !old.counts.cut && !steps_after(line, &self.root);
+        // Where the tests cannot be compared, as when they are flaky, the coverage cannot either.
+        if shown && !why.is_empty() {
+            return Before::Unknown(format!("{why}a limit for coverage is missed now ({missed})"));
+        }
+        if passed || shown {
             let old = failed.iter().filter(|t| old.check.failed.contains(t)).cloned().collect();
             return Before::Limit { line: missed.clone(), old, passed };
         }

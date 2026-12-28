@@ -1284,6 +1284,20 @@ fn a_coverage_limit_that_is_missed_now_is_no_old_failure() {
 }
 
 #[test]
+fn where_tests_cannot_be_compared_coverage_accuses_nobody() {
+    // At the commit no test passes, so that run is no measure for anything.
+    let run = "echo 'FAILED a.py::x'\necho 'FAILED a.py::y'\ncat said\necho '2 failed in 0.10s'\nexit 1\n";
+    let good = "Required test coverage of 95% reached. Total coverage: 97.00%\n";
+    let b = bed(&[("run.sh", run), ("said", good)]);
+    put(&b, "other", "x");
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoCall);
+    put(&b, "said", "FAIL Required test coverage of 95% not reached. Total coverage: 90.00%\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains(", and a limit for coverage is missed now (FAIL Required"), "{v:?}");
+}
+
+#[test]
 fn a_check_that_fails_only_for_coverage_says_so() {
     let run = "echo 'Tests:       5 passed, 5 total'\ncat said\n! grep -q 'not met' said\n";
     let b = bed(&[("run.sh", run), ("said", TABLE)]);
