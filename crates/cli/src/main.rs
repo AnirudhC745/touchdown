@@ -139,6 +139,7 @@ fn start(raw: Vec<String>) -> Res {
     let mut o = Options::new(&dir);
     o.mode = config.mode;
     o.check = a.get("check").map(String::from);
+    o.model = a.has("model");
 
     let command = a.words.first().cloned().unwrap_or_default();
     let known = matches!(
@@ -527,6 +528,10 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         json::start(&agent.status(), agent.root());
     }
     let r = agent.turn(goal.trim());
+    agent.tools.cancel.stop();
+    if let Some(u) = &agent.tools.undo {
+        u.settle();
+    }
     let s = agent.status();
     if as_json {
         json::result(&r, &lines.answer(), &s, agent.steps, since, &agent.changed);

@@ -593,6 +593,25 @@ impl<W: Write> App<W> {
         self.screen.send(&code.unwrap_or_default());
     }
 
+    /// Waits a moment until the agent has stopped what it started and noted what can be undone.
+    pub fn wait_for_the_end(&mut self, rx: &mpsc::Receiver<Msg>) {
+        // Nobody answers any more, and that is a no.
+        self.asking.clear();
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.v.busy.is_some() {
+            match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Msg::Done(..) | Msg::Say(_) | Msg::Connected(..) | Msg::Tested(..) | Msg::Undone(_)) => {
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        if let Some(u) = self.ready.as_ref().and_then(|r| r.tools.undo.as_ref()) {
+            u.settle();
+        }
+    }
+
     // ---- start screen -----------------------------------------------------------------------
 
     /// The logo and the question, then what makes sense to do in this folder.
@@ -608,7 +627,12 @@ impl<W: Write> App<W> {
         let room = wide.saturating_sub(left);
         let branch = o.branch.as_ref().map_or(String::new(), |b| format!(" on {}", clean(b)));
         let place = tail(&o.place, room.saturating_sub(width(&branch))) + &branch;
-        let ask = if self.ready.is_none() { "Reading the project" } else { "What is the goal?" };
+        let ask = match self.ready.is_none() {
+            // Such as whether to trust the project. Nothing goes on until it is answered.
+            true if !self.asking.is_empty() => "One question first",
+            true => "Reading the project",
+            false => "What is the goal?",
+        };
         let words = [String::new(), bold(ask), dim(&place)];
         let lines = art.iter().zip(words).map(|(a, w)| {
             let gap = " ".repeat(left.saturating_sub(width(a)));
@@ -893,9 +917,17 @@ impl<W: Write> App<W> {
                 }
                 // Notes that Touchdown wrote for the model.
                 Message::User { text, .. }
-                    if ["(Automatic", "(From the user's hook", "(The ", "(Your answer"]
-                        .iter()
-                        .any(|s| text.starts_with(s)) => {}
+                    if [
+                        "(Automatic",
+                        "(From the user's hook",
+                        "(The ",
+                        "(Your answer",
+                        "(Go on where",
+                        "(Second look,",
+                        "(Touchdown put",
+                    ]
+                    .iter()
+                    .any(|s| text.starts_with(s)) => {}
                 Message::User { text, .. } => {
                     let own = text.split("\n\n<file path=").next().unwrap_or(text);
                     let own = own.split(touchdown_core::prompt::NOTE).next().unwrap_or(own);
@@ -908,11 +940,12 @@ impl<W: Write> App<W> {
                     for c in calls {
                         let args = serde_json::from_str(&c.arguments).unwrap_or_default();
                         let title = clean(&tools.title(&c.name, &args));
-                        let ok = !history[i..].iter().any(|m| {
-                            matches!(m, Message::Tool { id, text, .. } if *id == c.id && text.starts_with("Error:"))
+                        let said = history[i..].iter().find_map(|m| match m {
+                            Message::Tool { id, text, .. } if *id == c.id => Some(text.as_str()),
+                            _ => None,
                         });
                         let (verb, rest) = verb(&title);
-                        let right = if ok { String::new() } else { red("failed") };
+                        let right = said.and_then(how_it_ended).map_or(String::new(), |w| red(&w));
                         self.screen.add(move |cols, _| vec![step(&verb, &rest, &right, cols)]);
                     }
                     let last = !matches!(history.get(i + 1), Some(Message::Tool { .. }));
@@ -1029,8 +1062,18 @@ impl<W: Write> App<W> {
                 self.new_game();
                 self.screen.clear();
             }
-            Msg::Back(history, note) => {
+            Msg::Closed => self.quit = true,
+            Msg::Undone(r) => {
+                if r.is_ok() {
+                    self.v.goal.forget();
+                }
+                self.news(Msg::Say(r));
+            }
+            Msg::Back(history, note, files) => {
                 self.end_work();
+                if files {
+                    self.v.goal.forget();
+                }
                 self.v.files.look_again();
                 self.screen.clear();
                 self.replay(&history);
@@ -1209,10 +1252,8 @@ impl<W: Write> App<W> {
             let git = self.opening.root.join(".git").exists();
             let say = "Commit what you just changed, with a short message. Leave everything else alone.";
             let failing = matches!(r, Ok(Outcome::Failing));
-            // Said in words, because the model believes that it is done.
-            let again = "The check still fails. Find out why and fix it.";
             self.v.ideas = [
-                failing.then(|| Idea::new("Keep trying", Act::Say(again.into()))),
+                failing.then(|| Idea::new("Keep trying", Act::Say("/continue".into()))),
                 (git && !failing).then(|| Idea::new("Commit this", Act::Say(say.into()))),
                 Some(Idea::new("Show all changes", Act::Diff)),
                 undo.then(|| Idea::new("Undo", Act::Undo)),
@@ -2439,7 +2480,7 @@ impl<W: Write> App<W> {
         if let (Some(b), true) = (self.v.busy, self.v.running.is_empty() && self.asking.is_empty()) {
             let clock = dim(&format!("{} · esc stops", time(b.elapsed().as_secs())));
             f.push(format!("  {}", ends(&format!("{spin} {}", self.v.activity), &clock, cols - 4)));
-        } else if self.ready.is_none() && !self.quit && head.is_empty() {
+        } else if self.ready.is_none() && !self.quit && head.is_empty() && self.asking.is_empty() {
             f.push(format!("  {spin} {}", dim("Reading the project")));
         }
         for q in &self.v.queued {
@@ -2805,6 +2846,23 @@ pub(crate) fn diff_lines(d: &[DiffLine], max: usize, cols: usize) -> Vec<String>
         out.push(dim(&format!("       … {} more lines, see /diff", d.len() - max)));
     }
     out
+}
+
+/// What to show beside a step of an old conversation, if it did not go well. Only what the model was told
+/// is still there.
+fn how_it_ended(said: &str) -> Option<String> {
+    if let Some(e) = said.strip_prefix("Error:") {
+        return Some(
+            if e.trim_start().starts_with("The user said no") { "You said no." } else { "failed" }.into(),
+        );
+    }
+    if said == "Stopped before it finished." {
+        return Some("stopped".into());
+    }
+    // A note for the model may come after it.
+    let line =
+        said.lines().rev().take(3).find(|l| l.starts_with("(exit code ") || l.starts_with("(stopped"))?;
+    Some(clean(line.trim_matches(['(', ')'])))
 }
 
 /// One provider in the list.
@@ -3894,18 +3952,142 @@ mod tests {
 
     #[test]
     fn work_that_still_fails_is_not_offered_for_a_commit() {
-        let mut b = Bed::new("failing", vec![Reply::text("I looked again.")], Mode::Auto);
+        let bad = json!({"path": "a.py", "content": "x = 1\n"});
+        let answers =
+            vec![Reply::call("write_file", bad), Reply::text("Done."), Reply::text("I looked again.")];
+        let mut b = Bed::sized("failing", answers, Mode::Auto, Some("exit 1"), (70, 30));
+        b.app.router.config.write().unwrap().max_fix_rounds = 0;
         std::fs::create_dir_all(b.app.opening.root.join(".git")).unwrap();
         let offers = |b: &Bed| b.app.v.ideas.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
         b.app.handle(Msg::Done(Ok(Outcome::Passed), vec!["a.txt".into()]));
         assert_eq!(offers(&b)[0], "Commit this");
-        b.app.handle(Msg::Done(Ok(Outcome::Failing), vec!["a.txt".into()]));
+        b.write("make a.py");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
         assert_eq!(offers(&b)[..2], ["Keep trying", "Show all changes"]);
         b.key(KeyCode::Down);
         b.key(KeyCode::Enter);
         b.until(|a| a.v.busy.is_none());
         let s = b.see();
-        assert!(s.contains("Find out why and fix it.") && s.contains("I looked again."), "{s}");
+        assert!(s.contains("I looked again."), "{s}");
+        // It did nothing about it, so this is not done.
+        let end = s.split("I looked again.").last().unwrap();
+        assert!(end.contains("still fail") && !end.contains("Done"), "{s}");
+        assert!(b.fake.chats().iter().any(|c| c.to_string().contains("Find out why and fix it")));
+    }
+
+    #[test]
+    fn an_old_conversation_says_how_each_step_ended() {
+        let said = |t: &str| how_it_ended(t);
+        assert_eq!(said("Error: The user said no. Do not try this another way.").unwrap(), "You said no.");
+        assert_eq!(said("Error: The user said no: use z").unwrap(), "You said no.");
+        assert_eq!(said("Error: a.txt does not exist").unwrap(), "failed");
+        assert_eq!(said("one\ntwo\n(exit code 3)").unwrap(), "exit code 3");
+        assert_eq!(said("x\n(exit code 1)\n(This ran without internet. If ...)").unwrap(), "exit code 1");
+        assert_eq!(said("x\n(stopped)").unwrap(), "stopped");
+        assert_eq!(said("Stopped before it finished.").unwrap(), "stopped");
+        assert_eq!(said("(exit code 3) stands at the top\n1\n2\n3\n4"), None);
+        assert_eq!(said("all good"), None);
+        let mut b = Bed::new("replay", vec![], Mode::Auto);
+        b.until(|a| a.ready.is_some());
+        let call = touchdown_models::ToolCall {
+            id: "1".into(),
+            name: "shell".into(),
+            arguments: r#"{"command": "git push"}"#.into(),
+        };
+        let step = Message::Assistant {
+            text: String::new(),
+            calls: vec![call],
+            reasoning: String::new(),
+            thinking: vec![],
+        };
+        let text = format!("Error: {}", touchdown_core::tools::SAID_NO);
+        let no = Message::Tool { id: "1".into(), name: "shell".into(), text };
+        let note = Message::user("(Go on where you stopped.)");
+        b.app.handle(Msg::Back(vec![Message::user("push"), step, no, note], "Went back.".into(), false));
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("You said no.") && !s.contains("failed") && !s.contains("Go on where"), "{s}");
+    }
+
+    #[test]
+    fn what_was_tested_is_forgotten_when_files_go_back() {
+        let mut b = Bed::new("forget", vec![], Mode::Auto);
+        let see = |b: &mut Bed| {
+            let c = touchdown_core::results::Checked { ok: true, passed: Some(3), ..Default::default() };
+            b.app.handle(Msg::Agent(Event::Checked(c)));
+            assert!(b.app.v.goal.is_known());
+        };
+        see(&mut b);
+        b.app.handle(Msg::Undone(Err("There is nothing to undo.".into())));
+        b.app.handle(Msg::Back(vec![], "Went back.".into(), false));
+        assert!(b.app.v.goal.is_known());
+        b.app.handle(Msg::Undone(Ok("Undid it.".into())));
+        assert!(!b.app.v.goal.is_known());
+        see(&mut b);
+        b.app.handle(Msg::Back(vec![], "Went back.".into(), true));
+        assert!(!b.app.v.goal.is_known());
+    }
+
+    #[test]
+    fn leaving_stops_commands_and_keeps_undo() {
+        let dir = Bed::folder("leaving");
+        let edit = Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}));
+        let slow = Reply::call("shell", json!({"command": "sleep 1.5; echo late > late.txt"}));
+        let mut b = Bed::open(dir, Fake::new(vec![edit, slow]), Mode::Auto, None, (70, 30));
+        b.write("go");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.running.iter().any(|r| r.title.contains("sleep")));
+        b.app.handle(Msg::Closed);
+        assert!(b.app.quit);
+        b.app.leave();
+        b.app.wait_for_the_end(&b.rx);
+        let undo = b.app.ready.as_ref().unwrap().tools.undo.clone().unwrap();
+        assert_eq!(undo.undo().unwrap().1, ["a.txt"]);
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!b.dir.join("app/late.txt").exists());
+    }
+
+    #[test]
+    fn a_long_save_does_not_go_on_after_leaving() {
+        let dir = Bed::folder("saving");
+        for i in 0..8 {
+            let f = std::fs::File::create(dir.join(format!("app/{i}.bin"))).unwrap();
+            f.set_len(100_000_000 + i).unwrap();
+        }
+        let mut b = Bed::open(dir, Fake::new(vec![Reply::text("hello")]), Mode::Auto, None, (70, 30));
+        b.write("hi");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let undo = std::fs::read_dir(b.dir.join("home/undo")).unwrap().flatten().next().unwrap().path();
+        let lock = undo.join("undo.git/index.lock");
+        b.until(|_| lock.exists());
+        b.app.leave();
+        b.app.wait_for_the_end(&b.rx);
+        assert!(!lock.exists());
+        std::fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_before_the_start_is_not_called_reading() {
+        let dir = Bed::folder("trust");
+        std::fs::write(dir.join("app/AGENTS.md"), "Use tabs.\n").unwrap();
+        let fake = Fake::new(vec![]);
+        let router = Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), fake.provider()));
+        let (tx, rx) = mpsc::channel();
+        let out = Shared::default();
+        let mut app = App::new(out.clone(), (80, 30), router, Options::new(dir.join("app")), tx);
+        app.start(None);
+        let mut b = Bed { app, rx, out, term: vt100::Parser::new(size(30), size(80), 500), dir, fake };
+        b.until(|a| !a.asking.is_empty());
+        let s = b.see();
+        assert!(s.contains("Do you trust this project?") && s.contains("One question first"), "{s}");
+        assert!(!s.contains("Reading the project"), "{s}");
+        // Also where the start screen is left out.
+        b.app.opening.short = true;
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("Do you trust this project?") && !s.contains("Reading the project"), "{s}");
     }
 
     #[test]

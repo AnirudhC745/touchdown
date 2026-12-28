@@ -4,6 +4,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Closing the window or leaving while Touchdown works now stops what it started, and the changes can still be undone
+- `touchdown resume` opens the conversation you used last, with the model you chose for it
+- A conversation opened again shows which steps you refused, which were stopped and which failed
+- Two windows in the same project: each one undoes only its own changes
+- Stop works at once in very large projects, and a plain answer no longer waits for the first save
+- "Keep trying" and `/continue` run the check again, so work that still fails is never called done
+- After an undo the panel no longer shows the old test result
+
 ## 0.8.0 - 2026-12-28
 
 The ref: every wrong "all is well" that we know of is corrected. Please update if you use `touchdown ref`.

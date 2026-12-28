@@ -29,6 +29,10 @@ enum Line {
     Reset {
         messages: Vec<Message>,
     },
+    /// The model from here on. None is the one that every new conversation gets.
+    Model {
+        model: Option<String>,
+    },
     /// Everything since the start of this turn is forgotten.
     Rewind {
         id: String,
@@ -37,6 +41,8 @@ enum Line {
 
 pub struct Session {
     pub id: String,
+    /// The model that the user chose for this conversation.
+    pub(crate) model: Option<String>,
     file: Option<File>,
 }
 
@@ -52,6 +58,7 @@ struct Replay {
     system: String,
     messages: Vec<Message>,
     points: Vec<Point>,
+    model: Option<String>,
 }
 
 impl Replay {
@@ -71,7 +78,7 @@ impl Replay {
                     lines[..at].iter().rposition(|l| matches!(l, Line::Turn { id: i, .. } if i == id));
                 (Self::of(&lines[..start.unwrap_or(at)]), &lines[at + 1..])
             }
-            None => (Replay { system: String::new(), messages: vec![], points: vec![] }, lines),
+            None => (Replay { system: String::new(), messages: vec![], points: vec![], model: None }, lines),
         };
         for l in rest {
             match l {
@@ -79,6 +86,7 @@ impl Replay {
                 Line::Message { message } => r.messages.push(message.clone()),
                 Line::Turn { id, text } => r.points.push(Point { id: id.clone(), text: text.clone() }),
                 Line::Reset { messages } => r.messages = messages.clone(),
+                Line::Model { model } => r.model = model.clone(),
                 Line::Rewind { .. } => {}
             }
         }
@@ -128,13 +136,13 @@ impl Session {
                 Err(e) => return Err(format!("could not save the session: {e}")),
             }
         };
-        let mut s = Session { id, file: Some(file) };
+        let mut s = Session { id, model: None, file: Some(file) };
         s.write(&Line::Start { time, system: system.into() });
         Ok(s)
     }
 
     pub fn unsaved() -> Session {
-        Session { id: String::new(), file: None }
+        Session { id: String::new(), model: None, file: None }
     }
 
     fn write(&mut self, line: &Line) {
@@ -146,6 +154,14 @@ impl Session {
 
     pub fn add(&mut self, m: &Message) {
         self.write(&Line::Message { message: m.clone() });
+    }
+
+    /// Notes the model for the next start, if it is another one than before.
+    pub(crate) fn uses(&mut self, model: Option<&String>) {
+        if self.model.as_ref() != model {
+            self.model = model.cloned();
+            self.write(&Line::Model { model: self.model.clone() });
+        }
     }
 
     /// Marks where a request begins and returns its id.
@@ -164,7 +180,9 @@ impl Session {
             return Err("That message is not part of this conversation any more.".into());
         }
         self.write(&Line::Rewind { id: id.into() });
-        Ok(Self::read(brain, &self.id)?.1)
+        let r = Self::load(brain, &self.id)?;
+        self.model = r.model;
+        Ok(r.messages)
     }
 
     /// The user's requests in a saved conversation, oldest first.
@@ -211,13 +229,17 @@ impl Session {
 
     /// The system prompt and messages of a saved conversation.
     pub fn read(brain: &Path, id: &str) -> Result<(String, Vec<Message>)> {
+        Self::load(brain, id).map(|r| (r.system, r.messages))
+    }
+
+    fn load(brain: &Path, id: &str) -> Result<Replay> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit() || c == '-') {
             return Err(format!("`{id}` is not a session id"));
         }
         let text = text(brain, id).map_err(|_| format!("there is no session `{id}` here"))?;
         let mut r = Replay::read(&text);
         close_open_calls(&mut r.messages);
-        Ok((r.system, r.messages))
+        Ok(r)
     }
 
     pub fn reset(&mut self, messages: &[Message]) {
@@ -226,7 +248,7 @@ impl Session {
 
     /// Opens a saved session. Returns its original system prompt, so cached prompts stay valid.
     pub fn open(brain: &Path, id: &str) -> Result<(Session, String, Vec<Message>)> {
-        let (system, messages) = Self::read(brain, id)?;
+        let Replay { system, messages, model, .. } = Self::load(brain, id)?;
         let at = path(brain, id);
         let mut file = OpenOptions::new().read(true).append(true).open(at).map_err(|e| e.to_string())?;
         // Ends a line that was cut off. The next one would be lost together with it.
@@ -238,10 +260,10 @@ impl Session {
         let _ = crate::config::private_folder(&brain.join("sessions"));
         #[cfg(unix)]
         let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
-        Ok((Session { id: id.into(), file: Some(file) }, system, messages))
+        Ok((Session { id: id.into(), model, file: Some(file) }, system, messages))
     }
 
-    /// Newest first.
+    /// The one that was used last comes first.
     pub fn list(brain: &Path) -> Vec<Saved> {
         let mut out: Vec<Saved> = fs::read_dir(brain.join("sessions"))
             .into_iter()
@@ -257,7 +279,9 @@ impl Session {
                     }
                     _ => None,
                 })?;
-                Some(Saved { time: id.split('-').next()?.parse().ok()?, id, title })
+                let began = id.split('-').next()?.parse().ok()?;
+                let used = e.metadata().ok().and_then(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok());
+                Some(Saved { time: used.map_or(began, |d| d.as_secs().max(began)), id, title })
             })
             .collect();
         out.sort_by(|a, b| b.time.cmp(&a.time).then(b.id.cmp(&a.id)));

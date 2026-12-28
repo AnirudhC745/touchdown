@@ -35,6 +35,11 @@ impl Goal {
         }
     }
 
+    /// The files went back, so nothing that was tested counts any more.
+    pub fn forget(&mut self) {
+        *self = Goal::default();
+    }
+
     pub fn is_known(&self) -> bool {
         self.last.is_some()
     }
