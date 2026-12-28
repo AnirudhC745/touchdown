@@ -1976,9 +1976,9 @@ impl State {
                 locks.push(p.to_string());
             } else if !is_new && built_again(root, p) {
                 // The copy builds its own.
+            } else if !is_new || is_secret_file(Path::new(p)) {
                 // Also a report that the run writes itself. A test can read the one of the run before: in the copies
                 // that is missing, and the user's own is from the changed code.
-            } else if !is_new || is_secret_file(Path::new(p)) {
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
                 return Err("there is another git project inside this one".into());
