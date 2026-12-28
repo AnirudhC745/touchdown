@@ -142,6 +142,8 @@ pub struct Agent {
     asked: Vec<String>,
     /// The files the last turn changed.
     pub changed: Vec<String>,
+    /// What a conversation that goes on had changed before, each file with its content from before that.
+    pub earlier: Vec<(String, Option<Vec<u8>>)>,
     /// Files and pictures that come with the next request, for example from an editor.
     pub attached: (String, Vec<Image>),
     greeted: bool,
@@ -392,6 +394,12 @@ impl Agent {
             hooks,
             rules,
         })?;
+        let ids: Vec<String> = match o.resume {
+            Some(_) => session.known(tools.brain.lock().unwrap().dir()).into_iter().map(|p| p.id).collect(),
+            None => vec![],
+        };
+        let earlier = tools.undo.as_ref().and_then(|u| u.before(&ids).ok()).unwrap_or_default();
+        tools.touched.lock().unwrap().extend(earlier.iter().map(|f| f.0.clone()));
         // An old conversation may not know the skills that were added since.
         let told = tools.skills().into_iter().map(|s| s.name);
         let told = told.filter(|n| system.contains(&format!("\n- {n}: "))).collect();
@@ -427,6 +435,7 @@ impl Agent {
             warned: false,
             asked,
             changed: vec![],
+            earlier,
             attached: Default::default(),
             greeted: false,
             told,

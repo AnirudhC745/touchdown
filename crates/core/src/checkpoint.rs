@@ -6,8 +6,9 @@ use crate::tools::hash;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -618,6 +619,63 @@ impl Checkpoints {
         let title = format!("going back before \"{}\"", back.remove(0).title);
         self.record(&hold, &now, "", &title, u64::MAX)?;
         Ok(files)
+    }
+
+    /// Every file that these turns changed, with its content from before the first of them. `None` if it was new.
+    pub fn before(&self, ids: &[String]) -> Result<Vec<(String, Option<Vec<u8>>)>> {
+        let mut turns = self.turns();
+        turns.retain(|t| !t.id.is_empty() && ids.contains(&t.id));
+        if turns.is_empty() {
+            return Ok(vec![]);
+        }
+        // One git for all of them: a long conversation has hundreds.
+        let heads: Vec<String> = turns.iter().map(|t| format!("{} {}\n", t.before, t.after)).collect();
+        let how = ["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--stdin"];
+        let out = self.feed(&how, heads.concat())?;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let (mut rest, mut first) = (&out[..], BTreeMap::new());
+        for (i, t) in turns.iter().enumerate() {
+            rest = rest.strip_prefix(&heads[i][..]).unwrap_or(rest);
+            while !heads.get(i + 1).is_some_and(|h| rest.starts_with(h))
+                && let Some((path, more)) = rest.split_once('\0')
+            {
+                rest = more;
+                // A name in two lines cannot be asked for below.
+                if !t.others.contains(path) && !path.contains('\n') {
+                    first.entry(path.to_string()).or_insert(&t.before);
+                }
+            }
+        }
+        let ask = first.iter().map(|(path, tree)| format!("{tree}:{path}\n")).collect();
+        let out = self.feed(&["cat-file", "--batch"], ask)?;
+        let (mut rest, mut files) = (&out[..], vec![]);
+        for path in first.into_keys() {
+            let end = rest.iter().position(|b| *b == b'\n').ok_or("git stopped early")?;
+            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+            rest = &rest[end + 1..];
+            let mut old = None;
+            if !head.ends_with(" missing") {
+                let size: usize =
+                    head.rsplit(' ').next().and_then(|n| n.parse().ok()).ok_or("no size from git")?;
+                old = Some(rest.get(..size).ok_or("git stopped early")?.to_vec());
+                rest = rest.get(size + 1..).unwrap_or_default();
+            }
+            files.push((path, old));
+        }
+        Ok(files)
+    }
+
+    /// Runs git with this on its input.
+    fn feed(&self, args: &[&str], input: String) -> Result<Vec<u8>> {
+        let mut cmd = self.command(None, args);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut git = cmd.spawn().map_err(|e| format!("git: {e}"))?;
+        let mut pipe = git.stdin.take().unwrap();
+        // Git answers while it still reads, so both must go on at the same time.
+        let writer = std::thread::spawn(move || drop(pipe.write_all(input.as_bytes())));
+        let out = git.wait_with_output().map_err(|e| format!("git: {e}"))?;
+        let _ = writer.join();
+        if out.status.success() { Ok(out.stdout) } else { Err("git could not read the undo store".into()) }
     }
 
     /// The files that are not as they were before the first of these turns.

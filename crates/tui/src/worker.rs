@@ -69,6 +69,8 @@ pub struct Ready {
     pub files: Vec<String>,
     /// Messages of a conversation that goes on.
     pub history: Vec<Message>,
+    /// What that conversation changed, each file with its content from before.
+    pub earlier: Vec<(String, Option<Vec<u8>>)>,
     /// Another window has the same conversation open.
     pub shared: bool,
 }
@@ -153,7 +155,8 @@ pub fn trust(home: &Home, root: &Path, ui: &dyn Ui) -> Result<bool, String> {
     Ok(true)
 }
 
-fn ready(a: &Agent) -> Ready {
+fn ready(a: &mut Agent) -> Ready {
+    let earlier = std::mem::take(&mut a.earlier);
     let brain = a.tools.brain.lock().unwrap();
     Ready {
         inbox: a.inbox.clone(),
@@ -162,6 +165,7 @@ fn ready(a: &Agent) -> Ready {
         sessions: Session::list(brain.dir()).into_iter().filter(|s| s.id != a.session_id()).collect(),
         files: brain.map().paths().map(String::from).collect(),
         history: a.history().to_vec(),
+        earlier,
         shared: a.is_shared(),
     }
 }
@@ -221,7 +225,7 @@ pub fn spawn(
         };
         // Taken before the first message, so that no other turn looks at them.
         let cut = agent.tools.undo.as_ref().map_or(vec![], |u| u.cut());
-        let _ = tx.send(Msg::Ready(ready(&agent)));
+        let _ = tx.send(Msg::Ready(ready(&mut agent)));
         offer(&agent, &tx, cut);
         // On its own, because years of conversations take a moment to read.
         let (brain, asked) = (agent.tools.brain.lock().unwrap().dir().to_path_buf(), tx.clone());
@@ -297,7 +301,11 @@ pub fn spawn(
                                     new.usage = agent.usage;
                                     agent = new;
                                     // Without the history, because it is on the screen already.
-                                    fresh = Some(Box::new(Ready { history: vec![], ..ready(&agent) }));
+                                    fresh = Some(Box::new(Ready {
+                                        history: vec![],
+                                        earlier: vec![],
+                                        ..ready(&mut agent)
+                                    }));
                                 }
                                 Err(e) => drop(tx.send(Msg::Say(Err(e)))),
                             }
@@ -354,7 +362,7 @@ pub fn spawn(
                     match make(&router, &cancel, &link, o) {
                         Ok(a) => {
                             agent = a;
-                            Msg::Ready(ready(&agent))
+                            Msg::Ready(ready(&mut agent))
                         }
                         Err(e) => Msg::Say(Err(e)),
                     }

@@ -42,6 +42,13 @@ enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// The same, but messages that the file has already are only named. An older version skips this line and
+    /// goes on with the long conversation.
+    Short {
+        messages: Vec<Piece>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// Opened in another window while the first one is still there. What that window writes carries its name.
     Also {
         by: String,
@@ -60,6 +67,54 @@ enum Line {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Piece {
+    /// The byte where a line of the file starts, and which of its messages. Lines never move.
+    Old(u64, usize),
+    New(Message),
+}
+
+impl Line {
+    fn messages(&self) -> &[Message] {
+        match self {
+            Line::Message { message, .. } => std::slice::from_ref(message),
+            Line::Reset { messages, .. } => messages,
+            _ => &[],
+        }
+    }
+}
+
+/// The lines of a file, each with the byte it starts at. Damaged ones and those of a newer version are left out.
+fn lines(file: &[u8]) -> Vec<(u64, Line)> {
+    let (mut all, mut start): (Vec<(u64, Line)>, _) = (vec![], 0);
+    for l in file.split_inclusive(|b| *b == b'\n') {
+        let line = match serde_json::from_str(&String::from_utf8_lossy(l)).ok() {
+            Some(Line::Short { messages, by }) => {
+                let find = |start: u64, at: usize| {
+                    let i = all.binary_search_by_key(&start, |l| l.0).ok()?;
+                    all[i].1.messages().get(at).cloned()
+                };
+                // One that is lost keeps its place, because later lines count on the order.
+                let whole = |p| match p {
+                    Piece::New(m) => m,
+                    Piece::Old(start, at) => find(start, at)
+                        .unwrap_or_else(|| Message::user("(A part of the conversation is damaged here.)")),
+                };
+                Some(Line::Reset { messages: messages.into_iter().map(whole).collect(), by })
+            }
+            l => l,
+        };
+        all.extend(line.map(|line| (start, line)));
+        start += l.len() as u64;
+    }
+    all
+}
+
+fn mark(m: &Message) -> u64 {
+    crate::tools::hash(serde_json::to_string(m).unwrap_or_default().as_bytes())
+}
+
 pub struct Session {
     pub id: String,
     /// The model that the user chose for this conversation.
@@ -67,6 +122,10 @@ pub struct Session {
     file: Option<File>,
     /// Names this window if the conversation was open in another one already.
     by: Option<String>,
+    /// Where the file has each message, as in `Piece::Old`.
+    places: HashMap<u64, (u64, usize)>,
+    /// The last line could not be written whole.
+    torn: bool,
 }
 
 /// The start of one of the user's requests.
@@ -103,9 +162,8 @@ struct Said {
 }
 
 impl Replay {
-    fn read(text: &str) -> Replay {
-        let lines: Vec<Line> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        let mut left: Vec<&Line> = lines.iter().collect();
+    fn read(lines: &[(u64, Line)]) -> Replay {
+        let mut left: Vec<&Line> = lines.iter().map(|l| &l.1).collect();
         // Going back means leaving out what was said after the turn began, so the last such line goes first.
         while let Some(at) = left.iter().rposition(|l| matches!(l, Line::Rewind { .. })) {
             let Line::Rewind { id, by } = left[at] else { unreachable!() };
@@ -166,7 +224,8 @@ impl Replay {
                 self.first += 1;
                 self.opened.insert(self.window(&None), self.count);
             }
-            Line::Rewind { .. } => {}
+            // `lines` has made a `Reset` of each `Short`.
+            Line::Rewind { .. } | Line::Short { .. } => {}
         }
     }
 
@@ -229,9 +288,8 @@ fn path(brain: &Path, id: &str) -> PathBuf {
     brain.join("sessions").join(format!("{id}.jsonl"))
 }
 
-/// The whole file. The last line can be cut off anywhere, also inside a letter.
-fn text(brain: &Path, id: &str) -> std::io::Result<String> {
-    fs::read(path(brain, id)).map(|b| String::from_utf8_lossy(&b).into_owned())
+fn saved(brain: &Path, id: &str) -> std::io::Result<Vec<(u64, Line)>> {
+    fs::read(path(brain, id)).map(|b| lines(&b))
 }
 
 impl Drop for Session {
@@ -264,19 +322,43 @@ impl Session {
             }
         };
         lock(&file, false);
-        let mut s = Session { id, model: None, file: Some(file), by: None };
+        let mut s = Session::new(id, Some(file), None);
         s.write(&Line::Start { time, system: system.into() });
         Ok(s)
     }
 
     pub fn unsaved() -> Session {
-        Session { id: String::new(), model: None, file: None, by: None }
+        Session::new(String::new(), None, None)
+    }
+
+    fn new(id: String, file: Option<File>, by: Option<String>) -> Session {
+        Session { id, model: None, file, by, places: HashMap::new(), torn: false }
     }
 
     fn write(&mut self, line: &Line) {
         if let (Some(f), Ok(mut text)) = (&mut self.file, serde_json::to_string(line)) {
             text.push('\n');
-            let _ = f.write_all(text.as_bytes());
+            let size = text.len() as u64;
+            // The rest of a broken line must not spoil this one.
+            if self.torn {
+                text.insert(0, '\n');
+            }
+            self.torn = f.write_all(text.as_bytes()).is_err();
+            // Another window may have written too, but after a write this file is at the end of our line.
+            let Some(start) = f.stream_position().ok().filter(|_| !self.torn).map(|end| end - size) else {
+                return;
+            };
+            match line {
+                Line::Message { message, .. } => drop(self.places.insert(mark(message), (start, 0))),
+                Line::Short { messages, .. } => {
+                    for (at, p) in messages.iter().enumerate() {
+                        if let Piece::New(m) = p {
+                            self.places.insert(mark(m), (start, at));
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -323,20 +405,20 @@ impl Session {
 
     /// The user's requests in a saved conversation, oldest first.
     pub fn points(brain: &Path, id: &str) -> Vec<Point> {
-        let all = text(brain, id).map(|t| Replay::read(&t).points).unwrap_or_default();
+        let all = saved(brain, id).map(|l| Replay::read(&l).points).unwrap_or_default();
         all.into_iter().map(|p| p.0).collect()
     }
 
     /// The same without those that were made in another window since this one opened.
     pub(crate) fn known(&self, brain: &Path) -> Vec<Point> {
-        let Ok(r) = text(brain, &self.id).map(|t| Replay::read(&t)) else { return vec![] };
+        let Ok(r) = Self::load(brain, &self.id) else { return vec![] };
         let me = r.window(&self.by);
         r.points.iter().filter(|(_, w, at)| r.knows(Some(&me), w, *at)).map(|p| p.0.clone()).collect()
     }
 
     /// All that the user wrote and this window knows, oldest first.
     pub(crate) fn words(&self, brain: &Path) -> Vec<String> {
-        let Ok(r) = text(brain, &self.id).map(|t| Replay::read(&t)) else { return vec![] };
+        let Ok(r) = Self::load(brain, &self.id) else { return vec![] };
         let me = r.window(&self.by);
         let known = r.words.iter().filter(|(_, w, at)| r.knows(Some(&me), w, *at));
         known.map(|p| p.0.clone()).collect()
@@ -392,15 +474,24 @@ impl Session {
     }
 
     fn load(brain: &Path, id: &str) -> Result<Replay> {
+        Ok(Replay::read(&Self::lines(brain, id)?))
+    }
+
+    fn lines(brain: &Path, id: &str) -> Result<Vec<(u64, Line)>> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit() || c == '-') {
             return Err(format!("`{id}` is not a session id"));
         }
-        let text = text(brain, id).map_err(|_| format!("there is no session `{id}` here"))?;
-        Ok(Replay::read(&text))
+        saved(brain, id).map_err(|_| format!("there is no session `{id}` here"))
     }
 
+    /// Notes that the conversation was shortened to these messages.
     pub fn reset(&mut self, messages: &[Message]) {
-        self.write(&Line::Reset { messages: messages.to_vec(), by: self.by.clone() });
+        let piece = |m: &Message| match self.places.get(&mark(m)) {
+            Some((start, at)) => Piece::Old(*start, *at),
+            None => Piece::New(m.clone()),
+        };
+        let messages = messages.iter().map(piece).collect();
+        self.write(&Line::Short { messages, by: self.by.clone() });
     }
 
     /// Opens a saved session. Returns its original system prompt, so cached prompts stay valid.
@@ -418,14 +509,18 @@ impl Session {
         #[cfg(unix)]
         let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
         let by = (lock(&file, false) == Some(false)).then(new_name);
-        let mut s = Session { id: id.into(), model: None, file: Some(file), by };
+        let mut s = Session::new(id.into(), Some(file), by);
         // Noted before reading, so that nothing said in between is taken for known.
         match s.by.clone() {
             Some(by) => s.write(&Line::Also { by }),
             None if shared => s.write(&Line::Again),
             None => {}
         }
-        let r = Self::load(brain, id)?;
+        let all = Self::lines(brain, id)?;
+        for (start, line) in &all {
+            s.places.extend(line.messages().iter().enumerate().map(|(at, m)| (mark(m), (*start, at))));
+        }
+        let r = Replay::read(&all);
         let messages = r.messages(None);
         s.model = r.model;
         Ok((s, r.system, messages))
@@ -472,4 +567,54 @@ pub fn close_open_calls(messages: &mut Vec<Message>) {
         .collect();
     let end = messages[at + 1..].iter().take_while(|m| matches!(m, Message::Tool { .. })).count();
     messages.splice(at + 1 + end..at + 1 + end, missing);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_found_again_after_a_broken_line_and_beside_another_window() {
+        let dir = std::env::temp_dir().join(format!("td-session-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut one = Session::create(&dir, "S").unwrap();
+        let say = |t: &str| Message::user(t);
+        one.add(&say("a"));
+        // The disk was full in the middle of a line.
+        one.file.as_mut().unwrap().write_all(br#"{"type":"mess"#).unwrap();
+        one.torn = true;
+        one.add(&say("b"));
+        let (mut two, _, _) = Session::open(&dir, &one.id).unwrap();
+        two.add(&say("two"));
+        one.add(&say("c"));
+        two.add(&say("two again"));
+        one.add(&say("d"));
+        one.reset(&[say("summary"), say("b"), say("c"), say("d")]);
+        let (_, all) = Session::read(&dir, &one.id).unwrap();
+        for t in ["summary", "b", "c", "d", "two", "two again"] {
+            assert!(all.contains(&say(t)), "{t}: {all:?}");
+        }
+        // The second one names a message that only the first one holds.
+        one.reset(&[say("shorter"), say("summary"), say("d")]);
+        let last = fs::read_to_string(path(&dir, &one.id)).unwrap().lines().last().unwrap().to_string();
+        assert!(last.contains("shorter") && !last.contains("summary"), "{last}");
+        two.reset(&[say("a"), say("two again")]);
+        let (_, all) = Session::read(&dir, &one.id).unwrap();
+        for t in ["shorter", "summary", "d", "a", "two again"] {
+            assert_eq!(all.iter().filter(|m| **m == say(t)).count(), 1, "{t}: {all:?}");
+        }
+        assert_eq!(all.len(), 5);
+        // One whose line was damaged keeps its place, so that a later line still finds the others.
+        one.reset(&[say("d"), say("late")]);
+        one.reset(&[say("d"), say("late"), say("last")]);
+        let file = path(&dir, &one.id);
+        let text = fs::read_to_string(&file).unwrap().replacen(r#""text":"d""#, r#""text":"d'"#, 1);
+        fs::write(&file, text).unwrap();
+        let (_, all) = Session::read(&dir, &one.id).unwrap();
+        for t in ["late", "last", "two again"] {
+            assert!(all.contains(&say(t)), "{t}: {all:?}");
+        }
+        assert!(all.len() == 5 && !all.contains(&say("d")), "{all:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

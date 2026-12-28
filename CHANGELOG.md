@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Your first requests, and what you typed while Touchdown worked, survive when a long conversation is shortened, also after `/resume`
 - After `/rewind` or `/undo`, summaries no longer name changes that were taken back
 - `/model` right after sending a message no longer changes the work that has just begun
+- A conversation that is opened again shows the files it had changed, with their lines, and summaries name them again
+- The saved file of a long conversation no longer grows by a copy at every shortening. Older files still open. Version 0.9.0 can open the new ones too, but shortens the conversation once more
+- Typing in the list of `/rewind` or `/resume` finds only what the list shows, not hidden numbers
 
 ## 0.9.0 - 2026-12-28
 
