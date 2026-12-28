@@ -255,8 +255,23 @@ fn moved(status: u16, to: &str) -> Error {
     Error { status, ..e }
 }
 
-fn net(e: ureq::Error) -> Error {
-    Error::new(ErrorKind::Network, format!("connection problem: {e}"))
+/// Most people who see this are offline, or did not start their own model server.
+fn net(e: ureq::Error, url: &str) -> Error {
+    use std::io::ErrorKind as Io;
+    let place = url.split('/').nth(2).unwrap_or(url);
+    let offline = || format!("cannot reach {place}. Check your internet connection");
+    let words = match &e {
+        ureq::Error::HostNotFound => offline(),
+        ureq::Error::Io(i) => match i.kind() {
+            Io::ConnectionRefused => format!("nothing answers at {place}"),
+            Io::NetworkUnreachable | Io::HostUnreachable | Io::NetworkDown => offline(),
+            // The system has no kind of its own for a name that was not found.
+            _ if i.to_string().starts_with("failed to lookup address") => offline(),
+            _ => format!("connection problem: {e}"),
+        },
+        _ => format!("connection problem: {e}"),
+    };
+    Error::new(ErrorKind::Network, words)
 }
 
 pub(crate) enum Line {
@@ -277,7 +292,7 @@ pub(crate) fn stream(url: String, headers: Vec<(String, String)>, body: String) 
         let resp = match req.send(body.as_bytes()) {
             Ok(r) => r,
             Err(e) => {
-                let _ = tx.send(Line::Failed(net(e)));
+                let _ = tx.send(Line::Failed(net(e, &url)));
                 return;
             }
         };
@@ -382,7 +397,7 @@ impl Provider {
                 }
             }
         };
-        let resp = sent.map_err(net)?;
+        let resp = sent.map_err(|e| net(e, url))?;
         let status = resp.status().as_u16();
         let head = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         let (ty, to) = (head("content-type"), head("location"));
@@ -432,6 +447,21 @@ mod tests {
             }
         });
         (url, seen)
+    }
+
+    #[test]
+    fn a_missing_connection_is_said_in_plain_words() {
+        // `.invalid` never exists, by the rules for names.
+        for (url, words) in [
+            ("http://name.invalid/v1", "cannot reach name.invalid. Check your internet connection"),
+            ("http://127.0.0.1:1/v1", "nothing answers at 127.0.0.1:1"),
+        ] {
+            let p = Provider { id: "x".into(), wire: Wire::OpenAi, base_url: url.into(), key: None };
+            let e = p.call("GET", "models", &[], Body::None).unwrap_err();
+            assert_eq!((e.message.as_str(), e.can_retry()), (words, true));
+            let rx = stream(format!("{url}/chat"), vec![], "{}".into());
+            assert!(matches!(rx.recv().unwrap(), Line::Failed(e) if e.message == words));
+        }
     }
 
     #[test]

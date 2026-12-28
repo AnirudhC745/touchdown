@@ -4,6 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- A sign-in that fails stays where it was and says why. What was offered at the start stays after you connect
+- Touchdown says how to start Ollama and LM Studio, and what to do when Ollama has no models yet
+- Lists of models without details show the newest first and leave out models that cannot write code
+- Connection problems are said in plain words, and a wrong key from your shell is named
+- When tests still fail, the first offer is "Keep trying", not "Commit this"
+- A long address is copied as one line
+- `touchdown doctor` says once that no model is connected
 - `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
 
 ## 0.7.1 - 2026-12-27

@@ -257,6 +257,8 @@ pub struct App<W: Write> {
     failed: Option<String>,
     /// What the user asked for before any model was connected.
     kept: Option<String>,
+    /// The last sign-in without its key, to try again: id, address, and whether a key was typed.
+    tried: Option<(String, Option<String>, bool)>,
     pub quit: bool,
 }
 
@@ -306,6 +308,7 @@ impl<W: Write> App<W> {
             spent_before: 0.0,
             failed: None,
             kept: None,
+            tried: None,
             quit: false,
         }
     }
@@ -623,6 +626,11 @@ impl<W: Write> App<W> {
         out
     }
 
+    /// Nothing else has the keyboard.
+    fn types_goal(&self) -> bool {
+        self.picker.is_none() && self.form.is_none() && self.asking.is_empty()
+    }
+
     fn can_choose(&self) -> bool {
         self.v.busy.is_none() && self.input.text.is_empty() && !self.v.ideas.is_empty()
     }
@@ -632,7 +640,8 @@ impl<W: Write> App<W> {
             return vec![];
         }
         let lines = self.v.ideas.iter().enumerate().map(|(i, idea)| {
-            let now = self.v.chosen == Some(i);
+            // Enter belongs to the list or the question below while there is one.
+            let now = self.v.chosen == Some(i) && self.types_goal();
             let (label, note) = (clean(&idea.label), clean(&idea.note));
             let note = if now { "enter".to_string() } else { note };
             row(&label, &dim(&note), cols, now)
@@ -1193,8 +1202,12 @@ impl<W: Write> App<W> {
             let undo = self.ready.as_ref().is_some_and(|r| r.tools.undo.is_some());
             let git = self.opening.root.join(".git").exists();
             let say = "Commit what you just changed, with a short message. Leave everything else alone.";
+            let failing = matches!(r, Ok(Outcome::Failing));
+            // Not `/continue`: the model has given its answer, so it needs a new message.
+            let again = "The check still fails. Find out why and fix it.";
             self.v.ideas = [
-                git.then(|| Idea::new("Commit this", Act::Say(say.into()))),
+                failing.then(|| Idea::new("Keep trying", Act::Say(again.into()))),
+                (git && !failing).then(|| Idea::new("Commit this", Act::Say(say.into()))),
                 Some(Idea::new("Show all changes", Act::Diff)),
                 undo.then(|| Idea::new("Undo", Act::Undo)),
             ]
@@ -1293,7 +1306,11 @@ impl<W: Write> App<W> {
                 let made = tool.and_then(|r| r.making?.done);
                 self.v.activity = "Thinking".into();
                 let (verb, rest) = verb(&self.inside(&title));
-                let summary = self.inside(&summary);
+                let summary = match summary.as_str() {
+                    // The rest of it is meant for the model.
+                    touchdown_core::tools::SAID_NO => "You said no.".into(),
+                    s => self.inside(s),
+                };
                 let is_check = title.starts_with("Check");
                 let changed = !diff.is_empty();
                 self.screen.add(move |cols, _| {
@@ -1372,8 +1389,11 @@ impl<W: Write> App<W> {
         self.v.busy = Some(Instant::now());
         self.ended = State::Idle;
         self.v.activity = activity.into();
-        self.v.ideas.clear();
-        self.v.chosen = None;
+        // Connecting a model is not the work yet, so what was offered still is.
+        if !matches!(job, Job::Login(_) | Job::Model(_)) {
+            self.v.ideas.clear();
+            self.v.chosen = None;
+        }
         self.spent_before = self.v.status.spent;
         // Cleared here, not on the worker, so a stop pressed right after sending is kept.
         self.cancel.reset();
@@ -1872,6 +1892,7 @@ impl<W: Write> App<W> {
     /// Signs in once nothing is missing.
     fn fill(&mut self) {
         let Some(f) = self.form.take_if(|f| f.left.is_empty()) else { return };
+        self.tried = Some((f.login.id.clone(), f.login.url.clone(), f.login.key.is_some()));
         let what = if f.login.id == "chatgpt" { "Waiting for your browser" } else { "Connecting" };
         self.send(Job::Login(f.login), what);
     }
@@ -1922,7 +1943,7 @@ impl<W: Write> App<W> {
         self.unread();
         let c = match r {
             Ok(c) => c,
-            Err(e) => return self.say(&red(&here(&e))),
+            Err(e) => return self.try_again(&here(&e)),
         };
         let detail = c.detail.lines().map(|l| format!("\n{}", dim(&clean(l)))).collect::<String>();
         self.say(&format!("{} {}{detail}", green("✓"), clean(&c.text)));
@@ -1930,6 +1951,26 @@ impl<W: Write> App<W> {
             // Most people add a provider to use it now; Esc keeps the current model.
             let all = c.models.iter().map(|m| (format!("{id}:{m}"), clean(&format!("{id}:{m}")))).collect();
             self.picker = Some(Picker { what: Pick::Model, all, filter: String::new(), at: 0 });
+        }
+    }
+
+    /// Without a model there is nothing else to do here, so a failed sign-in stays where it was.
+    fn try_again(&mut self, wrong: &str) {
+        let last = self.tried.take().filter(|_| !self.router.has_model() && !self.cancel.is_stopped());
+        match last {
+            Some((id, url, true)) => {
+                let login = Login { id, url, key: None };
+                let (left, input) = (vec![Field::Key], Input::default());
+                self.form = Some(Form { login, left, input, wrong: wrong.into() });
+            }
+            Some((id, ..)) => {
+                self.say(&red(wrong));
+                self.pick_provider();
+                if let Some(p) = &mut self.picker {
+                    p.at = p.all.iter().position(|x| x.0 == id).unwrap_or(0);
+                }
+            }
+            None => self.say(&red(wrong)),
         }
     }
 
@@ -2482,7 +2523,7 @@ impl<W: Write> App<W> {
                 f.push(format!("  {r}"));
             }
             if !form.wrong.is_empty() {
-                f.push(red(&format!("  {}", form.wrong)));
+                f.extend(wrap(&form.wrong, cols - 4).iter().map(|l| format!("  {}", red(l))));
             }
             let hidden = if secret { "the key stays on this computer · " } else { "" };
             f.push(dim(&fit(&format!("  {hidden}enter to go on · esc to cancel"), cols - 1)));
@@ -3663,6 +3704,86 @@ mod tests {
         assert!(s.contains("fix the footer") && s.contains("all fixed"), "{s}");
         assert_eq!(b.fake.chats().len(), 1);
         assert_eq!(Config::load(&Home(b.dir.join("home"))).unwrap().model, "mine:t/best");
+    }
+
+    #[test]
+    fn a_failed_sign_in_stays_where_it_was() {
+        let no = Reply::Raw(401, r#"{"error":{"message":"no"}}"#.into());
+        let yes = Reply::Raw(400, r#"{"error":{"message":"empty"}}"#.into());
+        let dir = Bed::folder("again");
+        let fake = Fake::new(vec![no, yes]);
+        let nobody = touchdown_models::Provider { key: None, ..fake.provider() };
+        let router = Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), nobody));
+        let (tx, rx) = mpsc::channel();
+        let out = Shared::default();
+        let mut app = App::new(out.clone(), (80, 24), router, Options::new(dir.join("app")), tx);
+        app.start(None);
+        let mut b = Bed { app, rx, out, term: vt100::Parser::new(size(24), size(80), 500), dir, fake };
+        b.until(|a| a.ready.is_some() && !a.v.ideas.is_empty());
+        b.app.handle(Msg::Term(Term::Resize(80, 34)));
+        b.app.draw();
+        b.term = vt100::Parser::new(size(34), size(80), 500);
+        b.app.handle(Msg::Term(Term::Resize(80, 34)));
+        b.app.screen.clear();
+        b.app.draw();
+        // Enter belongs to the list, so only the list has something chosen.
+        let s = b.see();
+        assert_eq!(s.matches('▌').count(), 1, "{s}");
+        assert!(s.contains("OpenAI           with an API key"), "{s}");
+        // A server that is off: the reason, and the same place in the list.
+        b.app.tried = Some(("ollama".into(), None, false));
+        b.app.picker = None;
+        b.app.connected("ollama", Err("Nothing answers.".into()));
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("Nothing answers.") && s.contains("▌Ollama"), "{s}");
+        b.key(KeyCode::Esc);
+        // A wrong key: the same question again, and why.
+        b.write("/login tensorfactory");
+        b.key(KeyCode::Enter);
+        b.write("tf_wrong_key");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("Paste your TensorFactory key") && s.contains("not accepted"), "{s}");
+        b.write("tf_right_key");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none() && a.form.is_none());
+        // Connected, and what was offered at the start is still there.
+        let s = b.see();
+        assert!(s.contains("TensorFactory is ready") && s.contains("Summarise these files"), "{s}");
+        assert!(b.app.can_choose() && b.app.v.chosen == Some(0));
+    }
+
+    #[test]
+    fn a_no_is_said_in_words_for_people() {
+        let edit = Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}));
+        let mut b = Bed::new("no", vec![edit, Reply::text("Fine.")], Mode::Ask);
+        b.write("go");
+        b.key(KeyCode::Enter);
+        b.until(|a| !a.asking.is_empty());
+        b.app.asking[0].since = Instant::now() - Duration::from_secs(5);
+        b.key(KeyCode::Char('n'));
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("You said no.") && !s.contains("another way"), "{s}");
+    }
+
+    #[test]
+    fn work_that_still_fails_is_not_offered_for_a_commit() {
+        let mut b = Bed::new("failing", vec![Reply::text("I looked again.")], Mode::Auto);
+        std::fs::create_dir_all(b.app.opening.root.join(".git")).unwrap();
+        let offers = |b: &Bed| b.app.v.ideas.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+        b.app.handle(Msg::Done(Ok(Outcome::Passed), vec!["a.txt".into()]));
+        assert_eq!(offers(&b)[0], "Commit this");
+        b.app.handle(Msg::Done(Ok(Outcome::Failing), vec!["a.txt".into()]));
+        assert_eq!(offers(&b)[..2], ["Keep trying", "Show all changes"]);
+        b.key(KeyCode::Down);
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("Find out why and fix it.") && s.contains("I looked again."), "{s}");
     }
 
     #[test]
