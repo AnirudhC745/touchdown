@@ -191,8 +191,8 @@ pub fn advice() -> String {
 }
 
 fn advice_for(top: &Path, linux: bool) -> String {
-    const PAGE: &str =
-        "https://github.com/deepvariance/touchdown/blob/main/docs/security.md#the-sandbox-on-linux";
+    // Short enough for one line of a verdict, so that it can be copied.
+    const PAGE: &str = "https://github.com/deepvariance/touchdown/blob/main/docs/linux.md";
     const INSTALL: &[(&str, &str)] = &[
         ("usr/bin/apt-get", "sudo apt install bubblewrap"),
         ("usr/bin/dnf", "sudo dnf install bubblewrap"),
@@ -204,6 +204,11 @@ fn advice_for(top: &Path, linux: bool) -> String {
     if !linux {
         return "A sandbox cannot start inside another one, such as that of a coding agent. Run this in a terminal of your own.".into();
     }
+    if has(".dockerenv") || has("run/.containerenv") {
+        return format!(
+            "This looks like a container, and most of them do not allow a sandbox. Run this outside of it, if you can (more: {PAGE})."
+        );
+    }
     if bwrap(top).is_none() {
         let how = match INSTALL.iter().find(|(program, _)| has(program)) {
             Some((_, line)) => format!("Install a sandbox: {line}"),
@@ -214,16 +219,14 @@ fn advice_for(top: &Path, linux: bool) -> String {
         };
         return format!("{how} (more: {PAGE}).");
     }
-    // A container shows the setting of the computer around it.
-    let boxed = has(".dockerenv") || has("run/.containerenv");
     let rule = top.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns");
-    if !boxed && std::fs::read_to_string(rule).is_ok_and(|s| s.trim() == "1") {
+    if std::fs::read_to_string(rule).is_ok_and(|s| s.trim() == "1") {
         return format!(
-            "`bubblewrap` is installed, but this system does not let it make a sandbox, as Ubuntu 24.04 does by default. Two commands allow it: {PAGE}"
+            "`bubblewrap` is installed, but this system does not let it make a sandbox, as Ubuntu 24.04 does by default. Two commands allow it (see {PAGE})."
         );
     }
     format!(
-        "`bubblewrap` is installed, but something does not let it make a sandbox. That is common in containers and in the sandbox of a coding agent, so run this outside of them (more: {PAGE})."
+        "`bubblewrap` is installed, but something does not let it make a sandbox. That is common in the sandbox of a coding agent, so run this outside of it (more: {PAGE})."
     )
 }
 
@@ -456,16 +459,17 @@ mod tests {
         let rule = "proc/sys/kernel/apparmor_restrict_unprivileged_userns";
         file(rule, "1\n");
         says("Two commands allow it");
-        // The rule of the computer around a container.
+        // A container shows the rule of the computer around it, and nothing installed inside helps.
         file(".dockerenv", "");
-        says("something does not let it");
+        says("looks like a container");
         std::fs::remove_file(top.join(".dockerenv")).unwrap();
         file(rule, "0\n");
         says("something does not let it");
         std::fs::remove_dir_all(&top).unwrap();
-        // The address leads to a heading that is there.
-        let page = include_str!("../../../docs/security.md");
-        assert!(page.contains("\n## The sandbox on Linux\n"));
+        // The page is there, and its address with the signs around it fits into one line of 78.
+        assert!(include_str!("../../../docs/linux.md").contains("sudo apparmor_parser -r"));
+        let longest = |a: String| a.split(' ').map(str::len).max().unwrap();
+        assert!(longest(advice_for(Path::new("/nowhere"), true)) <= 78);
     }
 
     #[test]

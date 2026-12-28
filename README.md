@@ -49,7 +49,7 @@ These are two real runs in a small sample project, where we broke one line on pu
 
 <img src="assets/ref.gif" alt="A terminal runs npx @deepvariance/touchdown ref. The first answer is NO GOOD: 1 test fails, takes off a discount, and the same check passed at the last commit. One line of code is corrected. The second run answers TOUCHDOWN: 3 tests pass." width="820">
 
-On Linux, your tests run in a sandbox only if `bubblewrap` is installed, and Ubuntu 24.04 also needs [one rule](docs/security.md#the-sandbox-on-linux). Without a sandbox, the ref asks before it runs them.
+On Linux, your tests run in a sandbox only if `bubblewrap` is installed, and Ubuntu 24.04 also needs [one rule](docs/linux.md). Without a sandbox, the ref asks before it runs them.
 
 If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. [More about the ref](docs/guide.md#the-ref).
 

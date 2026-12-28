@@ -20,4 +20,4 @@ Touchdown does not run on Windows itself yet. It runs in WSL, the Linux that Win
 
 Keep your projects inside Linux, for example in `~/code`, not under `/mnt/c`. Files there are much slower, and tools such as npm often have trouble with them. In Windows Explorer you find the Linux files under `\\wsl$`.
 
-If `touchdown doctor` says there is no sandbox, see [Security](security.md).
+If `touchdown doctor` says there is no sandbox, see [The sandbox on Linux](linux.md).
