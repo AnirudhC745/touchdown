@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Stop works at once in very large projects, and a plain answer no longer waits for the first save
 - "Keep trying" and `/continue` run the check again, so work that still fails is never called done
 - After an undo the panel no longer shows the old test result
+- `touchdown ref`: with an npm script like `lint && test`, a step that fails no longer hides the next ones. And when a new failure may come only from the sandbox, a note says so
 - If Touchdown is killed or the power goes in the middle of the work, the next start offers to take back what it had changed. Changes that may be yours are only shown
 - A conversation that is open in two windows says so, and neither window can drop what the other one said
 - `/model` works while the agent does: the new model takes over with your next message

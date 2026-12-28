@@ -1112,3 +1112,130 @@ fn a_count_from_broken_output_accuses_nobody() {
     let v = judge(&b, "sh check.sh");
     assert_eq!(v.call, Call::NoCall, "{v:?}");
 }
+
+/// A test in Rust that something outside it stops, as far as anybody can see.
+fn stopped_test(name: &str) -> String {
+    format!("#[test]\nfn {name}() {{\n    panic!(\"open .env: Operation not permitted\");\n}}\n")
+}
+
+#[test]
+fn what_the_sandbox_may_have_stopped_is_a_hint_and_never_an_excuse() {
+    let hints = |v: &Verdict| {
+        v.notes.iter().filter(|n| n.contains(" may fail only because of ")).cloned().collect::<Vec<_>>()
+    };
+    let first = rust_test("steady", true) + &rust_test("old", false);
+    let b = bed(&[
+        ("Cargo.toml", &crate_of("app")),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", &(first.clone() + &rust_test("before", true))),
+    ]);
+    // Only the one that says so itself gets the hint.
+    let code =
+        first.clone() + &rust_test("before", true) + &stopped_test("closed") + &rust_test("wrong", false);
+    put(&b, "src/lib.rs", &code);
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.failed.len(), v.failed_before.len()), (Call::NoGood, 2, 1), "{v:?}");
+    let all = hints(&v);
+    assert!(all.len() == 1 && all[0].starts_with("`closed` may fail"), "{v:?}");
+    assert!(all[0].contains("Operation not permitted. To know, run it yourself: cargo test"), "{v:?}");
+    // This one passed there. The code may do something new that is not allowed here, or be wrong.
+    put(&b, "src/lib.rs", &(first + &stopped_test("before")));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before, hints(&v).len()), (Call::NoGood, Some(true), 1), "{v:?}");
+}
+
+#[test]
+fn a_line_that_belongs_to_nobody_is_said_about_all_of_them() {
+    let b = bed(&[("check.sh", "echo 'FAILED a.py::old'\necho '1 failed, 2 passed in 0.1s'\nexit 1\n")]);
+    let new = "echo 'FAILED a.py::old'\necho 'FAILED a.py::x'\necho 'FAILED a.py::y'\necho 'open: Permission denied'\n\
+               echo '3 failed, 2 passed in 0.1s'\nexit 1\n";
+    put(&b, "check.sh", new);
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, v.failed.len(), v.notes.len()), (Call::NoGood, 2, 1), "{v:?}");
+    assert!(v.notes[0].starts_with("Some of these (2) may fail"), "{v:?}");
+}
+
+/// As Jest prints it. The name of a test made with `each` is not in the code, so it looks like a new one.
+#[test]
+fn an_old_test_made_with_each_that_breaks_stays_no_good() {
+    let run = "if grep -q bad app.js; then echo 'FAIL ./first.test.js'; echo '  \u{25cf} adds 2 and 2'; echo\n\
+               echo '    EPERM: operation not permitted'; echo; echo 'Tests:       1 failed, 1 passed, 2 total'; exit 1; fi\n\
+               echo 'Tests:       2 passed, 2 total'\n";
+    let test = "test.each([[2, 2]])('adds %i and %i', (a, b) => expect(app.add(a, b)).toBe(4))\n";
+    let b = bed(&[("run.sh", run), ("app.js", "good\n"), ("first.test.js", test)]);
+    put(&b, "app.js", "bad\n");
+    // Only the code changed. The note is there, and the verdict stays.
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.notes.len()), (Call::NoGood, 1), "{v:?}");
+    assert!(v.notes[0].contains("adds 2 and 2` may fail only because of"), "{v:?}");
+    put(&b, "fresh.test.js", "test('new', () => {})\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!(v.failed, ["./first.test.js \u{203a} adds 2 and 2"]);
+}
+
+/// A project whose `npm test` runs these steps. Needs npm and a sandbox, and says so if there is none.
+fn steps_of(script: &str, files: &[(&str, &str)]) -> Option<Bed> {
+    if !std::process::Command::new("npm").arg("-v").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("not tested: npm is not installed");
+        return None;
+    }
+    let package = format!("{{\"name\":\"app\",\"scripts\":{{\"test\":\"{script}\"}}}}");
+    let look = "[ -s dirty ] || exit 0\necho 'a.js is not tidy'\nexit 1\n";
+    let mut all = vec![("package.json", package.as_str()), ("step.sh", STEP), ("look.sh", look)];
+    all.extend(files);
+    let b = bed(&all);
+    put(&b, "readme", "more");
+    let v = judge(&b, "true");
+    if !v.boxed {
+        eprintln!("not tested: no sandbox");
+    }
+    v.boxed.then_some(b)
+}
+
+const THREE: &str = "sh look.sh && sh step.sh one && sh step.sh two";
+
+#[test]
+fn a_step_that_fails_hides_nothing_new_in_the_next_ones() {
+    let Some(b) = steps_of(THREE, &[("dirty", "x"), ("one", ""), ("two", "old\n")]) else { return };
+    // The first step failed all along without naming anything. Nobody can say more.
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, v.failed.len()), (Call::NoCall, 0), "{v:?}");
+    assert_eq!(v.failed_before, ["a.py::old"], "{v:?}");
+    // Now something breaks behind it.
+    put(&b, "one", "new\n");
+    let before = everything(&b.project);
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
+    assert!(v.reason.starts_with("In `sh step.sh one`: "), "{}", v.reason);
+    assert_eq!((v.failed_before.len(), v.check.as_deref()), (1, Some("npm test")), "{v:?}");
+    assert_same(everything(&b.project), before);
+}
+
+#[test]
+fn steps_with_only_old_failures_failed_before() {
+    let Some(b) = steps_of(THREE, &[("dirty", ""), ("one", "a\n"), ("two", "b\n")]) else { return };
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, v.failed_before.len()), (Call::FailedBefore, 2), "{v:?}");
+    // The first step breaks: it passed there.
+    put(&b, "dirty", "x");
+    let v = judge(&b, "npm test");
+    assert!(v.call == Call::NoGood && v.reason.contains("In `sh look.sh`"), "{v:?}");
+}
+
+#[test]
+fn a_script_that_is_no_plain_chain_stays_whole() {
+    let script = "cd . && sh step.sh one && sh step.sh two";
+    let Some(b) = steps_of(script, &[("one", "old\n"), ("two", "")]) else { return };
+    put(&b, "two", "new\n");
+    let v = judge(&b, "npm test");
+    assert!(v.call == Call::NoCall && v.reason.contains("the steps after it did not run"), "{v:?}");
+    // Another script than at the commit has other steps.
+    let Some(b) = steps_of("sh step.sh one && sh step.sh two", &[("one", "old\n"), ("two", "")]) else {
+        return;
+    };
+    let other = "{\"name\":\"app\",\"scripts\":{\"test\":\"sh step.sh one && sh step.sh two && true\"}}";
+    put(&b, "package.json", other);
+    put(&b, "two", "new\n");
+    assert_eq!(judge(&b, "npm test").call, Call::NoCall);
+}

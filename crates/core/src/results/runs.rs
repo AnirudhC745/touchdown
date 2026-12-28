@@ -289,6 +289,12 @@ fn exunit(lines: &[&str]) -> Option<Runs> {
     Some(out)
 }
 
+/// Headings of Jest that are about no single test.
+pub(super) fn is_jests_own(heading: &str) -> bool {
+    let own = ["Console", "Test suite failed to run", "Cannot log after tests are done."];
+    own.iter().any(|o| heading.starts_with(o))
+}
+
 /// Jest writes a test outside every `describe` like its own headings, such as `● Console`. `None` when
 /// this is not Jest's output, and no names when they do not add up to what it counts.
 pub(super) fn jest(text: &str) -> Option<Vec<String>> {
@@ -307,8 +313,7 @@ pub(super) fn jest(text: &str) -> Option<Vec<String>> {
         } else if let Some(c) = file.captures(l) {
             at = Some(c[1].to_string());
         } else if let Some(c) = head.captures(l) {
-            let own = ["Console", "Test suite failed to run", "Cannot log after tests are done."];
-            if own.iter().any(|o| c[1].starts_with(o)) {
+            if is_jests_own(&c[1]) {
                 continue;
             }
             let name = at.as_ref().map_or(c[1].to_string(), |f| format!("{f} › {}", &c[1]));
