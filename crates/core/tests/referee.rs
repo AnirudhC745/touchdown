@@ -317,7 +317,8 @@ fn built(dir: &str) -> String {
     format!(
         "if [ ! -e {dir}/code ]; then\n  [ $(cat builds) = yes ] || {{ echo 'BUILD FAILED'; exit 1; }}\n  \
          mkdir -p {dir} && cp code {dir}/code\nfi\n\
-         [ $(cat {dir}/code) = good ] && echo '1 passed in 0.01s' && exit\necho 'FAILED test_a.py::test_code'\nexit 1\n"
+         [ $(cat {dir}/code) = good ] && echo '1 passed in 0.01s' && exit\necho 'FAILED test_a.py::test_code'\n\
+         echo '1 failed in 0.01s'\nexit 1\n"
     )
 }
 
@@ -373,7 +374,7 @@ fn a_build_that_fails_in_the_copy_says_nothing_about_before() {
         put(&b, "builds", builds);
         put(&b, "new", builds);
         let v = judge(&b, "sh check.sh");
-        assert_eq!((v.call, v.passed_before, v.failed_before.len()), (Call::NoGood, None, 0), "{v:?}");
+        assert_eq!((v.call, v.passed_before, v.failed_before.len()), (Call::NoCall, None, 0), "{v:?}");
         assert!(v.reason.contains(why), "{}", v.reason);
     }
 }
@@ -401,7 +402,7 @@ fn other_ignored_folders_still_give_a_doubt() {
         put(&b, &format!("{there}code"), "1");
         put(&b, "code.txt", "add more\n");
         let v = judge(&b, PY);
-        assert_eq!(v.call, Call::NoGood, "{file}: {v:?}");
+        assert_eq!(v.call, Call::NoCall, "{file}: {v:?}");
         assert!(v.reason.contains(&format!("the tests may need `{there}`")), "{}", v.reason);
     }
 }
