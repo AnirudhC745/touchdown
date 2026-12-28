@@ -220,5 +220,6 @@ mod tests {
         }
         assert!(is_secret_file(Path::new("x/chatgpt.json")));
         assert!(is_secret_file(Path::new("a/.env.local")) && !is_secret_file(Path::new(".env.example")));
+        fs::remove_dir_all(&d).unwrap();
     }
 }

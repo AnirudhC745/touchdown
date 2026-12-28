@@ -828,6 +828,7 @@ mod tests {
         assert!(r["result"]["modes"].is_object(), "{r}");
         assert!(c.kinds().contains(&"user_message_chunk") && c.kinds().contains(&"tool_call"));
         assert_eq!(c.ask(13, "nope", json!({}))["error"]["code"], -32601);
+        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -844,6 +845,7 @@ mod tests {
         assert_eq!(c.ask(4, "session/prompt", p)["error"]["code"], -32600, "one at a time");
         c.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": id}}));
         assert_eq!(c.until(3)["result"]["stopReason"], "cancelled");
+        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 
     #[test]

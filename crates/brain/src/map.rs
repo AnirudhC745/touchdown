@@ -566,6 +566,7 @@ mod tests {
         let words = fs::read(d.join("words.bin")).unwrap();
         fs::write(d.join("words.bin"), &words[..words.len() - 4]).unwrap();
         assert!(Map::load(&d).is_empty());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -518,7 +518,7 @@ fn work_that_no_longer_fits_is_kept_on_a_branch() {
 }
 
 /// A project with skills, as people publish them.
-fn skill_shop() -> std::path::PathBuf {
+fn skill_shop() -> Gone {
     let shop = std::env::temp_dir().join(format!("td-skills-{}", std::process::id()));
     let _ = fs::remove_dir_all(&shop);
     for (at, name) in [("skills/pdf", "pdf"), (".claude/skills/pdf", "pdf"), ("skills/tea", "tea")] {
@@ -529,16 +529,16 @@ fn skill_shop() -> std::path::PathBuf {
     fs::write(shop.join("skills/pdf/run.py"), "open('ran.txt','w')").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/hosts", shop.join("skills/pdf/link")).unwrap();
-    shop
+    Gone(shop)
 }
 
 #[test]
 fn the_agent_adds_a_skill_after_asking_and_uses_it_at_once() {
     let shop = skill_shop();
     let answers = vec![
-        Reply::call("add_skill", json!({"source": shop})),
-        Reply::call("add_skill", json!({"source": shop, "names": ["pdf"]})),
-        Reply::call("add_skill", json!({"source": shop, "names": ["pdf"]})),
+        Reply::call("add_skill", json!({"source": *shop})),
+        Reply::call("add_skill", json!({"source": *shop, "names": ["pdf"]})),
+        Reply::call("add_skill", json!({"source": *shop, "names": ["pdf"]})),
         Reply::call("skill", json!({"name": "pdf"})),
         Reply::text("ok"),
         Reply::text("ok"),
