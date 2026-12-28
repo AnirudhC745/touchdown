@@ -4,21 +4,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.9.2 - 2026-12-28
+
+Please update if you use `touchdown ref` with Python: it could say TOUCHDOWN although the tests of pytest never ran.
+
+`touchdown ref`:
+
+- Python projects that list pytest in a file such as `requirements.txt`, or have tests that only pytest runs, are tested with pytest. Before, `unittest` left these tests out without a word, and could even say TOUCHDOWN if it found others
+- If pytest is not installed, it says so and names the command that installs it. What `unittest` can run is still tested, so a break there is `NO GOOD`, but a pass is not `TOUCHDOWN`. The check in the app does the same
+- On Linux, when tests failed before your change too, a new file that is not in git yet no longer turns that answer into NO CALL. The downloads for Linux could not see when a file was made
+- Without a sandbox, it says how to get one on your system. For Ubuntu 24.04 the two commands are in [The sandbox on Linux](docs/linux.md)
+- After `npx`, the advice names a command that works there: `npx @deepvariance/touchdown` instead of `touchdown`
+- A `venv` folder is used like `.venv`
+- With no tests to run, it no longer says "compared with" a commit
+
+Everything else:
+
 - A key of OpenAI, Anthropic, Google, OpenRouter and others in your shell is no longer overlooked by `touchdown run`. It says which key it found and how to choose a model. `GEMINI_API_KEY` works like `GOOGLE_API_KEY`
 - Adding your own server: if it wants a key, Touchdown asks for it, where it said "Nothing answers". If no models are found at the address, it says so and lets you correct the address
 - A mistyped command such as `touchdown reff` suggests the right one, and `touchdown ref --help` and `touchdown login --help` show only their own help
 - When you leave after a conversation, the line about `touchdown resume` also comes when the price of the model is not known
 - `Ctrl+D` also leaves from a list or a form when nothing is typed
-
-`touchdown ref`, for people who try it for the first time:
-
-- After `npx`, the advice names a command that works there: `npx @deepvariance/touchdown` instead of `touchdown`
-- Python projects that list pytest in a file such as `requirements.txt`, or have tests that only pytest runs, are tested with pytest. Before, `unittest` left these tests out without a word, and could even say TOUCHDOWN if it found others
-- If pytest is not installed, it says so and names the command that installs it. What `unittest` can run is still tested, so a break there is `NO GOOD`, but a pass is not `TOUCHDOWN`. The check in the app does the same
-- A `venv` folder is used like `.venv`
-- Without a sandbox, it says how to get one on your system. For Ubuntu 24.04 the two commands are in [The sandbox on Linux](docs/linux.md)
-- With no tests to run, it no longer says "compared with" a commit
-- On Linux, a new file that is not in git yet no longer always leads to NO CALL. The downloads for Linux could not see when a file was made
 
 ## 0.9.1 - 2026-12-28
 
