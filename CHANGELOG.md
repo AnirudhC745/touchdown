@@ -4,7 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- In PHP projects with installed packages, `composer test` runs the `test` script of `composer.json` before Pest or PHPUnit is started directly. A `test` script that runs something other than tests, such as only `@lint`, is run as well, so change it if that is not wanted
+- In PHP projects, Touchdown uses the `test` script of `composer.json` when the packages are installed. Before, it started Pest or PHPUnit directly and missed the options in that script. Thanks to @jay23606
+- `composer test` counts as running tests and not as a download, and Composer no longer ends it after five minutes
 
 ## 0.10.0 - 2026-12-28
 

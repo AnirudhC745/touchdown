@@ -5026,12 +5026,14 @@ mod tests {
         assert_eq!(b.app.programs.count(), 1);
         b.write("/stop");
         b.key(KeyCode::Enter);
-        b.until(|a| a.programs.count() == 0);
-        std::thread::sleep(Duration::from_millis(100));
-        while let Ok(m) = b.rx.try_recv() {
-            b.app.handle(m);
+        // The word comes when it has really ended, and that may take a moment.
+        let end = Instant::now() + Duration::from_secs(10);
+        while !b.see().contains("Stopped 1") && Instant::now() < end {
+            if let Ok(m) = b.rx.recv_timeout(Duration::from_millis(50)) {
+                b.app.handle(m);
+            }
+            b.app.draw();
         }
-        b.app.draw();
         let s = b.see();
         assert!(s.contains("Stopped 1: sleep 71") && !s.contains("1 running"), "{s}");
         // Leaving ends it too.
