@@ -160,12 +160,27 @@ fn browser(url: &str) -> std::thread::JoinHandle<()> {
     })
 }
 
-fn home() -> Home {
+struct Temp(Home);
+
+impl std::ops::Deref for Temp {
+    type Target = Home;
+    fn deref(&self) -> &Home {
+        &self.0
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0.0);
+    }
+}
+
+fn home() -> Temp {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("td-signin-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    Home(dir)
+    Temp(Home(dir))
 }
 
 fn server(url: &str) -> ServerConfig {
@@ -302,7 +317,7 @@ fn a_refused_token_is_renewed_and_a_dead_one_asks_the_user() {
 fn a_program_the_user_registered() {
     let f = far(Way { registers: false, ..Default::default() });
     let h = home();
-    fs::create_dir_all(&h.0).unwrap();
+    fs::create_dir_all(&h.0.0).unwrap();
     let file = h.path("mcp.json");
     let text = json!({"mcpServers": {"far": {"url": f.url, "oauth":
         {"clientId": "mine", "clientSecret": "${TD_NOT_SET:-shared-secret-9}", "scope": "only this"}}}});

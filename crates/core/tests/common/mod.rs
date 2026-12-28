@@ -35,6 +35,29 @@ impl Ui for Watch {
     }
 }
 
+/// A folder that is gone after the test, also when the test fails.
+pub struct Gone(pub PathBuf);
+
+impl std::ops::Deref for Gone {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        // A save for undo or a server may still be writing.
+        for _ in 0..20 {
+            let _ = fs::remove_dir_all(&self.0);
+            if !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 pub struct Bed {
     pub dir: PathBuf,
     pub project: PathBuf,
@@ -42,6 +65,7 @@ pub struct Bed {
     pub fake: Fake,
     pub ui: Arc<Watch>,
     pub router: Arc<Router>,
+    _gone: Gone,
 }
 
 pub fn git(dir: &PathBuf, args: &[&str]) -> String {
@@ -93,7 +117,8 @@ impl Bed {
         let home = Home(dir.join("home"));
         let fake = Fake::with(script);
         let router = Arc::new(Router::for_test(home.clone(), Config::default(), fake.provider()));
-        Bed { project: project.canonicalize().unwrap(), dir, home, fake, ui: Default::default(), router }
+        let (project, _gone) = (project.canonicalize().unwrap(), Gone(dir.clone()));
+        Bed { project, dir, home, fake, ui: Default::default(), router, _gone }
     }
 
     pub fn script(files: &[(&str, &str)], answers: Vec<Reply>) -> Bed {

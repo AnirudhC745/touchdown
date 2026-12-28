@@ -2,8 +2,9 @@
 
 use crate::Result;
 use crate::agent::WENT_ON;
+use crate::checkpoint::{lock, unlock};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -19,16 +20,28 @@ enum Line {
     },
     Message {
         message: Message,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The user's next request begins here.
     Turn {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The conversation was shortened; it now starts with these.
     Reset {
         messages: Vec<Message>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
+    /// Opened in another window while the first one is still there. What that window writes carries its name.
+    Also {
+        by: String,
+    },
+    /// Opened again in one window that knows everything up to here.
+    Again,
     /// The model from here on. None is the one that every new conversation gets.
     Model {
         model: Option<String>,
@@ -36,6 +49,8 @@ enum Line {
     /// Everything since the start of this turn is forgotten.
     Rewind {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
 }
 
@@ -44,6 +59,8 @@ pub struct Session {
     /// The model that the user chose for this conversation.
     pub(crate) model: Option<String>,
     file: Option<File>,
+    /// Names this window if the conversation was open in another one already.
+    by: Option<String>,
 }
 
 /// The start of one of the user's requests.
@@ -54,43 +71,126 @@ pub struct Point {
 }
 
 /// A conversation as it stands after everything in its file.
+#[derive(Default)]
 struct Replay {
     system: String,
-    messages: Vec<Message>,
-    points: Vec<Point>,
     model: Option<String>,
+    said: Vec<Said>,
+    /// With the window that asked, and how many messages there were.
+    points: Vec<(Point, String, usize)>,
+    /// How many messages there were in all, and how many when each window opened the conversation.
+    count: usize,
+    opened: HashMap<String, usize>,
+    /// The window without a name, which is another one each time.
+    first: usize,
+    /// Several windows wrote here since it was last opened alone.
+    shared: bool,
+}
+
+struct Said {
+    message: Message,
+    window: String,
+    /// Its place among all messages that there ever were.
+    at: usize,
 }
 
 impl Replay {
     fn read(text: &str) -> Replay {
         let lines: Vec<Line> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-        Self::of(&lines)
-    }
-
-    fn of(lines: &[Line]) -> Replay {
-        // Going back means leaving out what was said after the turn began, so find the last such
-        // line first: everything before it is replayed up to that turn.
-        let back = lines.iter().rposition(|l| matches!(l, Line::Rewind { .. }));
-        let (mut r, rest) = match back {
-            Some(at) => {
-                let Line::Rewind { id } = &lines[at] else { unreachable!() };
-                let start =
-                    lines[..at].iter().rposition(|l| matches!(l, Line::Turn { id: i, .. } if i == id));
-                (Self::of(&lines[..start.unwrap_or(at)]), &lines[at + 1..])
-            }
-            None => (Replay { system: String::new(), messages: vec![], points: vec![], model: None }, lines),
-        };
-        for l in rest {
-            match l {
-                Line::Start { system, .. } => r.system = system.clone(),
-                Line::Message { message } => r.messages.push(message.clone()),
-                Line::Turn { id, text } => r.points.push(Point { id: id.clone(), text: text.clone() }),
-                Line::Reset { messages } => r.messages = messages.clone(),
-                Line::Model { model } => r.model = model.clone(),
-                Line::Rewind { .. } => {}
-            }
+        let mut left: Vec<&Line> = lines.iter().collect();
+        // Going back means leaving out what was said after the turn began, so the last such line goes first.
+        while let Some(at) = left.iter().rposition(|l| matches!(l, Line::Rewind { .. })) {
+            let Line::Rewind { id, by } = left[at] else { unreachable!() };
+            let start = left[..at].iter().rposition(|l| matches!(l, Line::Turn { id: i, .. } if i == id));
+            // What another window said since this one opened was never here, so it stays.
+            let opened = left[..at].iter().rposition(|l| match (l, by) {
+                (Line::Also { by: b }, Some(by)) => b == by,
+                (Line::Again, None) => true,
+                _ => false,
+            });
+            let mut n = 0;
+            left.retain(|l| {
+                let stays = match l {
+                    Line::Message { by: b, .. } | Line::Reset { by: b, .. } | Line::Turn { by: b, .. } => {
+                        b != by && opened.is_none_or(|o| n > o)
+                    }
+                    Line::Also { .. } | Line::Again => true,
+                    _ => false,
+                };
+                n += 1;
+                n - 1 != at && (stays || n - 1 > at || start.is_none_or(|s| n - 1 < s))
+            });
+        }
+        let mut r = Replay::default();
+        for l in left {
+            r.add(l);
         }
         r
+    }
+
+    fn add(&mut self, l: &Line) {
+        match l {
+            Line::Start { system, .. } => self.system = system.clone(),
+            Line::Message { message, by } => self.say(message, &self.window(by)),
+            Line::Turn { id, text, by } => {
+                let (window, at) = (self.window(by), self.count);
+                self.points.push((Point { id: id.clone(), text: text.clone() }, window, at));
+            }
+            // What another window said since this one opened is not in its summary, so it stays.
+            Line::Reset { messages, by } => {
+                let w = self.window(by);
+                let (since, old) = (self.since(&w), std::mem::take(&mut self.said));
+                messages.iter().for_each(|m| self.say(m, &w));
+                self.said.extend(old.into_iter().filter(|s| s.window != w && s.at >= since));
+            }
+            Line::Model { model } => self.model = model.clone(),
+            Line::Also { by } => {
+                self.shared = true;
+                self.opened.insert(by.clone(), self.count);
+            }
+            Line::Again => {
+                self.shared = false;
+                self.first += 1;
+                self.opened.insert(self.window(&None), self.count);
+            }
+            Line::Rewind { .. } => {}
+        }
+    }
+
+    fn window(&self, by: &Option<String>) -> String {
+        by.clone().unwrap_or_else(|| format!("#{}", self.first))
+    }
+
+    fn since(&self, window: &str) -> usize {
+        self.opened.get(window).copied().unwrap_or(0)
+    }
+
+    fn say(&mut self, message: &Message, window: &str) {
+        self.shared |= !window.starts_with('#');
+        self.said.push(Said { message: message.clone(), window: window.into(), at: self.count });
+        self.count += 1;
+    }
+
+    /// Whether that window knows what `from` said when there were `at` messages. Without one, all is known.
+    fn knows(&self, window: Option<&str>, from: &str, at: usize) -> bool {
+        window.is_none_or(|w| w == from || at < self.since(w))
+    }
+
+    /// The messages that a window knows. Without one, all.
+    fn messages(&self, window: Option<&str>) -> Vec<Message> {
+        // Two windows at work write in turns, but a call and its result belong together.
+        let mut parts: Vec<(&str, Vec<Message>)> = vec![];
+        for s in self.said.iter().filter(|s| self.knows(window, &s.window, s.at)) {
+            match parts.iter_mut().find(|p| p.0 == s.window) {
+                Some(p) => p.1.push(s.message.clone()),
+                None => parts.push((&s.window, vec![s.message.clone()])),
+            }
+        }
+        let close = |(_, mut p): (_, Vec<Message>)| {
+            close_open_calls(&mut p);
+            p
+        };
+        parts.into_iter().flat_map(close).collect()
     }
 }
 
@@ -104,6 +204,14 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Like no other, also not one from another window.
+fn new_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{nanos}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
 fn path(brain: &Path, id: &str) -> PathBuf {
     brain.join("sessions").join(format!("{id}.jsonl"))
 }
@@ -111,6 +219,12 @@ fn path(brain: &Path, id: &str) -> PathBuf {
 /// The whole file. The last line can be cut off anywhere, also inside a letter.
 fn text(brain: &Path, id: &str) -> std::io::Result<String> {
     fs::read(path(brain, id)).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.let_go();
+    }
 }
 
 impl Session {
@@ -136,13 +250,14 @@ impl Session {
                 Err(e) => return Err(format!("could not save the session: {e}")),
             }
         };
-        let mut s = Session { id, model: None, file: Some(file) };
+        lock(&file, false);
+        let mut s = Session { id, model: None, file: Some(file), by: None };
         s.write(&Line::Start { time, system: system.into() });
         Ok(s)
     }
 
     pub fn unsaved() -> Session {
-        Session { id: String::new(), model: None, file: None }
+        Session { id: String::new(), model: None, file: None, by: None }
     }
 
     fn write(&mut self, line: &Line) {
@@ -153,7 +268,7 @@ impl Session {
     }
 
     pub fn add(&mut self, m: &Message) {
-        self.write(&Line::Message { message: m.clone() });
+        self.write(&Line::Message { message: m.clone(), by: self.by.clone() });
     }
 
     /// Notes the model for the next start, if it is another one than before.
@@ -164,30 +279,48 @@ impl Session {
         }
     }
 
+    /// Whether another window had the conversation open when this one opened it.
+    pub fn is_shared(&self) -> bool {
+        self.by.is_some()
+    }
+
     /// Marks where a request begins and returns its id.
     pub fn turn(&mut self, text: &str) -> String {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static N: AtomicU64 = AtomicU64::new(0);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let id = format!("{nanos}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-        self.write(&Line::Turn { id: id.clone(), text: text.into() });
+        let id = new_name();
+        self.write(&Line::Turn { id: id.clone(), text: text.into(), by: self.by.clone() });
         id
     }
 
     /// Forgets everything since that turn began. Returns what is left.
     pub fn rewind(&mut self, brain: &Path, id: &str) -> Result<Vec<Message>> {
-        if !Self::points(brain, &self.id).iter().any(|p| p.id == id) {
+        if !self.known(brain).iter().any(|p| p.id == id) {
             return Err("That message is not part of this conversation any more.".into());
         }
-        self.write(&Line::Rewind { id: id.into() });
+        self.write(&Line::Rewind { id: id.into(), by: self.by.clone() });
         let r = Self::load(brain, &self.id)?;
+        let messages = r.messages(Some(&r.window(&self.by)));
         self.model = r.model;
-        Ok(r.messages)
+        Ok(messages)
     }
 
     /// The user's requests in a saved conversation, oldest first.
     pub fn points(brain: &Path, id: &str) -> Vec<Point> {
-        text(brain, id).map(|t| Replay::read(&t).points).unwrap_or_default()
+        let all = text(brain, id).map(|t| Replay::read(&t).points).unwrap_or_default();
+        all.into_iter().map(|p| p.0).collect()
+    }
+
+    /// The same without those that were made in another window since this one opened.
+    pub(crate) fn known(&self, brain: &Path) -> Vec<Point> {
+        let Ok(r) = text(brain, &self.id).map(|t| Replay::read(&t)) else { return vec![] };
+        let me = r.window(&self.by);
+        r.points.iter().filter(|(_, w, at)| r.knows(Some(&me), w, *at)).map(|p| p.0.clone()).collect()
+    }
+
+    /// For the same window, which opens the conversation once more.
+    pub(crate) fn let_go(&self) {
+        if let Some(f) = &self.file {
+            unlock(f);
+        }
     }
 
     /// What the user asked for in this project, in any conversation: the oldest first, each text once.
@@ -229,7 +362,7 @@ impl Session {
 
     /// The system prompt and messages of a saved conversation.
     pub fn read(brain: &Path, id: &str) -> Result<(String, Vec<Message>)> {
-        Self::load(brain, id).map(|r| (r.system, r.messages))
+        Self::load(brain, id).map(|r| (r.messages(None), r.system)).map(|(m, s)| (s, m))
     }
 
     fn load(brain: &Path, id: &str) -> Result<Replay> {
@@ -237,18 +370,16 @@ impl Session {
             return Err(format!("`{id}` is not a session id"));
         }
         let text = text(brain, id).map_err(|_| format!("there is no session `{id}` here"))?;
-        let mut r = Replay::read(&text);
-        close_open_calls(&mut r.messages);
-        Ok(r)
+        Ok(Replay::read(&text))
     }
 
     pub fn reset(&mut self, messages: &[Message]) {
-        self.write(&Line::Reset { messages: messages.to_vec() });
+        self.write(&Line::Reset { messages: messages.to_vec(), by: self.by.clone() });
     }
 
     /// Opens a saved session. Returns its original system prompt, so cached prompts stay valid.
     pub fn open(brain: &Path, id: &str) -> Result<(Session, String, Vec<Message>)> {
-        let Replay { system, messages, model, .. } = Self::load(brain, id)?;
+        let shared = Self::load(brain, id)?.shared;
         let at = path(brain, id);
         let mut file = OpenOptions::new().read(true).append(true).open(at).map_err(|e| e.to_string())?;
         // Ends a line that was cut off. The next one would be lost together with it.
@@ -260,7 +391,18 @@ impl Session {
         let _ = crate::config::private_folder(&brain.join("sessions"));
         #[cfg(unix)]
         let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
-        Ok((Session { id: id.into(), model, file: Some(file) }, system, messages))
+        let by = (lock(&file, false) == Some(false)).then(new_name);
+        let mut s = Session { id: id.into(), model: None, file: Some(file), by };
+        // Noted before reading, so that nothing said in between is taken for known.
+        match s.by.clone() {
+            Some(by) => s.write(&Line::Also { by }),
+            None if shared => s.write(&Line::Again),
+            None => {}
+        }
+        let r = Self::load(brain, id)?;
+        let messages = r.messages(None);
+        s.model = r.model;
+        Ok((s, r.system, messages))
     }
 
     /// The one that was used last comes first.
@@ -274,7 +416,7 @@ impl Session {
                 // The first lines are enough. All conversations together can be hundreds of megabytes.
                 let lines = BufReader::new(File::open(e.path()).ok()?).split(b'\n').take(6).flatten();
                 let title = lines.into_iter().find_map(|l| match serde_json::from_slice(&l).ok()? {
-                    Line::Message { message: Message::User { text, .. } } => {
+                    Line::Message { message: Message::User { text, .. }, .. } => {
                         Some(crate::text::one_line(&text, 70))
                     }
                     _ => None,

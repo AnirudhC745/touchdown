@@ -220,6 +220,7 @@ pub struct App<W: Write> {
     router: Arc<Router>,
     tx: mpsc::Sender<Msg>,
     jobs: Option<mpsc::Sender<Job>>,
+    next_model: worker::Next,
     options: Option<Options>,
     /// The start screen; it stays at the top of the conversation.
     opening: Opening,
@@ -284,6 +285,7 @@ impl<W: Write> App<W> {
             router,
             tx,
             jobs: None,
+            next_model: Default::default(),
             options: Some(options),
             opening: Opening::default(),
             cancel: Cancel::default(),
@@ -331,7 +333,8 @@ impl<W: Write> App<W> {
         self.v.root = root.clone();
         self.opening = Opening { place, branch: git::branch(&root), root, short: first.is_some() };
         self.draw();
-        self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), self.tx.clone()));
+        let next = self.next_model.clone();
+        self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), next, self.tx.clone()));
         if let Some(f) = first {
             self.submit(f);
         }
@@ -379,6 +382,11 @@ impl<W: Write> App<W> {
             0 => &self.crew[self.now - 1].view,
             _ => &self.crew[tab - 1].view,
         }
+    }
+
+    /// The conversation on the screen works, or belongs to a helper that is about to start.
+    fn works(&self) -> bool {
+        self.v.busy.is_some() || self.now > 0 && self.crew[self.now - 1].end.is_none()
     }
 
     /// The helpers work now, or their work is being combined.
@@ -694,6 +702,11 @@ impl<W: Write> App<W> {
             Act::Resume(id) => self.send(Job::Resume(id), "Opening"),
             Act::Diff => self.show_changes(""),
             Act::Undo => self.send(Job::Undo, "Undoing"),
+            Act::Show(why) => {
+                self.v.ideas.clear();
+                self.say(&dim(&clean(&why)));
+                self.show_changes("");
+            }
         }
     }
 
@@ -1006,7 +1019,7 @@ impl<W: Write> App<W> {
             Msg::Ready(r) => {
                 self.v.status = r.status.clone();
                 let mut r = r;
-                let history = std::mem::take(&mut r.history);
+                let (history, shared) = (std::mem::take(&mut r.history), r.shared);
                 self.ready = Some(r);
                 self.v.busy = None;
                 self.new_game();
@@ -1015,6 +1028,9 @@ impl<W: Write> App<W> {
                     self.screen.clear();
                     self.replay(&history);
                     self.say(&dim("The conversation goes on here."));
+                    if shared {
+                        self.say(&dim(touchdown_core::agent::SHARED));
+                    }
                 }
                 for t in std::mem::take(&mut self.waiting) {
                     self.submit(t);
@@ -1031,6 +1047,7 @@ impl<W: Write> App<W> {
                     }
                 }
             }
+            Msg::Cut(c) => self.cut_short(c),
             Msg::Asked(texts) => self.input.add_older(texts.iter().map(|t| typed(t)).collect()),
             Msg::Tested(ok, ideas) => {
                 self.call(if ok { "done, the check passes" } else { "the check still fails" }, 30);
@@ -1430,6 +1447,55 @@ impl<W: Write> App<W> {
         self.say(&if ok { dim(&words) } else { red(&words) });
     }
 
+    /// One offer about work that was cut off: on the start screen in the list, else as a line.
+    fn cut_short(&mut self, c: touchdown_core::checkpoint::CutShort) {
+        let title = clean(&c.title);
+        let some = |f: &[String]| {
+            let more = f.len().saturating_sub(3);
+            let names = f[..f.len() - more].iter().map(|f| clean(f)).collect::<Vec<_>>().join(", ");
+            if more > 0 { format!("{names} and {more} more") } else { names }
+        };
+        let start = self.v.busy.is_none() && self.screen.is_empty() && !self.opening.short;
+        if c.sure {
+            if !start {
+                let stay = match c.stay.is_empty() {
+                    true => String::new(),
+                    false => format!(" These stay, because they may be yours: {}.", some(&c.stay)),
+                };
+                let files = some(&c.files);
+                return self.say(&dim(&format!(
+                    "The work on \"{title}\" was cut off. /undo takes back what it did in {files}.{stay}"
+                )));
+            }
+            let n = c.files.len();
+            let what = if n == 1 { "1 file".into() } else { format!("{n} files") };
+            let stay = if c.stay.is_empty() { "" } else { ", the rest stays" };
+            return self.offer_last(Idea {
+                note: format!("was cut off · {what}{stay}"),
+                ..Idea::new(format!("Take back: {title}"), Act::Undo)
+            });
+        }
+        let root = self.opening.root.clone();
+        self.v.files.since(&root, c.old);
+        let why = format!(
+            "The work on \"{title}\" was cut off. Your own changes since then may be among these, so nothing was taken back."
+        );
+        if !start {
+            return self.say(&dim(&format!("{why} /diff shows them.")));
+        }
+        self.offer_last(Idea {
+            note: "was cut off".into(),
+            ..Idea::new(format!("Show what changed: {title}"), Act::Show(why))
+        });
+    }
+
+    /// The list on the start screen has three places. Enter alone never takes this one.
+    fn offer_last(&mut self, idea: Idea) {
+        self.v.ideas.truncate(2);
+        self.v.ideas.push(idea);
+        self.v.chosen = self.v.chosen.map(|c| c.min(self.v.ideas.len() - 1).min(1));
+    }
+
     // ---- commands ---------------------------------------------------------------------------
 
     fn send(&mut self, job: Job, activity: &str) {
@@ -1523,7 +1589,7 @@ impl<W: Write> App<W> {
         }
         let while_busy = matches!(
             name,
-            "help" | "cost" | "mode" | "effort" | "skills" | "brain" | "btw" | "context" | "diff"
+            "help" | "cost" | "model" | "mode" | "effort" | "skills" | "brain" | "btw" | "context" | "diff"
         );
         if self.v.busy.is_some() && !while_busy {
             return self.say(&dim("Wait for the current work, or press Esc to stop it."));
@@ -2070,7 +2136,19 @@ impl<W: Write> App<W> {
                 }
                 self.router.config.write().unwrap().model = name.into();
             }
-            return self.send(Job::Model(name.into()), "Switching");
+            if self.v.busy.is_none() {
+                return self.send(Job::Model(name.into()), "Switching");
+            }
+            return match self.router.target(name, touchdown_core::router::Level::Balanced) {
+                Ok(t) => {
+                    *self.next_model.lock().unwrap() = Some(name.into());
+                    let new = clean(touchdown_core::agent::short(&t.name()));
+                    self.say(&dim(&format!(
+                        "Using {new} from the next message. This work ends as it began."
+                    )));
+                }
+                Err(e) => self.say(&red(&clean(&e))),
+            };
         };
         let set = |c: &mut Config| {
             if let Some((slot, _)) = c.presets.slot(kind, &id) {
@@ -2277,7 +2355,7 @@ impl<W: Write> App<W> {
                 self.go((self.now + step) % n);
             }
             KeyCode::BackTab => self.set_mode(worker::next_mode(self.mode)),
-            KeyCode::Esc if self.v.busy.is_some() => self.stop(),
+            KeyCode::Esc if self.works() => self.stop(),
             KeyCode::Esc if !self.input.text.is_empty() => self.input.set(""),
             KeyCode::Esc if self.now > 0 => self.go(0),
             KeyCode::Esc if self.ready.is_some() => match self.back.take() {
@@ -2311,7 +2389,7 @@ impl<W: Write> App<W> {
             let _ = a.reply.send(Answer::No(None));
             self.stop();
         } else if self.picker.take().is_some() || self.form.take().is_some() {
-        } else if self.v.busy.is_some() {
+        } else if self.works() {
             self.stop();
         } else if !self.input.text.is_empty() {
             self.input.set("");
@@ -2908,8 +2986,31 @@ mod tests {
         rx: mpsc::Receiver<Msg>,
         out: Shared,
         term: vt100::Parser,
-        dir: std::path::PathBuf,
+        dir: Dir,
         fake: Fake,
+    }
+
+    /// A folder that is gone when the last one lets go of it, also when the test fails.
+    #[derive(Clone)]
+    struct Dir(Arc<Gone>);
+    struct Gone(std::path::PathBuf);
+    impl std::ops::Deref for Dir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0.0
+        }
+    }
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            // The agent has a thread of its own, which may still be writing its last line.
+            for _ in 0..20 {
+                let _ = std::fs::remove_dir_all(&self.0);
+                std::thread::sleep(Duration::from_millis(5));
+                if !self.0.exists() {
+                    return;
+                }
+            }
+        }
     }
 
     impl Bed {
@@ -2926,20 +3027,14 @@ mod tests {
             let dir = Bed::folder(name);
             Bed::open(dir, Fake::new(answers), mode, check, (cols, rows))
         }
-        fn folder(name: &str) -> std::path::PathBuf {
+        fn folder(name: &str) -> Dir {
             let dir = std::env::temp_dir().join(format!("td-tui-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("app")).unwrap();
             std::fs::write(dir.join("app/a.txt"), "x\n").unwrap();
-            dir
+            Dir(Arc::new(Gone(dir)))
         }
-        fn open(
-            dir: std::path::PathBuf,
-            fake: Fake,
-            mode: Mode,
-            check: Option<&str>,
-            (cols, rows): (u16, u16),
-        ) -> Bed {
+        fn open(dir: Dir, fake: Fake, mode: Mode, check: Option<&str>, (cols, rows): (u16, u16)) -> Bed {
             let router =
                 Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), fake.provider()));
             let (tx, rx) = mpsc::channel();
@@ -3346,7 +3441,7 @@ mod tests {
             let o = |short| Opening {
                 place: "/a/very/long/path/".repeat(9),
                 branch: Some("main".into()),
-                root: b.dir.clone(),
+                root: b.dir.to_path_buf(),
                 short,
             };
             assert!(b.app.opening(&o(true)).is_empty());
@@ -3478,6 +3573,36 @@ mod tests {
                 b.app.draw();
             });
         }
+    }
+
+    #[test]
+    fn a_helper_that_has_not_started_can_be_stopped() {
+        let mut b = Bed::new("early", vec![], Mode::Auto);
+        let who = |name: &str| touchdown_core::ui::Member {
+            name: name.into(),
+            task: name.into(),
+            root: b.dir.to_path_buf(),
+            inbox: Default::default(),
+            cancel: Cancel::default(),
+        };
+        let (one, two, three) = (who("one"), who("two"), who("three"));
+        let stopped = (one.cancel.clone(), two.cancel.clone());
+        let third = three.cancel.clone();
+        b.app.handle(Msg::Agent(Event::Crew(vec![one, two, three])));
+        b.app.handle(Msg::Agent(Event::MemberEnd(0, true, "finished".into())));
+        // Nothing was heard of the other two yet.
+        b.key(KeyCode::Left);
+        b.app.handle(Msg::Term(Term::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))));
+        assert!(b.app.now == 3 && third.is_stopped() && b.app.leaving.is_none());
+        b.key(KeyCode::Left);
+        assert_eq!((b.app.now, b.app.v.busy), (2, None));
+        b.key(KeyCode::Esc);
+        assert!(stopped.1.is_stopped() && !stopped.0.is_stopped());
+        assert_eq!(b.app.now, 2);
+        // One that ended has nothing to stop, so Esc leaves it.
+        b.key(KeyCode::Left);
+        b.key(KeyCode::Esc);
+        assert!(b.app.now == 0 && !stopped.0.is_stopped());
     }
 
     /// Every line must fit: the terminal does not wrap, so what is too long is lost or lands elsewhere.
@@ -4065,7 +4190,155 @@ mod tests {
         b.app.leave();
         b.app.wait_for_the_end(&b.rx);
         assert!(!lock.exists());
-        std::fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    /// What a killed program leaves: the agent changed a.txt, and wrote down that it would.
+    fn killed(b: &Bed) {
+        let store = std::fs::read_dir(b.dir.join("home/undo")).unwrap().flatten().next().unwrap().path();
+        let notes = std::fs::read_dir(store.join("undo.git")).unwrap().flatten();
+        let notes = notes.map(|e| e.path()).find(|p| p.to_string_lossy().contains("window-")).unwrap();
+        std::fs::copy(&notes, store.join("undo.git/window-1-0.txt")).unwrap();
+    }
+
+    #[test]
+    fn offers_to_take_back_what_was_cut_off() {
+        let edit = || Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}));
+        let slow = || Reply::call("shell", json!({"command": "sleep 5"}));
+        let again = |dir: &Dir, resume: bool| {
+            let fake = Fake::new(vec![]);
+            let router =
+                Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), fake.provider()));
+            let ((tx, rx), out) = (mpsc::channel(), Shared::default());
+            let mut o = Options::new(dir.join("app"));
+            if resume {
+                o.resume = Some(Session::list(&dir.join("app/.brain"))[0].id.clone());
+            }
+            let mut app = App::new(out.clone(), (90, 30), router, o, tx);
+            app.start(None);
+            let term = vt100::Parser::new(size(30), size(90), 500);
+            Bed { app, rx, out, term, dir: dir.clone(), fake }
+        };
+        for (own, resume) in [(false, false), (true, false), (false, true), (true, true)] {
+            let name = format!("cut-{own}-{resume}");
+            let mut b = Bed::new(&name, vec![edit(), slow()], Mode::Auto);
+            b.write("fix it");
+            b.key(KeyCode::Enter);
+            b.until(|a| a.v.running.iter().any(|r| r.title.contains("sleep")));
+            killed(&b);
+            let file = b.dir.join("app/a.txt");
+            b.app.leave();
+            b.app.wait_for_the_end(&b.rx);
+            let turns = std::fs::read_dir(b.dir.join("home/undo")).unwrap().flatten().next().unwrap().path();
+            std::fs::remove_file(turns.join("undo.git/turns.jsonl")).unwrap();
+            let dir = b.dir.clone();
+            drop(b);
+            if own {
+                std::fs::write(&file, "y and mine\n").unwrap();
+            }
+            let mut b = again(&dir, resume);
+            let mut s = String::new();
+            for _ in 0..200 {
+                if s.contains("cut off") {
+                    break;
+                }
+                if let Ok(m) = b.rx.recv_timeout(Duration::from_millis(50)) {
+                    b.app.handle(m);
+                }
+                b.app.draw();
+                s = b.see();
+            }
+            assert_eq!(s.matches("cut off").count(), 1, "{s}");
+            match (own, resume) {
+                (false, false) => {
+                    assert!(s.contains("Take back: fix it") && s.contains("was cut off · 1 file"), "{s}");
+                    // Enter alone does something else.
+                    assert_eq!(b.app.v.chosen, Some(0));
+                    let i = b.app.v.ideas.iter().position(|i| i.act == Act::Undo).unwrap();
+                    assert!(i > 0);
+                    (0..i).for_each(|_| b.key(KeyCode::Down));
+                    b.key(KeyCode::Enter);
+                    b.until(|a| a.v.busy.is_none());
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x\n");
+                }
+                (true, false) => {
+                    assert!(s.contains("Show what changed: fix it"), "{s}");
+                    let i = b.app.v.ideas.iter().position(|i| matches!(i.act, Act::Show(_))).unwrap();
+                    (0..i).for_each(|_| b.key(KeyCode::Down));
+                    b.key(KeyCode::Enter);
+                    b.app.draw();
+                    let s = b.see();
+                    assert!(s.contains("nothing was taken back") && s.contains("+ y and mine"), "{s}");
+                }
+                (false, true) => assert!(s.contains("/undo takes back what it did in a.txt."), "{s}"),
+                (true, true) => assert!(s.contains("nothing was taken back. /diff shows them"), "{s}"),
+            }
+            if own {
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "y and mine\n");
+            }
+            drop(b);
+            // Offered once.
+            let mut b = again(&dir, resume);
+            b.until(|a| a.ready.is_some() && (resume || !a.v.ideas.is_empty()));
+            std::thread::sleep(Duration::from_millis(300));
+            while let Ok(m) = b.rx.try_recv() {
+                b.app.handle(m);
+            }
+            b.app.draw();
+            assert!(!b.see().contains("cut off"));
+        }
+    }
+
+    #[test]
+    fn a_model_chosen_while_it_works_takes_the_next_message() {
+        let mut n = 0;
+        // A slow model, not a slow command: without a sandbox a command would need a yes.
+        let fake = Fake::with(move |_| {
+            n += 1;
+            if n > 1 {
+                return Reply::text("ok");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            Reply::call("read_file", json!({"path": "a.txt"}))
+        });
+        let mut b = Bed::open(Bed::folder("next"), fake, Mode::Auto, None, (70, 30));
+        b.write("go");
+        b.key(KeyCode::Enter);
+        let end = Instant::now() + Duration::from_secs(10);
+        while b.fake.chats().is_empty() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for (m, said) in [("nonsense", "no model matches"), ("t/best", "Using best from the next message.")] {
+            b.write(&format!("/model {m}"));
+            b.key(KeyCode::Enter);
+            b.app.draw();
+            let s = b.see();
+            assert!(s.contains(said) && b.app.v.busy.is_some(), "{s}");
+        }
+        b.until(|a| a.v.busy.is_none());
+        b.write("next");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let used: Vec<String> =
+            b.fake.chats().iter().map(|c| c["model"].as_str().unwrap().to_string()).collect();
+        assert_eq!(used, ["t/balanced", "t/balanced", "t/best"]);
+        assert_eq!(b.app.v.status.choice, "t/best");
+    }
+
+    #[test]
+    fn says_that_another_window_has_the_conversation() {
+        let mut b = Bed::new("shared", vec![], Mode::Auto);
+        b.write("hello");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let mut two = Bed::open(b.dir.clone(), Fake::new(vec![]), Mode::Auto, None, (70, 30));
+        two.write("/resume");
+        two.key(KeyCode::Enter);
+        two.key(KeyCode::Enter);
+        two.until(|a| a.v.busy.is_none() && a.picker.is_none());
+        two.app.draw();
+        let s = two.see();
+        assert!(s.matches("also open in another window").count() == 1, "{s}");
     }
 
     #[test]
@@ -4118,7 +4391,8 @@ mod tests {
             assert!(s.contains(if good { "TensorFactory is ready" } else { "not accepted" }), "{s}");
             assert_eq!(std::fs::read_to_string(&saved).unwrap_or_default().contains(key), good);
         }
-        // The same conversation goes on, also with a provider of one's own.
+        // The same conversation goes on, also with a provider of one's own. It is not another window.
+        assert!(!b.app.ready.as_ref().unwrap().shared);
         enter(&mut b, "and now?");
         b.until(|a| a.v.busy.is_none());
         let s = b.see();

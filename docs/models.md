@@ -1,6 +1,6 @@
 # Models and providers
 
-`touchdown models` lists every model with its price. In the app, `/model` switches at any time and keeps the conversation.
+`touchdown models` lists every model with its price. In the app, `/model` switches at any time and keeps the conversation. While the agent works, the new model takes over with your next message.
 
 | Choice | Use it for |
 |---|---|

@@ -12,6 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - "Keep trying" and `/continue` run the check again, so work that still fails is never called done
 - After an undo the panel no longer shows the old test result
 - `touchdown ref`: with an npm script like `lint && test`, a step that fails no longer hides the next ones. And when a new failure may come only from the sandbox, a note says so
+- If Touchdown is killed or the power goes in the middle of the work, the next start offers to take back what it had changed. Changes that may be yours are only shown
+- A conversation that is open in two windows says so, and neither window can drop what the other one said
+- `/model` works while the agent does: the new model takes over with your next message
+- `touchdown run` and `touchdown parallel` clean up when another program asks them to end, as on Ctrl+C
+- If Touchdown is killed, crashes or its terminal closes, the commands, hooks and tool servers it started end with it. Closing a tool server also ends what it started
+- A helper that has not started yet can be stopped with Esc or Ctrl+C
 
 ## 0.8.0 - 2026-12-28
 

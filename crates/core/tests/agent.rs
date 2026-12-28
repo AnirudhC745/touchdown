@@ -2113,3 +2113,96 @@ fn the_conversation_used_last_comes_first() {
     used(&ids[1], 100);
     assert_eq!(Session::list(&dir).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ids);
 }
+
+fn words(m: &[Message]) -> Vec<String> {
+    let text = |m: &Message| match m {
+        Message::User { text, .. } | Message::Assistant { text, .. } | Message::Tool { text, .. } => {
+            text.lines().last().unwrap_or("").to_string()
+        }
+    };
+    m.iter().map(text).collect()
+}
+
+fn notices(b: &Bed) -> Vec<String> {
+    let all = b.ui.events.lock().unwrap();
+    all.iter().filter_map(|e| if let Event::Notice(t) = e { Some(t.clone()) } else { None }).collect()
+}
+
+#[test]
+fn two_windows_in_one_conversation_lose_nothing() {
+    let answer = |v: &Value| match v["messages"].to_string().contains("Summarise") {
+        true => Reply::text("SUMMARY"),
+        false => Reply::text(&format!("to {}", v["messages"].as_array().unwrap().len())),
+    };
+    let b = Bed::new(&[("a.txt", "x")], answer);
+    let mut one = b.agent();
+    one.turn("first").unwrap();
+    let id = one.session_id().to_string();
+    let open = || b.agent_with(|o| o.resume = Some(id.clone()));
+    let seen = |a: &Agent| format!("{:?}", a.history());
+    assert!(notices(&b).is_empty());
+    let mut two = open();
+    let said = notices(&b);
+    assert!(said.len() == 1 && said[0].contains("also open in another window"), "{said:?}");
+    two.turn("from two").unwrap();
+    one.turn("from one").unwrap();
+    // Each shortens what it knows.
+    let t = one.target().unwrap();
+    one.shorten(&t).unwrap();
+    two.turn("two again").unwrap();
+    two.shorten(&t).unwrap();
+    one.turn("one again").unwrap();
+    two.turn("late word").unwrap();
+    // Going back in one leaves the other alone, and offers only what was said here.
+    let points: Vec<String> = one.points().into_iter().map(|p| p.text).collect();
+    assert_eq!(points, ["first", "from one", "one again"]);
+    let last = one.points()[2].id.clone();
+    one.rewind(&last, false).unwrap();
+    assert!(!seen(&one).contains("two") && seen(&one).contains("from one"), "{}", seen(&one));
+    drop((one, two));
+    let all = open();
+    assert_eq!(notices(&b).iter().filter(|n| n.contains("also open")).count(), 1);
+    let text = seen(&all);
+    for said in ["from two", "from one", "two again", "late word"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert!(!text.contains("one again"), "{text}");
+    // Alone again it knows everything, so shortening leaves nothing of it behind.
+    let mut all = all;
+    let n = all.history().len();
+    all.shorten(&t).unwrap();
+    assert!(all.history().len() < n);
+    let after = all.history().to_vec();
+    drop(all);
+    assert_eq!(words(open().history()), words(&after));
+}
+
+#[test]
+fn work_of_two_windows_does_not_mix() {
+    let b = Bed::script(&[("a.txt", "x")], vec![]);
+    let brain = b.project.join(".brain");
+    b.agent().turn("hello").unwrap();
+    let id = Session::list(&brain)[0].id.clone();
+    let (mut one, _, old) = Session::open(&brain, &id).unwrap();
+    let (mut two, _, _) = Session::open(&brain, &id).unwrap();
+    let call = |id: &str| Message::Assistant {
+        text: String::new(),
+        reasoning: String::new(),
+        thinking: vec![],
+        calls: vec![touchdown_models::ToolCall {
+            id: id.into(),
+            name: "shell".into(),
+            arguments: "{}".into(),
+        }],
+    };
+    let result = |id: &str| Message::Tool { id: id.into(), name: "shell".into(), text: id.into() };
+    one.add(&call("1"));
+    two.add(&call("2"));
+    one.add(&result("1"));
+    drop((one, two));
+    let (_, now) = Session::read(&brain, &id).unwrap();
+    // Every call is followed by its result, as every API demands. The second one never came.
+    let stopped =
+        Message::Tool { id: "2".into(), name: "shell".into(), text: "Stopped before it finished.".into() };
+    assert_eq!(now[old.len()..], [call("1"), result("1"), call("2"), stopped]);
+}

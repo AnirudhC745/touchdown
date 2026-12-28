@@ -1,7 +1,7 @@
 //! Runs a program with a time limit and bounded output.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use touchdown_models::Cancel;
@@ -61,6 +61,49 @@ impl Kept {
     }
 }
 
+/// A program and everything that it starts, in a process group of its own.
+///
+/// The group belongs to a small watcher, which waits on a pipe that only this program holds open. If this
+/// program is killed or crashes, the pipe closes, and the watcher ends the group it is in. That can be no
+/// other one: as long as the watcher is there, and until it is waited for here, nobody else gets its number.
+pub(crate) struct Group {
+    watcher: Child,
+    _open: std::io::PipeWriter,
+}
+
+/// Commands sometimes end their own group politely, and that must not end the watcher first.
+const WATCH: &str = "trap '' HUP INT QUIT TERM USR1 USR2; read -r _; kill -9 0";
+
+impl Group {
+    pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<(Child, Group)> {
+        let (closed, _open) = std::io::pipe()?;
+        let mut w = Command::new("/bin/sh");
+        w.args(["-c", WATCH]).env_clear().current_dir("/");
+        w.stdin(closed).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut w, 0);
+        let group = Group { watcher: w.spawn()?, _open };
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(cmd, group.watcher.id() as i32);
+        Ok((cmd.spawn()?, group))
+    }
+
+    fn stop(&self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::killpg(self.watcher.id() as i32, libc::SIGKILL);
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.watcher.kill();
+        let _ = self.watcher.wait();
+    }
+}
+
 /// Runs `cmd` in its own process group, so stopping it also stops what it started.
 pub fn run(
     mut cmd: Command,
@@ -73,9 +116,7 @@ pub fn run(
     let (mut reader, writer) = std::io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn()?;
+    let (mut child, group) = Group::spawn(&mut cmd)?;
     // Holds the write end of the pipe; the reader would never finish otherwise.
     drop(cmd);
     if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
@@ -98,7 +139,7 @@ pub fn run(
         }
         timed_out = started.elapsed() > timeout;
         if timed_out || cancel.is_stopped() {
-            stop(child.id());
+            group.stop();
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -122,19 +163,10 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(2));
     }
     // Also when nothing holds the pipe: a program that writes to a file would go on unseen.
-    stop(child.id());
+    drop(group);
     let kept = std::mem::take(&mut *kept.lock().unwrap());
     let whole = (!kept.more).then(|| String::from_utf8_lossy(&kept.whole).into_owned());
     Ok(Output { text: kept.text(), whole, code, timed_out, took: started.elapsed() })
-}
-
-fn stop(group: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::killpg(group as i32, libc::SIGKILL);
-    }
-    #[cfg(not(unix))]
-    let _ = group;
 }
 
 /// Removes colours and progress-bar rewrites, which only cost tokens.
@@ -166,6 +198,56 @@ mod tests {
         let mut c = Command::new("sh");
         c.args(["-c", s]);
         run(c, None, Duration::from_millis(ms), &Cancel::default(), &mut |_| {}).unwrap()
+    }
+
+    fn there(pid: &str) -> bool {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        // One that ended but was not waited for yet is gone as well.
+        !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
+    }
+
+    #[test]
+    fn commands_end_with_this_program_and_nothing_else_does() {
+        use std::io::BufRead;
+        // Not ours: a group of its own, as anything else on this computer.
+        let mut other = Command::new("sleep");
+        std::os::unix::process::CommandExt::process_group(&mut other, 0);
+        let mut other = other.arg("30").spawn().unwrap();
+        let start = |line: &str| {
+            let mut c = Command::new("sh");
+            let (mut child, group) = Group::spawn(c.args(["-c", line]).stdout(Stdio::piped())).unwrap();
+            let mut pids = String::new();
+            std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut pids).unwrap();
+            let mut pids: Vec<String> = pids.split_whitespace().map(String::from).collect();
+            pids.push(child.id().to_string());
+            (child, group, pids)
+        };
+        // It ignores a polite request, also from the command itself, and so does what it started.
+        let line = "trap '' HUP TERM; sleep 30 & a=$!; (trap '' TERM; exec sleep 30) & sleep 0.3; kill 0; echo $a $!; wait";
+        let (mut child, mut group, pids) = start(line);
+        assert_eq!((pids.len(), there(&pids[1]), there(&pids[2])), (3, true, true));
+        assert!(group.watcher.try_wait().unwrap().is_none());
+        // What the system does when this program is gone, however it went: it closes the pipe.
+        group._open = std::io::pipe().unwrap().1;
+        let end = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() || pids.iter().any(|p| there(p)) {
+            assert!(Instant::now() < end, "{pids:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Until the watcher is waited for, its number belongs to nobody else.
+        let id = group.watcher.id().to_string();
+        let o = Command::new("ps").args(["-o", "pid=", "-p", &id]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), id);
+        drop(group);
+        // Without an accident everything ends with the group, the watcher too.
+        let (mut child, group, pids) = start("sleep 30 & echo $!; wait");
+        let id = group.watcher.id().to_string();
+        drop(group);
+        child.wait().unwrap();
+        assert!(!there(&id) && pids.iter().all(|p| !there(p)));
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

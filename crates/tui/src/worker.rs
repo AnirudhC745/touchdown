@@ -5,6 +5,7 @@ use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
+use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort};
 use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::fetch::Found;
 use touchdown_core::ideas::{Facts, Idea};
@@ -41,6 +42,8 @@ pub enum Msg {
     Cleared,
     /// The last changes were taken back, or why not.
     Undone(Result<String, String>),
+    /// The last turn before this start was cut off, and this is what it left.
+    Cut(CutShort),
     /// Went back to an earlier message: what is left, what to say about it, and whether files changed.
     Back(Vec<Message>, String, bool),
     /// The window is gone, or the computer is shutting down.
@@ -66,7 +69,12 @@ pub struct Ready {
     pub files: Vec<String>,
     /// Messages of a conversation that goes on.
     pub history: Vec<Message>,
+    /// Another window has the same conversation open.
+    pub shared: bool,
 }
+
+/// A model that was chosen while the agent worked. It takes over with the next message.
+pub type Next = Arc<Mutex<Option<String>>>;
 
 pub enum Job {
     Turn(String),
@@ -152,6 +160,7 @@ fn ready(a: &Agent) -> Ready {
         sessions: Session::list(brain.dir()).into_iter().filter(|s| s.id != a.session_id()).collect(),
         files: brain.map().paths().map(String::from).collect(),
         history: a.history().to_vec(),
+        shared: a.is_shared(),
     }
 }
 
@@ -163,15 +172,40 @@ fn facts(a: &Agent) -> Facts {
 }
 
 /// Works out what to suggest. Git may take a moment in a big project, so nobody waits for it.
-fn offer(a: &Agent, tx: &mpsc::Sender<Msg>) {
-    let (f, tx) = (facts(a), tx.clone());
+fn offer(a: &Agent, tx: &mpsc::Sender<Msg>, cut: Vec<Cut>) {
+    let (f, tx, undo) = (facts(a), tx.clone(), a.tools.undo.clone());
     std::thread::spawn(move || {
         let ideas = f.ideas();
         let _ = tx.send(Msg::Ideas(ideas, f.last.filter(|_| !f.stale)));
+        if let Some(c) = undo.and_then(|u| newest(&u, cut)) {
+            let _ = tx.send(Msg::Cut(c));
+        }
     });
 }
 
-pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<Msg>) -> mpsc::Sender<Job> {
+/// Of several turns that were cut off, only the last one is worth a word. `undo` reaches the others too.
+fn newest(undo: &Checkpoints, cut: Vec<Cut>) -> Option<CutShort> {
+    let last = cut.len().saturating_sub(1);
+    let all = cut.into_iter().enumerate();
+    let seen = all.map(|(i, c)| undo.look_at(c, i < last, &Cancel::default()).ok().flatten());
+    seen.last().flatten()
+}
+
+/// The model that was chosen meanwhile takes over.
+fn switch(agent: &mut Agent, next: &Next, tx: &mpsc::Sender<Msg>) {
+    if let Some(m) = next.lock().unwrap().take() {
+        agent.choice = m;
+        let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
+    }
+}
+
+pub fn spawn(
+    router: Arc<Router>,
+    o: Options,
+    cancel: Cancel,
+    next: Next,
+    tx: mpsc::Sender<Msg>,
+) -> mpsc::Sender<Job> {
     let (jobs, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let link = Arc::new(Link(tx.clone()));
@@ -183,14 +217,17 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                 return;
             }
         };
+        // Taken before the first message, so that no other turn looks at them.
+        let cut = agent.tools.undo.as_ref().map_or(vec![], |u| u.cut());
         let _ = tx.send(Msg::Ready(ready(&agent)));
-        offer(&agent, &tx);
+        offer(&agent, &tx, cut);
         // On its own, because years of conversations take a moment to read.
         let (brain, asked) = (agent.tools.brain.lock().unwrap().dir().to_path_buf(), tx.clone());
         std::thread::spawn(move || drop(asked.send(Msg::Asked(Session::asked(&brain)))));
         for job in rx {
             let answer = match job {
                 job @ (Job::Turn(_) | Job::GoOn) => {
+                    switch(&mut agent, &next, &tx);
                     let mut r = match &job {
                         Job::Turn(text) => agent.turn(text),
                         _ => agent.go_on(),
@@ -203,11 +240,14 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                             break;
                         }
                         let _ = tx.send(Msg::Agent(Event::Steered(late.join("\n"))));
+                        switch(&mut agent, &next, &tx);
                         r = agent.turn(&late.join("\n"));
                     }
+                    switch(&mut agent, &next, &tx);
                     Msg::Done(r, agent.changed.clone())
                 }
                 Job::Model(m) => {
+                    *next.lock().unwrap() = None;
                     let old = std::mem::replace(&mut agent.choice, m);
                     match agent.target() {
                         Ok(_) => {
@@ -243,6 +283,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                             ..Options::new(&dir)
                         };
                         if save {
+                            agent.let_go();
                             match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
                                 Ok(mut new) => {
                                     new.choice = agent.choice.clone();
@@ -268,7 +309,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                 Job::Clear => match agent.clear() {
                     Ok(()) => {
                         let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
-                        offer(&agent, &tx);
+                        offer(&agent, &tx, vec![]);
                         Msg::Cleared
                     }
                     Err(e) => Msg::Say(Err(e)),

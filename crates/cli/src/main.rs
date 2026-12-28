@@ -201,6 +201,16 @@ fn start(raw: Vec<String>) -> Res {
             let folder =
                 home.path("undo").join(touchdown_core::trust::fingerprint_text(&root.to_string_lossy()));
             let c = touchdown_core::checkpoint::Checkpoints::open(&root, &folder).ok_or("Undo needs git.")?;
+            for cut in c.cut() {
+                let Some(s) = c.look_at(cut, false, &Cancel::default())?.filter(|s| !s.sure) else {
+                    continue;
+                };
+                return Err(format!(
+                    "Nothing was undone. The work on \"{}\" was cut off, and your own changes since then may be among these: {}. Look at them first. Another `touchdown undo` takes back the turn before.",
+                    clean(&s.title),
+                    clean(&s.old.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", "))
+                ));
+            }
             let (title, files) = c.undo()?;
             println!("Undid \"{}\": {}", clean(&title), clean(&files.join(", ")));
             println!("{}", dim("Files that git ignores are not covered."));
@@ -465,8 +475,9 @@ fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
     Ok(ExitCode::from(v.call.code()))
 }
 
-fn stop_on_ctrl_c(cancel: &Cancel) {
-    stop_on(cancel, &[libc::SIGINT]);
+/// Also when another program asks this one to end. A closed window does not count, for `nohup`.
+fn stop_when_asked(cancel: &Cancel) {
+    stop_on(cancel, &[libc::SIGINT, libc::SIGTERM]);
 }
 
 fn stop_on(cancel: &Cancel, signals: &[i32]) {
@@ -522,7 +533,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
     let lines = Arc::new(json::Json::default());
     let ui: Arc<dyn Ui> = if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"))) };
     let cancel = Cancel::default();
-    stop_on_ctrl_c(&cancel);
+    stop_when_asked(&cancel);
     let mut agent = Agent::new(router, ui, cancel, o)?;
     if as_json {
         json::start(&agent.status(), agent.root());
@@ -595,7 +606,7 @@ fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
     }
     signed_in(&router)?;
     let cancel = Cancel::default();
-    stop_on_ctrl_c(&cancel);
+    stop_when_asked(&cancel);
     let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::default())) };
     let r = parallel::run(router.clone(), &ui, &cancel, dir, goals)?;
     println!();
@@ -676,7 +687,7 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         return Err("Nothing was made.".into());
     }
     let cancel = Cancel::default();
-    stop_on_ctrl_c(&cancel);
+    stop_when_asked(&cancel);
     let live = std::io::stderr().is_terminal();
     let what = match kind {
         Kind::Image => "Generating image",
@@ -836,7 +847,7 @@ fn run_bench(home: &Home, config: &Config, a: &Args) -> Res {
     let runs: usize = a.get("runs").unwrap_or("1").parse().map_err(|_| "--runs needs a number")?;
     let limit = config.spend_limit_usd;
     let cancel = Cancel::default();
-    stop_on_ctrl_c(&cancel);
+    stop_when_asked(&cancel);
     let jobs: usize = a.get("jobs").unwrap_or("4").parse().map_err(|_| "--jobs needs a number")?;
     let log = a.get("out").map(std::fs::File::create).transpose().map_err(|e| e.to_string())?;
     let work: Vec<_> =
