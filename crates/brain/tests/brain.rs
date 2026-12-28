@@ -352,6 +352,42 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_composer() {
+    let t = temp("composer");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (
+            &[("composer.json", r#"{"scripts":{"test":"phpunit"}}"#), ("vendor/autoload.php", "")],
+            Some("composer test"),
+        ),
+        (
+            &[("composer.json", r#"{"scripts":{"test":["@lint","phpunit"]}}"#), ("vendor/autoload.php", "")],
+            Some("composer test"),
+        ),
+        (&[("composer.json", r#"{"scripts":{"test":""}}"#), ("vendor/autoload.php", "")], None),
+        (&[("composer.json", r#"{"scripts":{"test":"phpunit"}}"#)], None),
+        (&[("composer.json", r#"{"scripts":{"lint":"phpcs"}}"#), ("vendor/autoload.php", "")], None),
+        (
+            &[
+                ("composer.json", "{ broken"),
+                ("vendor/autoload.php", ""),
+                ("vendor/bin/phpunit", ""),
+                ("phpunit.xml", ""),
+            ],
+            Some("vendor/bin/phpunit"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.

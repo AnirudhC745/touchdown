@@ -68,6 +68,19 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("Gemfile") && has("Rakefile") && any_file(&root.join("test"), 8, |n, _| ruby_test(n)) {
         return Some("bundle exec rake test".into());
     }
+    // A `test` script of composer.json knows the project's own options. It needs the packages installed. A broken
+    // file counts as no script, so that Pest and PHPUnit are still found below.
+    if has("composer.json") && has("vendor/autoload.php") {
+        let v: serde_json::Value = serde_json::from_str(&read("composer.json")).unwrap_or_default();
+        let listed = match &v["scripts"]["test"] {
+            serde_json::Value::String(s) => !s.trim().is_empty(),
+            serde_json::Value::Array(a) => !a.is_empty(),
+            _ => false,
+        };
+        if listed {
+            return Some("composer test".into());
+        }
+    }
     // Pest brings PHPUnit along, which does not understand Pest's tests.
     if has("vendor/bin/pest") && has("tests") {
         return Some("vendor/bin/pest".into());
