@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Instant;
-use touchdown_core::referee::Verdict;
+use touchdown_core::referee::season::Record;
+use touchdown_core::referee::{Call, Verdict};
 use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Event, Outcome, Question, Ui};
 use touchdown_tui::plain::Plain;
@@ -102,6 +103,28 @@ pub fn result(
         "type": "result", "outcome": outcome, "text": answer, "error": r.as_ref().err(),
         "files": files, "session": s.session, "model": s.model, "steps": steps, "seconds": seconds(since),
         "cost_usd": cost, "tokens": {"input": s.input, "cached": s.cached, "output": s.output},
+    }));
+}
+
+/// The last line of `touchdown ref --last <n> --json`.
+pub fn record(r: &Result<Record, String>, since: Instant) {
+    let r = match r {
+        Ok(r) => r,
+        Err(e) => return verdict(&Err(e.clone()), since),
+    };
+    let commits: Vec<_> = r.rows.iter().map(|c| {
+        json!({
+            "commit": c.commit, "subject": c.subject, "merge": c.merge, "verdict": c.call.name(),
+            "reason": c.reason, "passed": c.passed, "failed": c.failed,
+            "repaired_by": c.repaired.as_ref().map(|r| &r.0), "repaired_after": c.repaired.as_ref().map(|r| r.1),
+        })
+    }).collect();
+    line(&json!({
+        "type": "result", "verdict": r.call().name(), "reason": r.why, "check": r.check, "commits": commits,
+        "touchdowns": r.count(Call::Touchdown), "no_good": r.count(Call::NoGood),
+        "failed_before": r.count(Call::FailedBefore), "no_call": r.count(Call::NoCall),
+        "repaired": r.rows.iter().filter(|c| c.repaired.is_some()).count(), "longest_streak": r.streak(),
+        "shallow": r.shallow, "notes": r.notes, "sandbox": r.boxed, "seconds": seconds(since), "error": null,
     }));
 }
 

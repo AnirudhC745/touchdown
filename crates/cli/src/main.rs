@@ -14,6 +14,7 @@ use std::sync::Arc;
 use touchdown_brain::Brain;
 use touchdown_core::bench::{self, Runner};
 use touchdown_core::connect::no_model;
+use touchdown_core::referee::season;
 use touchdown_core::session::Session;
 use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
 use touchdown_core::{
@@ -93,10 +94,12 @@ It needs no model and no key.
   touchdown ref                     find the tests, run them, and compare with the last commit
   touchdown ref --check \"npm test\"  run this command instead
   touchdown ref --since main        compare with this commit
+  touchdown ref --last 20           a verdict for each of the last 20 commits
 
 Options
       --check <cmd>     the command that tests this project
       --since <commit>  compare with this commit
+      --last <number>   the record of the last commits, each compared with the one before it
   -C <folder>           look at another folder
       --json            one JSON object per line
   -q, --quiet           only the answer
@@ -107,6 +110,7 @@ Verdicts and exit codes
   3  FAILED BEFORE TOO  the same tests failed before the work
   4  NO CALL            the tests cannot tell
   1 is an error, and 130 means that you stopped it.
+  With --last: 2 if a commit broke something, else 3, 0 or 4.
 ";
 
 const HELP_LOGIN: &str = "\
@@ -508,6 +512,18 @@ fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
             touchdown_core::shell::own_command()
         ));
     }
+    let last = match a.get("last").map(|n| (n, n.parse::<usize>())) {
+        None => None,
+        Some((_, Ok(n))) if (1..=season::MOST).contains(&n) => Some(n),
+        Some((n, _)) => {
+            return Err(format!("--last needs a number from 1 to {}, such as 20, not `{n}`.", season::MOST));
+        }
+    };
+    if last.is_some() && a.has("since") {
+        return Err(
+            "Use --since or --last, not both: --last compares each commit with the one before it.".into()
+        );
+    }
     let since = std::time::Instant::now();
     let cancel = Cancel::default();
     // A closed window must not leave the copy of the project behind either.
@@ -516,6 +532,24 @@ fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
         true => Arc::new(json::Json::default()),
         false => touchdown_tui::verdict::watch(a.has("quiet")),
     };
+    let cols = match std::io::stdout().is_terminal() {
+        true => crossterm::terminal::size().map_or(80, |s| s.0 as usize),
+        false => 80,
+    };
+    let show = |lines: Vec<String>| {
+        let _ = std::io::stdout().write_all((lines.join("\n") + "\n").as_bytes());
+    };
+    if let Some(n) = last {
+        let r = season::season(router, ui.clone(), cancel, &o, n);
+        drop(ui);
+        if a.has("json") {
+            json::record(&r, since);
+            return Ok(r.map_or(ExitCode::FAILURE, |r| ExitCode::from(r.call().code())));
+        }
+        let r = r?;
+        show(touchdown_tui::verdict::record(&r, cols));
+        return Ok(ExitCode::from(r.call().code()));
+    }
     let v = touchdown_core::referee::call(router, ui.clone(), cancel, &o, a.get("since"));
     // Clears its line.
     drop(ui);
@@ -524,12 +558,7 @@ fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
         return Ok(v.map_or(ExitCode::FAILURE, |v| ExitCode::from(v.call.code())));
     }
     let v = v?;
-    let cols = match std::io::stdout().is_terminal() {
-        true => crossterm::terminal::size().map_or(80, |s| s.0 as usize),
-        false => 80,
-    };
-    let card = touchdown_tui::verdict::card(&v, cols).join("\n") + "\n";
-    let _ = std::io::stdout().write_all(card.as_bytes());
+    show(touchdown_tui::verdict::card(&v, cols));
     Ok(ExitCode::from(v.call.code()))
 }
 

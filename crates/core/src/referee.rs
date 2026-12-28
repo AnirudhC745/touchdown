@@ -26,6 +26,8 @@ use std::time::{Duration, Instant, SystemTime};
 use touchdown_brain::Brain;
 use touchdown_models::Cancel;
 
+pub mod season;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     /// All tests pass. Whether the work is right is another question.
@@ -296,6 +298,20 @@ impl Run {
     }
 }
 
+const NOT_HERE: &str = "the tests could not run in a copy";
+
+fn refused() -> String {
+    // Elsewhere there is one in every terminal.
+    let ask = match cfg!(target_os = "linux") {
+        true => " Without one, start the ref in a terminal: there it asks you first.",
+        false => "",
+    };
+    format!(
+        "This computer has no sandbox, and running these tests without one was not allowed. {}{ask}",
+        crate::sandbox::advice()
+    )
+}
+
 impl Game {
     /// The agent's tools for one folder, only to run the check with all their rules.
     fn tools(&self, root: &Path, notes: &Path, line: &str) -> Result<Tools> {
@@ -346,15 +362,7 @@ impl Game {
     fn judge(&mut self, place: &mut Place, eyes: Option<&Eyes>) -> Result<Verdict> {
         let no_call = |why: &str| Ok(Verdict::new(Call::NoCall, why));
         let Some(mut now) = self.run(&self.root, &place.base.join("notes"), &self.line)? else {
-            // Elsewhere there is one in every terminal.
-            let ask = match cfg!(target_os = "linux") {
-                true => " Without one, start the ref in a terminal: there it asks you first.",
-                false => "",
-            };
-            return no_call(&format!(
-                "This computer has no sandbox, and running these tests without one was not allowed. {}{ask}",
-                crate::sandbox::advice()
-            ));
+            return no_call(&refused());
         };
         self.now = now.ended().then(|| now.counts.clone());
         let text = &now.check.text.clone();
@@ -1068,7 +1076,7 @@ impl Game {
         }
         let run = self.run(dir, &place.base.join("notes-copy"), &line)?;
         self.cancel.check().map_err(|e| e.message)?;
-        let mut run = run.ok_or("the tests could not run in a copy")?;
+        let mut run = run.ok_or(NOT_HERE)?;
         // People read these lines, and the copy will be gone.
         let home = |s: &mut String| *s = move_paths(s, dir, &self.root);
         home(&mut run.check.text);
