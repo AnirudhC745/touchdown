@@ -4,20 +4,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-28
+
+Your work is better protected when something goes wrong: a crash, a closed window or a second one in the same project.
+
+- If Touchdown is killed or the power goes in the middle of the work, the next start offers to take back what it had changed. Changes that may be yours are only shown
+- If Touchdown is killed, crashes or its terminal closes, the commands, hooks and tool servers it started end with it. Closing a tool server also ends what it started
 - Closing the window or leaving while Touchdown works now stops what it started, and the changes can still be undone
+- `touchdown run` and `touchdown parallel` clean up when another program asks them to end, as on Ctrl+C
+- Two windows in the same project: each one undoes only its own changes
+- A conversation that is open in two windows says so, and neither window can drop what the other one said
+
+Every day:
+
 - `touchdown resume` opens the conversation you used last, with the model you chose for it
 - A conversation opened again shows which steps you refused, which were stopped and which failed
-- Two windows in the same project: each one undoes only its own changes
+- `/model` works while the agent does: the new model takes over with your next message
+- A helper that has not started yet can be stopped with Esc or Ctrl+C
 - Stop works at once in very large projects, and a plain answer no longer waits for the first save
 - "Keep trying" and `/continue` run the check again, so work that still fails is never called done
 - After an undo the panel no longer shows the old test result
-- `touchdown ref`: with an npm script like `lint && test`, a step that fails no longer hides the next ones. And when a new failure may come only from the sandbox, a note says so
-- If Touchdown is killed or the power goes in the middle of the work, the next start offers to take back what it had changed. Changes that may be yours are only shown
-- A conversation that is open in two windows says so, and neither window can drop what the other one said
-- `/model` works while the agent does: the new model takes over with your next message
-- `touchdown run` and `touchdown parallel` clean up when another program asks them to end, as on Ctrl+C
-- If Touchdown is killed, crashes or its terminal closes, the commands, hooks and tool servers it started end with it. Closing a tool server also ends what it started
-- A helper that has not started yet can be stopped with Esc or Ctrl+C
+
+The ref:
+
+- With an npm script like `lint && test`, a step that fails no longer hides the next ones. The ref runs each step after a failure, so it takes longer in projects with many of them
+- When a new failure may come only from the sandbox, a note says so. The verdict stays the same
 
 ## 0.8.0 - 2026-12-28
 
