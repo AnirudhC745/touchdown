@@ -11,6 +11,7 @@
 | `↑` | bring back what you sent before, also in earlier conversations of this project |
 | `Ctrl+R` | search in what you sent before |
 | `Esc` | stop |
+| `F5` | go on after a stop or an error, for example when you pressed `Esc` by accident |
 | `Esc` `Esc` | go back to an earlier message |
 | `Shift+Tab` | change the mode |
 | `Ctrl+P` | hide or show the panel with tests and changed files |
@@ -131,7 +132,7 @@ Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can tak
 
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
-`/continue` goes on after a stop, an error or a provider's limit, without a new message. You can switch with `/model` first. Touchdown never goes on by itself.
+`F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself.
 
 `/effort` sets how long the model thinks before it acts: `auto`, `low`, `medium` or `high`. With `auto`, the model does as it does by itself, and thinks longer once the check has failed or the work goes in circles.
 

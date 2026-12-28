@@ -14,4 +14,4 @@ Each of these has a test in [`crates/core/tests/promises.rs`](../crates/core/tes
 - **Agents that talk to each other.** They cost several times more, and we found no good evidence that the result is better. Ours each do one separate part.
 - **Letting the agent write its own skills.** In one study that made results worse. You choose the skills.
 - **A step where the model just reads its work again.** An opinion is cheap. Our optional [second look](guide.md#second-look) has to write a test that fails.
-- **Going on by itself after a limit.** That can use up your next allowance while you sleep. You type `/continue`.
+- **Going on by itself after a limit.** That can use up your next allowance while you sleep. You press `F5` or type `/continue`.
