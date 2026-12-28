@@ -49,7 +49,7 @@ Ollama gives a model little room by default: 4,000 tokens on computers with less
 OLLAMA_CONTEXT_LENGTH=64000 ollama serve
 ```
 
-More room needs more memory. `ollama ps` shows how much a model got. Choose [a model that can use tools](https://ollama.com/search?c=tools); others cannot edit files.
+More room needs more memory. `ollama ps` shows how much a model got. Touchdown asks Ollama (0.10 or newer) for that number and shortens long conversations in time, because Ollama itself drops the oldest part without telling anyone. Choose [a model that can use tools](https://ollama.com/search?c=tools); others cannot edit files.
 
 ## Media
 

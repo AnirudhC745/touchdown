@@ -29,7 +29,7 @@ use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Config, Event, Mode, Options, Outcome, Question, Router};
 use touchdown_core::{config, git};
 use touchdown_models::catalog::dollars;
-use touchdown_models::{Cancel, Kind, Message};
+use touchdown_models::{Cancel, Kind, Message, Secret};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/model", "switch model"),
@@ -141,6 +141,8 @@ struct Form {
     input: Input,
     /// What was wrong with the last answer.
     wrong: String,
+    /// A key that nobody could check. Enter alone tries it again.
+    again: Option<Secret>,
 }
 
 /// One conversation: the user's own, or that of a helper.
@@ -257,8 +259,10 @@ pub struct App<W: Write> {
     failed: Option<String>,
     /// What the user asked for before any model was connected.
     kept: Option<String>,
-    /// The last sign-in without its key, to try again: id, address, and whether a key was typed.
-    tried: Option<(String, Option<String>, bool)>,
+    /// The last sign-in, to try again. A key that was typed stays in memory only until it is clear.
+    tried: Option<Login>,
+    /// When the list of providers opened, until something is known about this computer.
+    listed: Option<Instant>,
     pub quit: bool,
 }
 
@@ -309,6 +313,7 @@ impl<W: Write> App<W> {
             failed: None,
             kept: None,
             tried: None,
+            listed: None,
             quit: false,
         }
     }
@@ -1018,6 +1023,7 @@ impl<W: Write> App<W> {
                 }
                 self.connected(&id, r);
             }
+            Msg::Here(found) => self.found_here(&found),
             Msg::Cleared => {
                 self.end_work();
                 self.new_game();
@@ -1203,7 +1209,7 @@ impl<W: Write> App<W> {
             let git = self.opening.root.join(".git").exists();
             let say = "Commit what you just changed, with a short message. Leave everything else alone.";
             let failing = matches!(r, Ok(Outcome::Failing));
-            // Not `/continue`: the model has given its answer, so it needs a new message.
+            // Said in words, because the model believes that it is done.
             let again = "The check still fails. Find out why and fix it.";
             self.v.ideas = [
                 failing.then(|| Idea::new("Keep trying", Act::Say(again.into()))),
@@ -1857,22 +1863,45 @@ impl<W: Write> App<W> {
         let about = |id: &str, about: &str| match connect::key_from_env(id) {
             Some((var, _)) => format!("key found in {var}"),
             None if ready.iter().any(|r| r == id) || home.key(id, None).is_some() => "connected".into(),
-            None if new && connect::is_running(id) => "running on this computer, free".into(),
             None => about.to_string(),
         };
-        let line = |name: &str, about: String| format!("{name:<16} {}", dim(&about));
         let mut all: Vec<(String, String)> = connect::PROVIDERS
             .iter()
-            .map(|(id, name, what, _)| (id.to_string(), line(name, about(id, what))))
+            .map(|(id, name, what, _)| (id.to_string(), offer(name, &about(id, what))))
             .collect();
         // Searching comes later; without a model there is nothing to search for.
         if !new {
             all.extend(touchdown_models::web::SEARCH.iter().map(|(id, ..)| {
                 let what = if *id == "searxng" { "web search on your own server" } else { "web search" };
-                (id.to_string(), line(id, about(id, what)))
+                (id.to_string(), offer(id, &about(id, what)))
             }));
         }
-        self.picker = Some(Picker { what: Pick::Provider, all, filter: String::new(), at: 0 });
+        let at = if new { connect::likely(|id| connect::key_from_env(id).is_some(), &[]) } else { 0 };
+        self.picker = Some(Picker { what: Pick::Provider, all, filter: String::new(), at });
+        if new {
+            self.listed = Some(Instant::now());
+            // Tests say themselves what runs here.
+            if !cfg!(test) {
+                let tx = self.tx.clone();
+                std::thread::spawn(move || drop(tx.send(Msg::Here(connect::here()))));
+            }
+        }
+    }
+
+    /// The list is on the screen already. The choice moves only right after it opened and before the user
+    /// did anything, so that Enter never means something else than what was seen.
+    fn found_here(&mut self, found: &[(String, bool)]) {
+        let fresh = self.listed.take().is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        let Some(p) = self.picker.as_mut().filter(|p| matches!(p.what, Pick::Provider)) else { return };
+        for (id, _) in found {
+            let known = connect::key_from_env(id).is_some();
+            if let Some(row) = p.all.iter_mut().find(|r| r.0 == *id && !known) {
+                row.1 = offer(connect::name(id), "running on this computer, free");
+            }
+        }
+        if fresh && p.at == 0 && p.filter.is_empty() {
+            p.at = connect::likely(|_| false, found);
+        }
     }
 
     fn login(&mut self, id: &str) {
@@ -1885,14 +1914,15 @@ impl<W: Write> App<W> {
             Some((var, _)) => format!("{var} is set in your shell and wins over a key saved here."),
             None => String::new(),
         };
-        self.form = Some(Form { login, left, input: Input::default(), wrong });
+        self.form = Some(Form { login, left, input: Input::default(), wrong, again: None });
         self.fill();
     }
 
     /// Signs in once nothing is missing.
     fn fill(&mut self) {
         let Some(f) = self.form.take_if(|f| f.left.is_empty()) else { return };
-        self.tried = Some((f.login.id.clone(), f.login.url.clone(), f.login.key.is_some()));
+        let Login { id, url, key } = &f.login;
+        self.tried = Some(Login { id: id.clone(), url: url.clone(), key: key.clone() });
         let what = if f.login.id == "chatgpt" { "Waiting for your browser" } else { "Connecting" };
         self.send(Job::Login(f.login), what);
     }
@@ -1910,6 +1940,10 @@ impl<W: Write> App<W> {
         let text = std::mem::take(&mut f.input).text;
         let text = text.trim();
         let good = match f.left[0] {
+            Field::Key if text.is_empty() && f.again.is_some() => {
+                f.login.key = f.again.take();
+                Ok(())
+            }
             Field::Key => connect::read_key(text).map(|k| f.login.key = Some(k)),
             Field::Address => connect::check_address(text)
                 .or_else(|e| {
@@ -1938,12 +1972,13 @@ impl<W: Write> App<W> {
         }
     }
 
-    fn connected(&mut self, id: &str, r: Result<Connected, String>) {
+    fn connected(&mut self, id: &str, r: Result<Connected, connect::Failed>) {
         self.end_work();
         self.unread();
+        let last = self.tried.take();
         let c = match r {
             Ok(c) => c,
-            Err(e) => return self.try_again(&here(&e)),
+            Err(e) => return self.try_again(last, &here(&e.words), e.unchecked),
         };
         let detail = c.detail.lines().map(|l| format!("\n{}", dim(&clean(l)))).collect::<String>();
         self.say(&format!("{} {}{detail}", green("✓"), clean(&c.text)));
@@ -1955,22 +1990,24 @@ impl<W: Write> App<W> {
     }
 
     /// Without a model there is nothing else to do here, so a failed sign-in stays where it was.
-    fn try_again(&mut self, wrong: &str) {
-        let last = self.tried.take().filter(|_| !self.router.has_model() && !self.cancel.is_stopped());
-        match last {
-            Some((id, url, true)) => {
+    /// A key that could not be checked is kept for one more Enter, also when another model is there.
+    fn try_again(&mut self, last: Option<Login>, wrong: &str, unchecked: bool) {
+        let new = !self.router.has_model();
+        match last.filter(|_| !self.cancel.is_stopped()) {
+            Some(Login { id, url, key: Some(key) }) if new || unchecked => {
                 let login = Login { id, url, key: None };
                 let (left, input) = (vec![Field::Key], Input::default());
-                self.form = Some(Form { login, left, input, wrong: wrong.into() });
+                let again = unchecked.then_some(key);
+                self.form = Some(Form { login, left, input, wrong: wrong.into(), again });
             }
-            Some((id, ..)) => {
+            Some(Login { id, .. }) if new => {
                 self.say(&red(wrong));
                 self.pick_provider();
                 if let Some(p) = &mut self.picker {
                     p.at = p.all.iter().position(|x| x.0 == id).unwrap_or(0);
                 }
             }
-            None => self.say(&red(wrong)),
+            _ => self.say(&red(wrong)),
         }
     }
 
@@ -2526,7 +2563,11 @@ impl<W: Write> App<W> {
                 f.extend(wrap(&form.wrong, cols - 4).iter().map(|l| format!("  {}", red(l))));
             }
             let hidden = if secret { "the key stays on this computer · " } else { "" };
-            f.push(dim(&fit(&format!("  {hidden}enter to go on · esc to cancel"), cols - 1)));
+            let enter = match form.again.is_some() && form.input.text.is_empty() {
+                true => "enter tries the same key again",
+                false => "enter to go on",
+            };
+            f.push(dim(&fit(&format!("  {hidden}{enter} · esc to cancel"), cols - 1)));
         } else {
             let (rows, c) = self.input.view(cols - 4);
             let room = (self.screen.rows / 3).max(3);
@@ -2764,6 +2805,11 @@ pub(crate) fn diff_lines(d: &[DiffLine], max: usize, cols: usize) -> Vec<String>
         out.push(dim(&format!("       … {} more lines, see /diff", d.len() - max)));
     }
     out
+}
+
+/// One provider in the list.
+fn offer(name: &str, about: &str) -> String {
+    format!("{name:<16} {}", dim(about))
 }
 
 fn time(s: u64) -> String {
@@ -3731,7 +3777,7 @@ mod tests {
         assert_eq!(s.matches('▌').count(), 1, "{s}");
         assert!(s.contains("OpenAI           with an API key"), "{s}");
         // A server that is off: the reason, and the same place in the list.
-        b.app.tried = Some(("ollama".into(), None, false));
+        b.app.tried = Some(Login { id: "ollama".into(), url: None, key: None });
         b.app.picker = None;
         b.app.connected("ollama", Err("Nothing answers.".into()));
         b.app.draw();
@@ -3746,6 +3792,7 @@ mod tests {
         b.until(|a| a.v.busy.is_none());
         let s = b.see();
         assert!(s.contains("Paste your TensorFactory key") && s.contains("not accepted"), "{s}");
+        assert!(!s.contains("same key"), "{s}");
         b.write("tf_right_key");
         b.key(KeyCode::Enter);
         b.until(|a| a.v.busy.is_none() && a.form.is_none());
@@ -3753,6 +3800,81 @@ mod tests {
         let s = b.see();
         assert!(s.contains("TensorFactory is ready") && s.contains("Summarise these files"), "{s}");
         assert!(b.app.can_choose() && b.app.v.chosen == Some(0));
+    }
+
+    #[test]
+    fn a_key_nobody_could_check_is_not_pasted_twice() {
+        let busy = || Reply::Raw(503, r#"{"error":{"message":"busy"}}"#.into());
+        let no = Reply::Raw(401, r#"{"error":{"message":"no"}}"#.into());
+        let yes = Reply::Raw(400, r#"{"error":{"message":"empty"}}"#.into());
+        let mut b = Bed::new("again-key", vec![busy(), no, busy(), yes], Mode::Auto);
+        let files = |b: &Bed| std::fs::read_to_string(b.dir.join("home/keys.toml")).unwrap_or_default();
+        let enter = |b: &mut Bed| {
+            b.key(KeyCode::Enter);
+            b.until(|a| a.v.busy.is_none());
+            b.see()
+        };
+        b.write("/login tensorfactory");
+        b.key(KeyCode::Enter);
+        b.write("tf_first_key");
+        let s = enter(&mut b);
+        assert!(s.contains("could not be checked") && s.contains("enter tries the same key"), "{s}");
+        assert!(!s.contains("first_key") && !files(&b).contains("first_key"), "{s}");
+        // The same key, and now it is refused. That one is gone: Enter alone sends nothing.
+        let s = enter(&mut b);
+        assert!(s.contains("was not accepted") && b.app.form.is_none() && b.app.tried.is_none(), "{s}");
+        b.write("/login tensorfactory");
+        b.key(KeyCode::Enter);
+        let s = enter(&mut b);
+        assert!(s.contains("does not look like a key") && !s.contains("same key"), "{s}");
+        // Esc forgets it too.
+        b.write("tf_other_key");
+        assert!(enter(&mut b).contains("same key"));
+        let sent = b.fake.chats().len();
+        b.key(KeyCode::Esc);
+        assert!(b.app.form.is_none() && b.app.tried.is_none());
+        b.write("/login tensorfactory");
+        b.key(KeyCode::Enter);
+        assert!(enter(&mut b).contains("does not look like a key") && b.fake.chats().len() == sent);
+        assert!(!files(&b).contains("other_key"));
+    }
+
+    #[test]
+    fn the_list_of_providers_starts_at_what_is_ready() {
+        let dir = Bed::folder("likely");
+        let mut fake = Fake::new(vec![]).provider();
+        fake.key = None;
+        let router = Arc::new(Router::for_test(Home(dir.join("home")), Config::default(), fake));
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(Shared::default(), (90, 40), router, Options::new(dir.join("app")), tx);
+        let ollama = |models| Msg::Here(vec![("ollama".into(), models), ("lmstudio".into(), true)]);
+        let at = |a: &App<Shared>| a.picker.as_ref().map(|p| (p.shown()[p.at].0.clone(), p.all.clone()));
+        // Someone who tests this may have a key in the shell. Then the list starts there.
+        app.pick_provider();
+        let first = at(&app).unwrap().0;
+        app.handle(ollama(false));
+        assert_eq!(at(&app).unwrap().0, first, "no model to start with");
+        app.pick_provider();
+        app.picker.as_mut().unwrap().at = 0;
+        app.handle(ollama(true));
+        let (now, all) = at(&app).unwrap();
+        assert_eq!(now, "ollama");
+        assert_eq!(all.iter().filter(|x| x.1.contains("running on this computer")).count(), 2);
+        assert!(app.v.busy.is_none(), "nothing connects without Enter");
+        // Not under the user's hands: neither after a key, nor when the answer is late.
+        app.pick_provider();
+        app.picker.as_mut().unwrap().at = 1;
+        app.handle(ollama(true));
+        assert_eq!(at(&app).unwrap().0, "chatgpt");
+        app.pick_provider();
+        app.picker.as_mut().unwrap().at = 0;
+        app.listed = Some(Instant::now() - Duration::from_secs(1));
+        app.handle(ollama(true));
+        assert_eq!(at(&app).unwrap().0, "tensorfactory");
+        // The user went on already.
+        app.picker = None;
+        app.handle(ollama(true));
+        assert!(app.picker.is_none());
     }
 
     #[test]

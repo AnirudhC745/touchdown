@@ -2,7 +2,7 @@
 
 use crate::{Provider, Secret};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -33,6 +33,8 @@ pub struct Fake {
     pub url: String,
     /// Every request: method and path, then body.
     pub seen: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Answers in Ollama's own format, by the end of the path: `ps` and `show`.
+    pub native: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 /// The smallest valid PNG header; enough for `sniff`.
@@ -49,14 +51,15 @@ impl Fake {
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let script: Arc<Mutex<Script>> = Arc::new(Mutex::new(Box::new(script)));
-        let (log, base) = (seen.clone(), url.clone());
+        let native: Arc<Mutex<HashMap<String, Value>>> = Default::default();
+        let (log, base, own) = (seen.clone(), url.clone(), native.clone());
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (log, script, base) = (log.clone(), script.clone(), base.clone());
-                std::thread::spawn(move || serve(conn, &log, &script, &base));
+                let (log, script, base, own) = (log.clone(), script.clone(), base.clone(), own.clone());
+                std::thread::spawn(move || serve(conn, &log, &script, &base, &own));
             }
         });
-        Fake { url, seen }
+        Fake { url, seen, native }
     }
 
     pub fn provider(&self) -> Provider {
@@ -105,7 +108,13 @@ fn respond(s: &mut TcpStream, status: u16, ty: &str, body: &[u8]) {
     let _ = s.write_all(body);
 }
 
-fn serve(mut s: TcpStream, log: &Mutex<Vec<(String, Value)>>, script: &Mutex<Script>, base: &str) {
+fn serve(
+    mut s: TcpStream,
+    log: &Mutex<Vec<(String, Value)>>,
+    script: &Mutex<Script>,
+    base: &str,
+    native: &Mutex<HashMap<String, Value>>,
+) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut first = String::new();
     if r.read_line(&mut first).unwrap_or(0) == 0 {
@@ -128,6 +137,9 @@ fn serve(mut s: TcpStream, log: &Mutex<Vec<(String, Value)>>, script: &Mutex<Scr
     log.lock().unwrap().push((route.clone(), body.clone()));
     let path = route.split_once("/v1/").map_or("", |x| x.1).split('?').next().unwrap();
     let json = |s: &mut TcpStream, v: Value| respond(s, 200, "application/json", v.to_string().as_bytes());
+    if let Some(v) = route.split_once("/api/").and_then(|x| native.lock().unwrap().get(x.1).cloned()) {
+        return json(&mut s, v);
+    }
     match path {
         "models" => json(&mut s, models()),
         "generations" => json(&mut s, json!({"id": "g1", "status": "queued"})),

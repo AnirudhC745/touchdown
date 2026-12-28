@@ -35,7 +35,9 @@ pub enum Msg {
     /// Something short to show, or an error.
     Say(Result<String, String>),
     /// A sign-in ended: the provider's id, what came of it, and the agent with its new tools.
-    Connected(String, Result<Connected, String>, Option<Box<Ready>>),
+    Connected(String, Result<Connected, connect::Failed>, Option<Box<Ready>>),
+    /// The model servers on this computer, and whether they have a model.
+    Here(Vec<(String, bool)>),
     Cleared,
     /// Went back to an earlier message: what is left, and what to say about it.
     Back(Vec<Message>, String),

@@ -7,6 +7,7 @@ use crate::{Result, Router, account};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use touchdown_models::ollama::models_here;
 use touchdown_models::{Cancel, Catalog, Error, ErrorKind, Kind, Provider, Secret, Wire, chatgpt, web};
 
 /// Providers on offer: id, name, explanation, page that gives out keys.
@@ -94,12 +95,30 @@ pub fn is_local(url: &str) -> bool {
 }
 
 /// Whether a model server of this kind is running on this computer right now.
-pub fn is_running(id: &str) -> bool {
-    let Some(c) = builtin(id).filter(|c| is_local(&c.base_url)) else { return false };
-    let port = c.base_url.split('/').nth(2).and_then(|h| h.rsplit(':').next()?.parse::<u16>().ok());
+fn is_running(url: &str) -> bool {
+    let port = url.split('/').nth(2).and_then(|h| h.rsplit(':').next()?.parse::<u16>().ok());
     port.is_some_and(|p| {
         TcpStream::connect_timeout(&([127, 0, 0, 1], p).into(), Duration::from_millis(100)).is_ok()
     })
+}
+
+/// The model servers that run on this computer right now, and whether they have a model to start with.
+/// Takes a moment, but never half a second.
+pub fn here() -> Vec<(String, bool)> {
+    let url = |id| builtin(id).map(|c| c.base_url).filter(|u| is_local(u) && is_running(u));
+    let running = ["ollama", "lmstudio"].into_iter().filter_map(|id| Some((id, url(id)?)));
+    running.map(|(id, url)| (id.to_string(), models_here(&url).is_some_and(|n| n > 0))).collect()
+}
+
+/// The provider a new user most likely wants: the first with a key in the shell, or an Ollama that is
+/// ready. Otherwise the first in the list.
+pub fn likely(has_key: impl Fn(&str) -> bool, here: &[(String, bool)]) -> usize {
+    let local = |id: &str| builtin(id).is_some_and(|c| is_local(&c.base_url));
+    let ready = |id: &str| match local(id) {
+        true => id == "ollama" && here.iter().any(|(i, models)| i == id && *models),
+        false => has_key(id),
+    };
+    PROVIDERS.iter().position(|p| ready(p.0)).unwrap_or(0)
 }
 
 pub fn fields(router: &Router, id: &str) -> Vec<Field> {
@@ -118,8 +137,36 @@ pub fn fields(router: &Router, id: &str) -> Vec<Field> {
     }
 }
 
-fn refused(e: Error, id: &str, typed: bool) -> String {
-    refusal(e, id, key_from_env(id).map(|k| k.0).filter(|_| !typed))
+/// Why a sign-in did not work.
+#[derive(Debug)]
+pub struct Failed {
+    pub words: String,
+    /// Nobody could say whether the key is right, so the same one is worth another try.
+    pub unchecked: bool,
+}
+
+impl From<String> for Failed {
+    fn from(words: String) -> Failed {
+        Failed { words, unchecked: false }
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(words: &str) -> Failed {
+        words.to_string().into()
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.words
+    }
+}
+
+fn refused(e: Error, id: &str, typed: bool) -> Failed {
+    let unchecked = e.can_retry();
+    let words = refusal(e, id, key_from_env(id).map(|k| k.0).filter(|_| !typed));
+    Failed { words, unchecked }
 }
 
 /// `var` is where the key came from, if nobody typed it.
@@ -167,7 +214,7 @@ fn hidden_by_env(id: &str, key: Option<&Secret>) -> String {
     }
 }
 
-pub fn tensorfactory(router: &Router, key: &Secret, save: bool) -> Result<Connected> {
+pub fn tensorfactory(router: &Router, key: &Secret, save: bool) -> Result<Connected, Failed> {
     let p = Provider { key: Some(key.clone()), ..router.tensorfactory() };
     p.test_key().map_err(|e| refused(e, "tensorfactory", save))?;
     if save {
@@ -235,7 +282,7 @@ pub fn provider(
     conf: ProviderConfig,
     key: Option<&Secret>,
     save: bool,
-) -> Result<Connected> {
+) -> Result<Connected, Failed> {
     check_address(&conf.base_url)?;
     let local = is_local(&conf.base_url);
     let wire = if conf.format == "anthropic" { Wire::Anthropic } else { Wire::OpenAi };
@@ -248,7 +295,7 @@ pub fn provider(
             }
             c.models
         }
-        Err(_) if local => return Err(not_running(id, &conf.base_url)),
+        Err(_) if local => return Err(not_running(id, &conf.base_url).into()),
         // Some servers have no list; others are only known to work once a model is used.
         Err(e) if e.kind == ErrorKind::Invalid && builtin(id).is_none() => vec![],
         Err(e) => return Err(refused(e, id, save)),
@@ -325,15 +372,20 @@ pub struct Login {
     pub key: Option<Secret>,
 }
 
-pub fn login(router: &Router, l: &Login, cancel: &Cancel, show: impl FnOnce(&str)) -> Result<Connected> {
+pub fn login(
+    router: &Router,
+    l: &Login,
+    cancel: &Cancel,
+    show: impl FnOnce(&str),
+) -> Result<Connected, Failed> {
     let (id, url) = (l.id.as_str(), l.url.as_deref());
     // A key from the environment is used, but it stays where it is.
     let (found, save) = (key_from_env(id).map(|(_, k)| k), l.key.is_some());
     let key = l.key.as_ref().or(found.as_ref());
     match id {
         "tensorfactory" => tensorfactory(router, key.ok_or("A key is needed.")?, save),
-        "chatgpt" => chatgpt(router, cancel, show),
-        _ if is_search(id) => search(router, id, url, key, save),
+        "chatgpt" => Ok(chatgpt(router, cancel, show)?),
+        _ if is_search(id) => Ok(search(router, id, url, key, save)?),
         _ => provider(router, id, settings(router, id, url)?, key, save),
     }
 }
@@ -364,13 +416,27 @@ mod tests {
         let config = Config { model: "openai:x".into(), ..Default::default() };
         config.save(r.home()).unwrap();
         let key = read_key(" tf_new_key_123 \n").unwrap();
-        assert!(tensorfactory(&r, &key, true).unwrap_err().contains("not accepted"));
+        assert!(tensorfactory(&r, &key, true).unwrap_err().words.contains("not accepted"));
         assert!(!saved().contains("tf_new_key_123"));
         let done = tensorfactory(&r, &key, true).unwrap();
         assert!(done.text.contains("ready with 6 models"), "{done:?}");
         assert!(saved().contains("tf_new_key_123"));
         assert_eq!(Config::load(r.home()).unwrap().model, "auto");
         assert!(read_key("two words").is_err() && read_key(" ").is_err());
+    }
+
+    #[test]
+    fn the_likely_provider_is_the_first_that_is_ready() {
+        let id = |keys: &[&str], here: &[(&str, bool)]| {
+            let here: Vec<_> = here.iter().map(|(i, m)| (i.to_string(), *m)).collect();
+            PROVIDERS[likely(|k| keys.contains(&k), &here)].0
+        };
+        assert_eq!(id(&[], &[]), "tensorfactory");
+        assert_eq!(id(&["groq", "openai"], &[("ollama", true)]), "openai");
+        assert_eq!(id(&[], &[("ollama", true)]), "ollama");
+        assert_eq!(id(&[], &[("ollama", false), ("lmstudio", true)]), "tensorfactory");
+        // A key for Ollama's website does not mean that it runs here.
+        assert_eq!(id(&["ollama"], &[]), "tensorfactory");
     }
 
     #[test]
@@ -386,7 +452,7 @@ mod tests {
             format!("Nothing answers at {own}. Start it, then try again.")
         );
         let off = ProviderConfig { base_url: "http://127.0.0.1:1/v1".into(), ..Default::default() };
-        let e = provider(&bed("off", vec![]).0, "ollama", off, None, false).unwrap_err();
+        let e = provider(&bed("off", vec![]).0, "ollama", off, None, false).unwrap_err().words;
         assert_eq!(e, "Nothing answers at http://127.0.0.1:1/v1. Start it, then try again.");
         // It runs, but nobody has downloaded a model. Then it is not connected.
         let (l, r) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), bed("empty", vec![]).0);
@@ -399,7 +465,7 @@ mod tests {
             write!(s, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
         });
         let conf = ProviderConfig { base_url: url, ..Default::default() };
-        let e = provider(&r, "ollama", conf, None, false).unwrap_err();
+        let e = provider(&r, "ollama", conf, None, false).unwrap_err().words;
         assert!(e.contains("no models yet") && e.contains("ollama pull"), "{e}");
         assert!(Config::load(r.home()).unwrap().providers.is_empty());
     }
@@ -411,7 +477,7 @@ mod tests {
         assert!(shell.contains("OpenAI did not accept the key in OPENAI_API_KEY"), "{shell}");
         let typed = refusal(e(401), "openai", None);
         assert!(typed.contains("Copy it again") && !typed.contains("OPENAI"), "{typed}");
-        assert!(refused(e(503), "nobody", true).contains("could not be checked, so it was not saved"));
+        assert!(refused(e(503), "nobody", true).words.contains("could not be checked, so it was not saved"));
     }
 
     #[test]
@@ -425,7 +491,7 @@ mod tests {
         assert_eq!(r.target("work:t/best", crate::router::Level::Fast).unwrap().name(), "work:t/best");
         assert!(fields(&r, "work").is_empty());
         let l = Login { id: "far".into(), url: Some("http://example.com/v1".into()), key: None };
-        assert!(login(&r, &l, &Cancel::default(), |_| {}).unwrap_err().contains("https://"));
+        assert!(login(&r, &l, &Cancel::default(), |_| {}).unwrap_err().words.contains("https://"));
         assert!(
             check_name("work").is_ok() && check_name("tensorfactory").is_err() && check_name("a b").is_err()
         );
