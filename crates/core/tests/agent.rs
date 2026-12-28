@@ -922,10 +922,10 @@ fn going_back_leaves_what_was_added_in_another_window() {
     one.turn("first").unwrap();
     let id = one.session_id().to_string();
     let mut two = b.agent_with(|o| o.resume = Some(id.clone()));
-    two.inbox.lock().unwrap().push_back("added in two".into());
-    two.turn("asked in two").unwrap();
     one.inbox.lock().unwrap().push_back("added in one".into());
     one.turn("asked in one").unwrap();
+    two.inbox.lock().unwrap().push_back("added in two".into());
+    two.turn("asked in two").unwrap();
     let p = one.points();
     one.rewind(&p[1].id, false).unwrap();
     drop((one, two));
