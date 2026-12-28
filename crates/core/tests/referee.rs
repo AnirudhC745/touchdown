@@ -1307,36 +1307,6 @@ fn a_check_that_fails_only_for_coverage_says_so() {
     assert!(v.reason.contains("coverage threshold for lines"), "{v:?}");
 }
 
-/// Fails for an old reason, and writes what coverage tools write.
-const REPORTS: &str = "echo x > coverage.xml\nmkdir -p htmlcov\necho x > htmlcov/index.html\n\
-    echo 'FAILED a.py::old'\necho '1 failed, 4 passed in 0.1s'\nexit 1\n";
-
-#[test]
-fn a_report_that_the_run_writes_itself_gives_no_doubt() {
-    let ignored = "coverage.xml\nhtmlcov/\n";
-    let b = bed(&[("run.sh", REPORTS), ("a.py", ""), (".gitignore", ignored)]);
-    put(&b, "a.py", "# more\n");
-    for _ in 0..2 {
-        let v = judge(&b, "sh run.sh");
-        assert_eq!(v.call, Call::FailedBefore, "{v:?}");
-    }
-    // One that lay there and that the run did not write can be something that the tests read.
-    let quiet = REPORTS.split_once("htmlcov/index.html\n").unwrap().1;
-    let b = bed(&[("run.sh", quiet), ("a.py", ""), (".gitignore", ignored)]);
-    put(&b, "a.py", "# more\n");
-    put(&b, "coverage.xml", "x");
-    let v = judge(&b, "sh run.sh");
-    assert!(v.call == Call::NoCall && v.reason.contains("may need `coverage.xml`"), "{v:?}");
-    // So can one among the tests, and any other file, also when the run writes it.
-    for other in ["tests/coverage.xml", "data.xml"] {
-        let run = format!("mkdir -p tests\necho x > {other}\n{quiet}");
-        let b = bed(&[("run.sh", &run), ("a.py", ""), ("tests/a", ""), (".gitignore", "*.xml\n")]);
-        put(&b, "a.py", "# more\n");
-        let v = judge(&b, "sh run.sh");
-        assert!(v.call == Call::NoCall && v.reason.contains(&format!("may need `{other}`")), "{v:?}");
-    }
-}
-
 /// The copies have no `data`, so the test fails in both of them, just as it does in the user's folder. But
 /// there the change broke it. The same failure in the copy does not show that the file is not needed.
 #[test]
@@ -1367,4 +1337,32 @@ fn no_path_of_a_copy_is_shown() {
     put(&b, "a", "1");
     let v = judge(&b, "sh run.sh");
     assert!(!v.output.is_empty() && !format!("{v:?}").contains("touchdown-ref-"), "{v:?}");
+}
+
+/// The run writes the report, and the next run has a test that reads it. In a copy the report is missing, or it
+/// is the one that the change made worse. Either way the test fails there, although it passed at the commit.
+#[test]
+fn a_test_that_reads_the_last_report_is_never_called_an_old_failure() {
+    // `reads` wants full coverage in the report of the run before. `old` fails all along.
+    let pytest = r#"import os, sys
+want = [a.split("::")[1] for a in sys.argv if "::" in a] or ["old", "reads", "fine"]
+code = open("code").read()
+last = open("coverage.xml").read() if os.path.exists("coverage.xml") else ""
+bad = [t for t in want if t == "old" or t == "reads" and ("100" not in last or "lost" in code)]
+open("coverage.xml", "w").write(code)
+for b in bad:
+    print(f"FAILED test_a.py::{b} - broken")
+good = len(want) - len(bad)
+print(f"{len(bad)} failed" + (f", {good} passed" if good else "") + " in 0.01s" if bad else f"{good} passed in 0.01s")
+sys.exit(1 if bad else 0)
+"#;
+    for worse in ["100 lost\n", "99\n"] {
+        let b = bed(&[("pytest.py", pytest), ("code", "100\n"), (".gitignore", "coverage.xml\n")]);
+        put(&b, "coverage.xml", "100\n");
+        // The change breaks the test, or takes away coverage, which the run after that shows.
+        put(&b, "code", worse);
+        judge(&b, PY);
+        let v = judge(&b, PY);
+        assert_ne!(v.call, Call::FailedBefore, "{worse}: {v:?}");
+    }
 }
