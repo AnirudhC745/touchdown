@@ -4,22 +4,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- `touchdown ref`: the note about the sandbox also comes when a Go test panics
-- `touchdown ref`: a script such as `date && jest` counts as one step with tests, so old failures are told apart from new ones
-- `touchdown ref`: when a limit for coverage is missed now and was not before, an old failing test no longer hides that. It said FAILED BEFORE TOO, and now it says NO GOOD and names the limit, or NO CALL if the earlier run does not show its coverage
-- `touchdown ref`: messages show the path in your project, not in the temporary copy
-- Long conversations: files and output that the model has just asked for are no longer cut before it sees them, unless they do not fit at all. Models with little room write a summary more often for that
+## 0.9.1 - 2026-12-28
+
+Please update: this fixes an undo that could reset files it should not touch.
+
+- `/undo` and `/rewind` no longer touch other files when a name has brackets or `*`. Taking back a change to `app/[id]/page.tsx` could also reset your own work in `app/i/page.tsx`. All versions before had this mistake
+
+Long conversations:
+
+- Files and output that the model has just asked for are no longer cut before it sees them, unless they do not fit. Models with little room write a summary more often for that
 - Your first requests, and what you typed while Touchdown worked, survive when a long conversation is shortened, also after `/resume`
+- A conversation that is opened again shows the files it had changed, with their lines, and summaries name them again. Very large files are listed without counting their lines
 - After `/rewind` or `/undo`, summaries no longer name changes that were taken back
-- `/model` right after sending a message no longer changes the work that has just begun
-- A conversation that is opened again shows the files it had changed, with their lines, and summaries name them again
-- The saved file of a long conversation no longer grows by a copy at every shortening. Older files still open. Version 0.9.0 can open the new ones too, but shortens the conversation once more
-- Typing in the list of `/rewind` or `/resume` finds only what the list shows, not hidden numbers
-- `/undo` and `/rewind` no longer touch other files when a name has brackets. Taking back a change to `app/[id]/page.tsx` could also reset your own work in `app/i/page.tsx`
-- A single step that is too long for the model no longer blocks a long conversation
 - File names with line breaks can no longer look like your own words in a summary
-- Opening a conversation that had changed very large files no longer takes a lot of memory. Files over 2 MB are listed without counting their lines, and so is what goes beyond 20 MB in all
-- If you edit the saved file of a conversation by hand, the messages after your edit are still found. When most of a shortened part is gone, the long conversation before it goes on
+- The saved file no longer grows by a copy at every shortening. Older files still open. Version 0.9.0 can open the new ones too, but shortens the conversation once more
+- `/model` right after sending a message no longer changes the work that has just begun
+- Typing in the list of `/rewind` or `/resume` finds only what the list shows, not hidden numbers
+
+`touchdown ref`:
+
+- When a limit for coverage is missed now and was not before, an old failing test no longer hides that. It said FAILED BEFORE TOO, and now it says NO GOOD and names the limit, or NO CALL if the earlier run does not show its coverage
+- A script such as `date && jest` counts as one step with tests, so old failures are told apart from new ones
+- Messages show the path in your project, not in the temporary copy
+- The note about the sandbox also comes when a Go test panics
 
 ## 0.9.0 - 2026-12-28
 
