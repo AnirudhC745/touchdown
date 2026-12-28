@@ -142,6 +142,17 @@ impl Files {
         }
     }
 
+    /// Files as they were before work that was cut off.
+    pub fn since(&mut self, root: &Path, files: Vec<(String, Option<Vec<u8>>)>) {
+        for (name, old) in files {
+            let path = root.join(&name);
+            let text = old.map(String::from_utf8).transpose();
+            let diff = text.is_ok().then(Vec::new);
+            self.0.push(File { name, path, old: text.unwrap_or_default(), diff });
+        }
+        self.look_again();
+    }
+
     /// Files that a command changed, known only by name.
     pub fn named(&mut self, root: &Path, names: &[String]) {
         for n in names.iter().filter(|n| !self.0.iter().any(|f| f.name == **n)).collect::<Vec<_>>() {

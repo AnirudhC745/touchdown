@@ -48,6 +48,8 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 
 Touchdown fills the terminal window and lays everything out again when you change its size. Scroll with the mouse wheel or `Page Up` and `Page Down`; drag to copy text. When you leave, your terminal looks as it did before, with one line that sums up the session. `touchdown resume` continues the conversation.
 
+If the program is killed or the power goes in the middle of the work, the next start offers to take back what the agent had changed. Files that you edited since then are never overwritten: if some of the changes may be yours, it only shows them.
+
 Before the first message, and after a task, it offers a few next steps that fit the project. Choose one with the arrows and `Enter`, or ignore them and type.
 
 Once there is something to show, a panel at the right lists the tests that had to be fixed and the files that changed. The ball reaches the goal line only when the project's check passes. Click a file, or type `/diff name`, to see its whole change. `Ctrl+P` hides the panel; it then becomes one line above the text box, as it does in small windows.

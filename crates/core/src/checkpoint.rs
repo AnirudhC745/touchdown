@@ -2,6 +2,7 @@
 //! history is never touched.
 
 use crate::Result;
+use crate::tools::hash;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,6 +23,51 @@ pub struct Checkpoints {
     /// Names this window, because another one may be open in the same project.
     me: String,
     opened: u64,
+    /// Notes about the turn that goes on now. The lock on it says that this window is still there.
+    notes: Mutex<Option<Locked>>,
+}
+
+/// The first line of a window's notes, written before a turn changes anything.
+#[derive(Serialize, Deserialize)]
+struct Began {
+    id: String,
+    title: String,
+    before: String,
+    /// When, in milliseconds.
+    then: u64,
+}
+
+/// One edit: the file, and what was in it before and after, as `hash` sees it.
+#[derive(Serialize, Deserialize)]
+struct Claim {
+    path: String,
+    old: Option<u64>,
+    now: u64,
+}
+
+/// The notes of a turn that never ended: the program was killed, or the power went. Nobody else looks at
+/// them as long as this is held.
+pub struct Cut {
+    who: String,
+    began: Began,
+    claims: Vec<Claim>,
+    /// When the last note was written.
+    at: u64,
+    _file: Locked,
+}
+
+/// What is known about a turn that was cut off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutShort {
+    pub title: String,
+    /// What the agent changed.
+    pub files: Vec<String>,
+    /// Nobody else was at `files`, so `undo` takes them back now. Otherwise they may hold the user's edits.
+    pub sure: bool,
+    /// Other files that changed since. A command may have done it, or the user. They stay as they are.
+    pub stay: Vec<String>,
+    /// If it is not sure: all of these files as they were before that turn.
+    pub old: Vec<(String, Option<Vec<u8>>)>,
 }
 
 /// Held while the store changes. Other windows wait. It ends by itself, also after a crash.
@@ -52,9 +98,69 @@ pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn claimed(file: &Path) -> BTreeSet<String> {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    text.split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
+/// What a window wrote down. A line that was cut off is left out.
+fn notes(file: &Path) -> (Option<Began>, Vec<Claim>) {
+    let text = fs::read(file).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let began = text.lines().next().and_then(|l| serde_json::from_str(l).ok());
+    (began, text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+fn paths(claims: Vec<Claim>) -> impl Iterator<Item = String> {
+    claims.into_iter().map(|c| c.path)
+}
+
+/// Unlocks by itself. Closing the file is not enough: a program that is just being started has it open as
+/// well for a moment.
+struct Locked(fs::File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        unlock(&self.0);
+    }
+}
+
+pub(crate) fn unlock(file: &fs::File) {
+    #[cfg(unix)]
+    unsafe {
+        libc::flock(std::os::fd::AsRawFd::as_raw_fd(file), libc::LOCK_UN);
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
+/// Locks the file. `None` when the disk has no locks.
+pub(crate) fn lock(file: &fs::File, wait: bool) -> Option<bool> {
+    #[cfg(unix)]
+    loop {
+        use std::os::fd::AsRawFd;
+        let how = libc::LOCK_EX | if wait { 0 } else { libc::LOCK_NB };
+        if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
+            return Some(true);
+        }
+        match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::Interrupted => {}
+            std::io::ErrorKind::WouldBlock => return Some(false),
+            _ => return None,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, wait);
+        None
+    }
+}
+
+/// The notes of a window that is gone, or nothing while it is there. The lock tells it for sure: after a
+/// restart another program can have the same number.
+fn left_behind(path: &Path, who: &str) -> Option<Locked> {
+    let file = fs::File::open(path).ok()?;
+    lock(&file, false).unwrap_or_else(|| !runs(who.split('-').next().unwrap_or(""))).then(|| Locked(file))
+}
+
+fn changed_at(path: &Path) -> u64 {
+    let time = fs::metadata(path).and_then(|m| m.modified()).ok();
+    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Whether the program with this number is still there. If nobody can say, it is.
@@ -75,7 +181,14 @@ impl Checkpoints {
         static N: AtomicU64 = AtomicU64::new(0);
         let me = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let (store, opened) = (folder.join("undo.git"), now());
-        let c = Checkpoints { root: root.into(), store, saving: Mutex::new(()), me, opened };
+        let c = Checkpoints {
+            root: root.into(),
+            store,
+            saving: Mutex::new(()),
+            me,
+            opened,
+            notes: Mutex::new(None),
+        };
         if !c.store.join("HEAD").exists() {
             fs::create_dir_all(&c.store).ok()?;
             c.git(&["init", "-q"]).ok()?;
@@ -218,33 +331,126 @@ impl Checkpoints {
         self.store.join(format!("window-{who}.txt"))
     }
 
-    /// Says that this window changed the file, so that no other takes it for its own.
-    pub(crate) fn claim(&self, path: &str) {
+    /// The names of all windows that left notes.
+    fn windows(&self) -> Vec<(String, PathBuf)> {
+        let all = fs::read_dir(&self.store).into_iter().flatten().flatten().filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let who = name.strip_prefix("window-")?.strip_suffix(".txt")?.to_string();
+            Some((who, e.path()))
+        });
+        all.collect()
+    }
+
+    fn note(&self, line: &impl Serialize, for_sure: bool) {
         use std::io::Write;
-        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.claims(&self.me)) {
-            let _ = f.write_all(format!("{path}\0").as_bytes());
+        let mut file = self.notes.lock().unwrap();
+        if file.is_none() {
+            let new = fs::OpenOptions::new().create(true).append(true).open(self.claims(&self.me));
+            if let Ok(f) = &new {
+                lock(f, true);
+            }
+            *file = new.ok().map(Locked);
+        }
+        if let (Some(Locked(f)), Ok(text)) = (&mut *file, serde_json::to_string(line)) {
+            let _ = f.write_all((text + "\n").as_bytes());
+            if for_sure {
+                let _ = f.sync_all();
+            }
         }
     }
 
-    /// Files that other windows changed since `then`, in work that has ended or still goes on.
-    fn others(&self, turns: &[Turn], then: u64) -> BTreeSet<String> {
+    /// Notes how the project was before a turn changes it, so that the next start can take the turn back if
+    /// this program does not get to its end.
+    pub(crate) fn begin(&self, before: &str, id: &str, title: &str, then: u64) {
+        self.note(&Began { id: id.into(), title: title.into(), before: before.into(), then }, true);
+    }
+
+    /// Says that this window is about to change the file, so that no other takes it for its own.
+    pub(crate) fn claim(&self, path: &str, old: Option<&[u8]>, new: &[u8]) {
+        self.note(&Claim { path: path.into(), old: old.map(hash), now: hash(new) }, false);
+    }
+
+    /// Turns that were cut off in windows that are gone.
+    pub fn cut(&self) -> Vec<Cut> {
+        let mut all = vec![];
+        for (who, path) in self.windows().into_iter().filter(|w| w.0 != self.me) {
+            let Some(_file) = left_behind(&path, &who) else { continue };
+            match notes(&path) {
+                (Some(began), claims) => all.push(Cut { who, began, claims, at: changed_at(&path), _file }),
+                // Nothing to take back. A window that has only just opened is not there yet either.
+                _ if !runs(who.split('-').next().unwrap_or("")) => drop(fs::remove_file(&path)),
+                _ => {}
+            }
+        }
+        all.sort_by_key(|c| c.at);
+        all
+    }
+
+    /// Finds out what a turn that was cut off changed. If its edits are surely the agent's alone, it becomes a
+    /// turn as any other, and `undo` takes them back. `None` when nothing is changed. With `keep` a turn that is not
+    /// sure is left for the next start.
+    pub fn look_at(&self, cut: Cut, keep: bool, cancel: &Cancel) -> Result<Option<CutShort>> {
+        let hold = self.hold(cancel)?;
+        let after = self.take(&hold, cancel)?;
+        let Cut { who, began: Began { id, title, before, then }, claims, at, _file } = cut;
+        let mut turns = self.turns();
+        let others = self.others(&turns, then, &who);
+        // The store can have lost something with the power as well.
+        let changed = self.changed(&before, &after);
+        let mut sure = changed.is_ok();
+        let changed: BTreeSet<String> = match changed {
+            Ok(c) => c.into_iter().map(|c| c.1).collect(),
+            Err(_) => claims.iter().map(|c| c.path.clone()).collect(),
+        };
+        let (mut files, mut stay) = (BTreeSet::new(), BTreeSet::new());
+        for path in &changed {
+            let mut edits = claims.iter().filter(|c| c.path == *path).peekable();
+            if edits.peek().is_none() {
+                if !others.contains(path) {
+                    stay.insert(path.clone());
+                }
+                continue;
+            }
+            // Every edit goes on where the one before it ended, and the last one is what is there now.
+            let had = |tree: &str| self.content(tree, path).map(|b| hash(&b));
+            let mut now = had(&before);
+            sure &= edits.all(|c| now.replace(c.now) == c.old) && now == had(&after);
+            files.insert(path.clone());
+        }
+        let notes = self.claims(&who);
+        if files.is_empty() && stay.is_empty() {
+            let _ = fs::remove_file(notes);
+            return Ok(None);
+        }
+        sure &= !files.is_empty();
+        let old = match sure {
+            true => vec![],
+            false => files.union(&stay).map(|f| (f.clone(), self.content(&before, f))).collect(),
+        };
+        if sure {
+            let (others, title) = (&changed - &files, title.clone());
+            turns.push(Turn { id, before, after, title, by: who, at, others });
+            self.write_turns(&turns)?;
+        }
+        if sure || !keep {
+            let _ = fs::remove_file(notes);
+        }
+        let (files, stay) = (files.into_iter().collect(), stay.into_iter().collect());
+        Ok(Some(CutShort { title, files, sure, stay, old }))
+    }
+
+    /// Files that others than `who` changed since `then`, in work that has ended or still goes on.
+    fn others(&self, turns: &[Turn], then: u64, who: &str) -> BTreeSet<String> {
         let mut all = BTreeSet::new();
-        for t in turns.iter().filter(|t| t.by != self.me && t.at >= then) {
+        for t in turns.iter().filter(|t| t.by != who && t.at >= then) {
             let theirs = self.changed(&t.before, &t.after).unwrap_or_default();
             all.extend(theirs.into_iter().map(|c| c.1).filter(|p| !t.others.contains(p)));
         }
-        for e in fs::read_dir(&self.store).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(who) = name.strip_prefix("window-").and_then(|n| n.strip_suffix(".txt")) else {
-                continue;
-            };
-            if who == self.me {
-                continue;
-            }
-            if runs(who.split('-').next().unwrap_or("")) {
-                all.extend(claimed(&e.path()));
-            } else {
-                let _ = fs::remove_file(e.path());
+        for (other, path) in self.windows().into_iter().filter(|w| w.0 != who) {
+            let (began, claims) = notes(&path);
+            // Of a window that is gone, only what it did meanwhile counts.
+            if left_behind(&path, &other).is_none() || began.is_some() && changed_at(&path) >= then {
+                all.extend(paths(claims));
             }
         }
         all
@@ -271,6 +477,7 @@ impl Checkpoints {
         let hold = self.hold(&Cancel::default())?;
         let files = self.record(&hold, before, id, title, then);
         let _ = fs::remove_file(self.claims(&self.me));
+        *self.notes.lock().unwrap() = None;
         files
     }
 
@@ -280,7 +487,8 @@ impl Checkpoints {
             return Ok(vec![]);
         }
         let mut turns = self.turns();
-        let (others, mine) = (self.others(&turns, then), claimed(&self.claims(&self.me)));
+        let others = self.others(&turns, then, &self.me);
+        let mine: BTreeSet<String> = paths(notes(&self.claims(&self.me)).1).collect();
         let changed = self.changed(before, &after)?.into_iter().map(|c| c.1);
         let (others, files): (BTreeSet<String>, BTreeSet<String>) =
             changed.partition(|p| others.contains(p) && !mine.contains(p));
@@ -542,6 +750,109 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_was_cut_off_can_be_taken_back() {
+        let t = Temp::new("cut");
+        let root = t.0.join("project");
+        let write = |f: &str, text: &str| fs::write(root.join(f), text).unwrap();
+        let read = |f: &str| fs::read_to_string(root.join(f)).unwrap();
+        let open = || Checkpoints::open(&root, &t.0).unwrap();
+        let edit = |c: &Checkpoints, f: &str, text: &str| {
+            let old = fs::read(root.join(f)).ok();
+            c.claim(f, old.as_deref(), text.as_bytes());
+            write(f, text);
+        };
+        let start = |title: &str| {
+            ["a", "b"].iter().for_each(|f| write(f, "old"));
+            let c = open();
+            c.begin(&c.save().unwrap(), "7", title, now());
+            c
+        };
+        let look = |c: &Checkpoints, keep| {
+            let mut all: Vec<_> =
+                c.cut().into_iter().map(|x| c.look_at(x, keep, &Cancel::default()).unwrap()).collect();
+            assert!(all.len() < 2);
+            all.pop().flatten()
+        };
+        // While the window is there, nothing was cut off. Then its program ends without a word.
+        let gone = start("one");
+        edit(&gone, "a", "1");
+        edit(&gone, "a", "12");
+        edit(&gone, "new", "n");
+        let c = open();
+        assert!(c.cut().is_empty());
+        drop(gone);
+        // The user goes on with another file, which stays.
+        write("b", "mine");
+        std::thread::sleep(Duration::from_millis(5));
+        let c = open();
+        let s = look(&c, false).unwrap();
+        assert!(s.sure && s.title == "one", "{s:?}");
+        assert_eq!((s.files, s.stay), (vec!["a".to_string(), "new".into()], vec!["b".to_string()]));
+        assert_eq!(look(&c, false), None);
+        assert_eq!(c.undo().unwrap().1, ["a", "new"]);
+        assert!(!root.join("new").exists() && read("a") == "old" && read("b") == "mine");
+        // The user edited the same file since, or before the agent did.
+        for early in [false, true] {
+            let gone = start("two");
+            if early {
+                write("a", "mine");
+            }
+            edit(&gone, "a", "1");
+            drop(gone);
+            if !early {
+                write("a", "1 and mine");
+            }
+            let c = open();
+            assert!(!look(&c, true).unwrap().sure);
+            let s = look(&c, false).unwrap();
+            assert!(!s.sure && s.old == [("a".to_string(), Some(b"old".to_vec()))], "{s:?}");
+            assert_eq!(look(&c, false), None);
+            assert_eq!(c.undo().unwrap_err(), "There is nothing to undo.");
+            assert!(read("a").contains(if early { "1" } else { "mine" }));
+        }
+        // Only a command ran, so nobody knows whose change it is.
+        drop(start("three"));
+        write("b", "?");
+        let s = look(&open(), false).unwrap();
+        assert!(!s.sure && s.files.is_empty() && s.stay == ["b"]);
+        // It changed nothing, or came to its end.
+        drop(start("four"));
+        assert_eq!(look(&open(), false), None);
+        let c = start("five");
+        let before = c.save().unwrap();
+        edit(&c, "a", "5");
+        c.finish(&before, "7", "five").unwrap();
+        drop(c);
+        assert!(open().cut().is_empty());
+        // Another window was killed while this one worked. Its file is not this one's.
+        let (x, y) = (start("x"), open());
+        let (began, before) = (now(), y.save().unwrap());
+        std::thread::sleep(Duration::from_millis(5));
+        edit(&x, "a", "x");
+        drop(x);
+        edit(&y, "b", "y");
+        assert_eq!(y.finish_since(&before, "", "y", began).unwrap(), ["b"]);
+        assert_eq!(look(&y, false).unwrap().files, ["a"]);
+        fs::remove_file(y.store.join("turns.jsonl")).unwrap();
+        drop(y);
+        // The power went for two windows at once: each turn has its own files.
+        let (x, y) = (start("x"), open());
+        y.begin(&y.save().unwrap(), "8", "y", now());
+        edit(&x, "a", "x");
+        edit(&y, "b", "y");
+        drop((x, y));
+        let c = open();
+        let mut both: Vec<_> =
+            c.cut().into_iter().map(|x| c.look_at(x, false, &Cancel::default()).unwrap().unwrap()).collect();
+        both.sort_by(|a, b| a.title.cmp(&b.title));
+        assert!(both.iter().all(|s| s.sure && s.stay.is_empty()), "{both:?}");
+        assert_eq!(
+            (&both[0].files[..], &both[1].files[..]),
+            (&["a".to_string()][..], &["b".to_string()][..])
+        );
+    }
+
+    #[test]
     fn two_windows_undo_only_their_own() {
         let t = Temp::new("windows");
         let root = t.0.join("project");
@@ -555,15 +866,15 @@ mod tests {
         let (began, before) = (now(), one.save().unwrap());
         // The other window works meanwhile: one turn ends, the next is still going on.
         write("b", "two");
-        two.claim("b");
+        two.claim("b", None, b"");
         assert_eq!(two.finish_since(&before, "", "two", began).unwrap(), ["b"]);
         write("c", "two");
-        two.claim("c");
+        two.claim("c", None, b"");
         // This one only answered a question.
         assert!(one.finish_since(&before, "", "one", began).unwrap().is_empty());
         assert!(one.undo().unwrap_err().contains("another window"));
         write("a", "one");
-        one.claim("a");
+        one.claim("a", None, b"");
         assert_eq!(one.finish_since(&before, "", "one", began).unwrap(), ["a"]);
         assert_eq!(two.undo().unwrap(), ("two".into(), vec!["b".into()]));
         assert_eq!((read("a"), read("b"), read("c")), ("one".into(), "old".into(), "two".into()));
@@ -578,20 +889,20 @@ mod tests {
         // Both changed the same file: then it belongs to both.
         let (began, before) = (now(), one.save().unwrap());
         write("b", "both");
-        two.claim("b");
-        one.claim("b");
+        two.claim("b", None, b"");
+        one.claim("b", None, b"");
         assert_eq!(one.finish_since(&before, "", "one", began).unwrap(), ["b"]);
         assert_eq!(two.finish_since(&before, "", "two", began).unwrap(), ["b"]);
         fs::remove_file(two.store.join("turns.jsonl")).unwrap();
         // A window that crashed holds nothing back.
         write("a", "one");
-        fs::write(one.claims("999999999-0"), "a\0").unwrap();
+        fs::write(one.claims("999999999-0"), r#"{"path":"a","old":null,"now":1}"#).unwrap();
         let before = one.turns();
         assert!(before.is_empty());
         let last = one.text(&["rev-parse", &two.save().unwrap()]).unwrap();
         write("a", "again");
         assert_eq!(one.finish_since(&last, "", "one", began).unwrap(), ["a"]);
-        assert!(!one.claims("999999999-0").exists());
+        assert!(one.cut().is_empty() && !one.claims("999999999-0").exists());
     }
 
     #[cfg(unix)]

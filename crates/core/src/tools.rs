@@ -182,7 +182,7 @@ fn read_text(path: &Path) -> Option<String> {
     Some(String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
-fn hash(b: &[u8]) -> u64 {
+pub(crate) fn hash(b: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hasher};
     let mut h = DefaultHasher::new();
     h.write(b);
@@ -1024,12 +1024,12 @@ impl Tools {
         if let Some(d) = full.parent() {
             fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        if let Some(u) = &self.undo {
+            u.claim(&self.shown(full), old, text.as_bytes());
+        }
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
         self.touched.lock().unwrap().insert(self.shown(full));
-        if let Some(u) = &self.undo {
-            u.claim(&self.shown(full));
-        }
         let (old, now) = (old.map(hash), hash(text.as_bytes()));
         let mut wrote = self.wrote.lock().unwrap();
         let w = wrote.entry(self.shown(full)).or_insert(Wrote { first: old, last: now, alone: true });
