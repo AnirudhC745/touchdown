@@ -243,7 +243,8 @@ mod tests {
     fn an_editor_that_fails_changes_nothing_and_leaves_nothing() {
         for (name, script, words) in [
             ("bad", "echo new > \"$2\"; exit 3", "exit status: 3"),
-            ("crash", "echo new > \"$2\"; kill -9 $$", "SIGKILL"),
+            // Some shells say SIGKILL here and others 137.
+            ("crash", "echo new > \"$2\"; kill -9 $$", "ended with an error"),
             ("lost", "rm \"$2\"", "left no file"),
             ("window", "true", "code --wait"),
         ] {
