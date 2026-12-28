@@ -777,7 +777,7 @@ impl Game {
         }
         if stops {
             return unknown(
-                "the check stops at the first step that fails, and the steps after it did not run",
+                "the check has several steps and stops at the first failure, so some tests may not have run",
             );
         }
         static PYTEST: OnceLock<Regex> = OnceLock::new();
@@ -1088,6 +1088,7 @@ fn steps(line: &str, root: &Path, deep: usize) -> Vec<String> {
         "mv",
         "echo",
         "printf",
+        "date",
         "export",
         "set",
         "unset",
@@ -2343,6 +2344,8 @@ mod tests {
             (r#""test": "node --test a.js && node --test b.js""#, true),
             (r#""test": "npm run lint && npm run unit", "lint": "eslint .", "unit": "ava""#, false),
             (r#""test": "npm run unit && npm run types", "unit": "borp", "types": "tsd""#, true),
+            // As in iamkun/dayjs.
+            (r#""test": "TZ=Asia/Tokyo npm run tz", "tz": "date && jest a.test --coverage=false""#, false),
             (r#""test": "ava", "posttest": "node smoke.js""#, true),
             (r#""test": "mocha --bail""#, true),
             (r#""test": "pnpm -r test""#, true),

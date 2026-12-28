@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `touchdown ref`: the note about the sandbox also comes when a Go test panics
+- `touchdown ref`: a script such as `date && jest` counts as one step with tests, so old failures are told apart from new ones
+
 ## 0.9.0 - 2026-12-28
 
 Your work is better protected when something goes wrong: a crash, a closed window or a second one in the same project.

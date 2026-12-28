@@ -950,7 +950,7 @@ fn a_step_that_did_not_run_is_not_called_good() {
     put(&b, "two", "new\n");
     let v = judge(&b, check);
     assert_eq!((v.call, &v.failed[..]), (Call::NoCall, &["a.py::old".to_string()][..]), "{v:?}");
-    assert!(v.reason.contains("the steps after it did not run"), "{}", v.reason);
+    assert!(v.reason.contains("some tests may not have run"), "{}", v.reason);
     // Both stop at the same step, so what is new there is new.
     put(&b, "one", "old\nnew\n");
     let v = judge(&b, check);
@@ -962,6 +962,11 @@ fn a_step_that_did_not_run_is_not_called_good() {
     // A step without tests hides none.
     put(&b, "one", "old\n");
     assert_eq!(judge(&b, "echo eslint && sh step.sh one").call, Call::FailedBefore);
+    let date = "date && sh step.sh one";
+    assert_eq!(judge(&b, date).call, Call::FailedBefore);
+    put(&b, "one", "old\nnew\n");
+    let v = judge(&b, date);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
 }
 
 #[test]
@@ -1229,7 +1234,7 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     let Some(b) = steps_of(script, &[("one", "old\n"), ("two", "")]) else { return };
     put(&b, "two", "new\n");
     let v = judge(&b, "npm test");
-    assert!(v.call == Call::NoCall && v.reason.contains("the steps after it did not run"), "{v:?}");
+    assert!(v.call == Call::NoCall && v.reason.contains("some tests may not have run"), "{v:?}");
     // Another script than at the commit has other steps.
     let Some(b) = steps_of("sh step.sh one && sh step.sh two", &[("one", "old\n"), ("two", "")]) else {
         return;
