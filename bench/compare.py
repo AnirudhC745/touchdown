@@ -195,9 +195,17 @@ def command(agent, binary, model, goal, url, home):
     sys.exit(f"unknown agent {agent}")
 
 
-def judge(task, work, patience=120):
+def tests_of(task):
     source = task / "hidden" if (task / "hidden").is_dir() else task / "project"
-    for f in source.rglob("*test*.py"):
+    tests = list(source.rglob("*test*.py"))
+    if not tests:  # some versions of Python call it a success when there is nothing to run
+        sys.exit(f"{task.name} has no Python tests, and only those are run here")
+    return source, tests
+
+
+def judge(task, work, patience=120):
+    source, tests = tests_of(task)
+    for f in tests:
         to = work / f.relative_to(source)
         to.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(f, to)
@@ -223,10 +231,12 @@ def main():
     a.add_argument("--bin", action="append", default=[], metavar="AGENT=PATH", help="where another agent is, if not on the PATH")
     a.add_argument("--out", help="write every run to this .jsonl file")
     o = a.parse_args()
+    tasks = sorted(p for p in pathlib.Path(o.tasks).iterdir() if (p / "goal.txt").exists())
+    for t in tasks:  # before anything costs money
+        tests_of(t)
     key = os.environ["TENSORFACTORY_API_KEY"]
     prices = price(o.model, key)
     port = meter(o.model, key, prices, o.limit)
-    tasks = sorted(p for p in pathlib.Path(o.tasks).iterdir() if (p / "goal.txt").exists())
     work = [(ag, t, n) for n in range(o.runs) for t in tasks for ag in o.agents.split(",")]
     random.Random(1).shuffle(work)  # so a slow minute at the server does not hit one agent only
 

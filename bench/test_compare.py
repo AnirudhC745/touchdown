@@ -24,6 +24,18 @@ class Judge(unittest.TestCase):
     def test_code_that_never_ends_is_not_solved(self):
         self.assertFalse(self.judged("def f():\n    while True: pass\n", patience=2))
 
+    def test_a_task_in_another_language_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            task = pathlib.Path(tmp, "task")
+            (task / "project").mkdir(parents=True)
+            (task / "project/it.test.js").write_text("throw 1\n")
+            with self.assertRaisesRegex(SystemExit, "no Python tests"):
+                compare.judge(task, pathlib.Path(tmp))
+
+    def test_all_our_tasks_have_tests(self):
+        for goal in compare.HERE.glob("tasks/*/goal.txt"):
+            self.assertTrue(compare.tests_of(goal.parent)[1])
+
 
 if __name__ == "__main__":
     unittest.main()
