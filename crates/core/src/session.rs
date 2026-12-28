@@ -70,8 +70,8 @@ enum Line {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Piece {
-    /// The byte where a line of the file starts, and which of its messages. Lines never move.
-    Old(u64, usize),
+    /// The `mark` of a message that an earlier line has.
+    Old(u64),
     New(Message),
 }
 
@@ -85,32 +85,45 @@ impl Line {
     }
 }
 
-/// The lines of a file, each with the byte it starts at. Damaged ones and those of a newer version are left out.
-fn lines(file: &[u8]) -> Vec<(u64, Line)> {
-    let (mut all, mut start): (Vec<(u64, Line)>, _) = (vec![], 0);
+/// The lines of a file. Damaged ones and those of a newer version are left out.
+fn lines(file: &[u8]) -> Vec<Line> {
+    // What a `Short` can name, up to the line `seen`. A file without one does not need it.
+    let (mut all, mut known, mut seen): (Vec<Line>, HashMap<u64, Message>, _) = (vec![], HashMap::new(), 0);
     for l in file.split_inclusive(|b| *b == b'\n') {
         let line = match serde_json::from_str(&String::from_utf8_lossy(l)).ok() {
             Some(Line::Short { messages, by }) => {
-                let find = |start: u64, at: usize| {
-                    let i = all.binary_search_by_key(&start, |l| l.0).ok()?;
-                    all[i].1.messages().get(at).cloned()
-                };
-                // One that is lost keeps its place, because later lines count on the order.
-                let whole = |p| match p {
-                    Piece::New(m) => m,
-                    Piece::Old(start, at) => find(start, at)
-                        .unwrap_or_else(|| Message::user("(A part of the conversation is damaged here.)")),
-                };
-                Some(Line::Reset { messages: messages.into_iter().map(whole).collect(), by })
+                for l in &all[seen..] {
+                    known.extend(l.messages().iter().map(|m| (mark(m), m.clone())));
+                }
+                seen = all.len();
+                let (mut named, mut lost) = (0, 0);
+                let mut whole = vec![];
+                for p in messages {
+                    whole.push(match p {
+                        Piece::New(m) => {
+                            known.insert(mark(&m), m.clone());
+                            m
+                        }
+                        Piece::Old(id) => {
+                            named += 1;
+                            known.get(&id).cloned().unwrap_or_else(|| {
+                                lost += 1;
+                                Message::user("(A part of the conversation is damaged here.)")
+                            })
+                        }
+                    });
+                }
+                // With most of it gone, the long conversation before this line says more.
+                (lost * 2 <= named).then_some(Line::Reset { messages: whole, by })
             }
             l => l,
         };
-        all.extend(line.map(|line| (start, line)));
-        start += l.len() as u64;
+        all.extend(line);
     }
     all
 }
 
+/// Names a message by what it says. So a file that somebody edited can never give another one in its place.
 fn mark(m: &Message) -> u64 {
     crate::tools::hash(serde_json::to_string(m).unwrap_or_default().as_bytes())
 }
@@ -122,8 +135,8 @@ pub struct Session {
     file: Option<File>,
     /// Names this window if the conversation was open in another one already.
     by: Option<String>,
-    /// Where the file has each message, as in `Piece::Old`.
-    places: HashMap<u64, (u64, usize)>,
+    /// The `mark` of each message that the file has.
+    has: HashSet<u64>,
     /// The last line could not be written whole.
     torn: bool,
 }
@@ -162,8 +175,8 @@ struct Said {
 }
 
 impl Replay {
-    fn read(lines: &[(u64, Line)]) -> Replay {
-        let mut left: Vec<&Line> = lines.iter().map(|l| &l.1).collect();
+    fn read(lines: &[Line]) -> Replay {
+        let mut left: Vec<&Line> = lines.iter().collect();
         // Going back means leaving out what was said after the turn began, so the last such line goes first.
         while let Some(at) = left.iter().rposition(|l| matches!(l, Line::Rewind { .. })) {
             let Line::Rewind { id, by } = left[at] else { unreachable!() };
@@ -288,7 +301,7 @@ fn path(brain: &Path, id: &str) -> PathBuf {
     brain.join("sessions").join(format!("{id}.jsonl"))
 }
 
-fn saved(brain: &Path, id: &str) -> std::io::Result<Vec<(u64, Line)>> {
+fn saved(brain: &Path, id: &str) -> std::io::Result<Vec<Line>> {
     fs::read(path(brain, id)).map(|b| lines(&b))
 }
 
@@ -332,30 +345,26 @@ impl Session {
     }
 
     fn new(id: String, file: Option<File>, by: Option<String>) -> Session {
-        Session { id, model: None, file, by, places: HashMap::new(), torn: false }
+        Session { id, model: None, file, by, has: HashSet::new(), torn: false }
     }
 
     fn write(&mut self, line: &Line) {
         if let (Some(f), Ok(mut text)) = (&mut self.file, serde_json::to_string(line)) {
             text.push('\n');
-            let size = text.len() as u64;
             // The rest of a broken line must not spoil this one.
             if self.torn {
                 text.insert(0, '\n');
             }
             self.torn = f.write_all(text.as_bytes()).is_err();
-            // Another window may have written too, but after a write this file is at the end of our line.
-            let Some(start) = f.stream_position().ok().filter(|_| !self.torn).map(|end| end - size) else {
+            if self.torn {
                 return;
-            };
+            }
             match line {
-                Line::Message { message, .. } => drop(self.places.insert(mark(message), (start, 0))),
+                Line::Message { message, .. } => drop(self.has.insert(mark(message))),
                 Line::Short { messages, .. } => {
-                    for (at, p) in messages.iter().enumerate() {
-                        if let Piece::New(m) = p {
-                            self.places.insert(mark(m), (start, at));
-                        }
-                    }
+                    let new =
+                        messages.iter().filter_map(|p| if let Piece::New(m) = p { Some(m) } else { None });
+                    self.has.extend(new.map(mark));
                 }
                 _ => {}
             }
@@ -477,7 +486,7 @@ impl Session {
         Ok(Replay::read(&Self::lines(brain, id)?))
     }
 
-    fn lines(brain: &Path, id: &str) -> Result<Vec<(u64, Line)>> {
+    fn lines(brain: &Path, id: &str) -> Result<Vec<Line>> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit() || c == '-') {
             return Err(format!("`{id}` is not a session id"));
         }
@@ -486,8 +495,8 @@ impl Session {
 
     /// Notes that the conversation was shortened to these messages.
     pub fn reset(&mut self, messages: &[Message]) {
-        let piece = |m: &Message| match self.places.get(&mark(m)) {
-            Some((start, at)) => Piece::Old(*start, *at),
+        let piece = |m: &Message| match self.has.get(&mark(m)) {
+            Some(id) => Piece::Old(*id),
             None => Piece::New(m.clone()),
         };
         let messages = messages.iter().map(piece).collect();
@@ -517,9 +526,7 @@ impl Session {
             None => {}
         }
         let all = Self::lines(brain, id)?;
-        for (start, line) in &all {
-            s.places.extend(line.messages().iter().enumerate().map(|(at, m)| (mark(m), (*start, at))));
-        }
+        s.has = all.iter().flat_map(Line::messages).map(mark).collect();
         let r = Replay::read(&all);
         let messages = r.messages(None);
         s.model = r.model;
@@ -604,17 +611,53 @@ mod tests {
             assert_eq!(all.iter().filter(|m| **m == say(t)).count(), 1, "{t}: {all:?}");
         }
         assert_eq!(all.len(), 5);
-        // One whose line was damaged keeps its place, so that a later line still finds the others.
-        one.reset(&[say("d"), say("late")]);
-        one.reset(&[say("d"), say("late"), say("last")]);
-        let file = path(&dir, &one.id);
-        let text = fs::read_to_string(&file).unwrap().replacen(r#""text":"d""#, r#""text":"d'"#, 1);
-        fs::write(&file, text).unwrap();
-        let (_, all) = Session::read(&dir, &one.id).unwrap();
-        for t in ["late", "last", "two again"] {
-            assert!(all.contains(&say(t)), "{t}: {all:?}");
-        }
-        assert!(all.len() == 5 && !all.contains(&say("d")), "{all:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_somebody_edited_never_gives_another_message() {
+        let dir = std::env::temp_dir().join(format!("td-edited-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let say = |t: &str| Message::user(t);
+        let mut s = Session::create(&dir, "S").unwrap();
+        // Lines of the same length, so that a line taken out moves each one to where another one was.
+        for t in ["m0", "m1", "m2", "m3", "m4", "m5"] {
+            s.add(&say(t));
+        }
+        let kept = ["m3", "m4", "m5"].map(say);
+        s.reset(&[&[say("summary")], &kept[..]].concat());
+        s.add(&say("m6"));
+        s.reset(&[&[say("shorter"), say("summary")], &kept[..], &[say("m6")]].concat());
+        let file = path(&dir, &s.id);
+        let whole = fs::read_to_string(&file).unwrap();
+        let after = |edit: &dyn Fn(&str) -> Option<String>| {
+            fs::write(&file, whole.lines().filter_map(edit).map(|l| l + "\n").collect::<String>()).unwrap();
+            let all = Session::read(&dir, &s.id).unwrap().1.into_iter();
+            all.map(|m| if let Message::User { text, .. } = m { text } else { panic!() }).collect::<Vec<_>>()
+        };
+        let good = ["shorter", "summary", "m3", "m4", "m5", "m6"];
+        assert_eq!(after(&|l| Some(l.into())), good);
+        // An early line that is longer or gone changes nothing for those that were kept.
+        assert_eq!(after(&|l| Some(l.replace("m1", "m1 and more"))), good);
+        assert_eq!(after(&|l| (!l.contains("m1")).then(|| l.into())), good);
+        // One that is lost keeps its place.
+        let gone = "(A part of the conversation is damaged here.)";
+        let lost = after(&|l| (!l.contains("m4")).then(|| l.into()));
+        assert_eq!(lost, ["shorter", "summary", "m3", gone, "m5", "m6"]);
+        // Without most of them the long conversation goes on. The second line still finds the first summary.
+        let lost = after(&|l| (!l.contains("m4") && !l.contains("m5")).then(|| l.into()));
+        assert_eq!(lost, ["shorter", "summary", "m3", gone, gone, "m6"]);
+        let lost = after(&|l| (!["m3", "m4", "m5"].iter().any(|m| l.contains(m))).then(|| l.into()));
+        assert_eq!(lost, ["m0", "m1", "m2", "m6"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_has_the_same_mark_after_saving() {
+        // Without exact reading, some of these come back a little different.
+        let thinking = (1..2000).map(|i| serde_json::json!({"n": 1.0 / f64::from(i)})).collect();
+        let m = Message::Assistant { text: "t".into(), reasoning: "r".into(), thinking, calls: vec![] };
+        let back: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(mark(&back), mark(&m));
     }
 }

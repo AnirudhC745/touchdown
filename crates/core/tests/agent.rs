@@ -6,6 +6,7 @@ use std::fs;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use touchdown_core::agent::{breakdown, side_question};
+use touchdown_core::checkpoint::Old;
 use touchdown_core::{Agent, Answer, Event, Home, Mode, Outcome, session::Session};
 use touchdown_models::fake::Answer as Reply;
 use touchdown_models::{Cancel, Message};
@@ -1013,7 +1014,7 @@ fn shortening_does_not_copy_what_the_file_has() {
     // Only the summary is new. The messages after it are in the file already.
     for l in short {
         let m = l["messages"].as_array().unwrap();
-        assert!(m[0].is_object() && m[1..].iter().all(Value::is_array), "{l}");
+        assert!(m[0].is_object() && m[1..].iter().all(Value::is_u64), "{l}");
     }
     // Nothing is lost: not after opening it again, not after another shortening, and not after going back.
     let mut a = b.agent_with(|o| o.resume = Some(id.clone()));
@@ -1112,7 +1113,7 @@ fn a_conversation_that_goes_on_knows_what_it_changed() {
     drop(a);
     let mut a = b.agent_with(|o| o.resume = Some(id));
     let new = "new \u{e4} file.txt".to_string();
-    assert_eq!(a.earlier, [("a.txt".to_string(), Some(b"one\n".to_vec())), (new.clone(), None)]);
+    assert_eq!(a.earlier, [("a.txt".to_string(), Old::Text("one\n".into())), (new.clone(), Old::New)]);
     let t = a.target().unwrap();
     a.shorten(&t).unwrap();
     let Message::User { text, .. } = &a.history()[0] else { panic!() };

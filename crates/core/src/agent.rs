@@ -143,7 +143,7 @@ pub struct Agent {
     /// The files the last turn changed.
     pub changed: Vec<String>,
     /// What a conversation that goes on had changed before, each file with its content from before that.
-    pub earlier: Vec<(String, Option<Vec<u8>>)>,
+    pub earlier: Vec<(String, crate::checkpoint::Old)>,
     /// Files and pictures that come with the next request, for example from an editor.
     pub attached: (String, Vec<Image>),
     greeted: bool,

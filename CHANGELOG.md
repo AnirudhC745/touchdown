@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `/undo` and `/rewind` no longer touch other files when a name has brackets. Taking back a change to `app/[id]/page.tsx` could also reset your own work in `app/i/page.tsx`
 - A single step that is too long for the model no longer blocks a long conversation
 - File names with line breaks can no longer look like your own words in a summary
+- Opening a conversation that had changed very large files no longer takes a lot of memory. Files over 2 MB are listed without counting their lines, and so is what goes beyond 20 MB in all
+- If you edit the saved file of a conversation by hand, the messages after your edit are still found. When most of a shortened part is gone, the long conversation before it goes on
 
 ## 0.9.0 - 2026-12-28
 

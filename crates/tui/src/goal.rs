@@ -2,6 +2,7 @@
 
 use crate::style::*;
 use std::path::{Path, PathBuf};
+use touchdown_core::checkpoint::{Old, ROOM, fits};
 use touchdown_core::diff::{DiffLine, counts, diff};
 use touchdown_core::results::{Checked, short};
 
@@ -117,7 +118,7 @@ pub fn passed(c: &Checked) -> String {
 pub struct File {
     pub name: String,
     path: PathBuf,
-    /// Before the first change. `None` for a new file.
+    /// Before the first change. `None` for a new file. Without a diff it only says that there was one.
     old: Option<String>,
     /// Unknown when a command changed it.
     pub diff: Option<Vec<DiffLine>>,
@@ -143,14 +144,22 @@ impl Files {
     }
 
     /// Files as they were before work that was cut off, or before a conversation that goes on.
-    pub fn since(&mut self, root: &Path, files: Vec<(String, Option<Vec<u8>>)>) {
+    pub fn since(&mut self, root: &Path, files: Vec<(String, Old)>) {
+        let mut room = ROOM;
         for (name, old) in files {
             let path = root.join(&name);
-            let text = old.map(String::from_utf8).transpose();
-            // A new picture is not text either.
-            let is_text = text.is_ok() && (!path.exists() || std::fs::read_to_string(&path).is_ok());
-            let diff = is_text.then(Vec::new);
-            self.0.push(File { name, path, old: text.unwrap_or_default(), diff });
+            let (old, known) = match old {
+                Old::New => (None, true),
+                Old::Text(t) => {
+                    String::from_utf8(t).map_or((Some(String::new()), false), |t| (Some(t), true))
+                }
+                Old::Large => (Some(String::new()), false),
+            };
+            // What is there now can be too large as well, and a new picture is not text either.
+            let can_compare = known
+                && std::fs::metadata(&path)
+                    .map_or(true, |m| fits(m.len(), &mut room) && std::fs::read_to_string(&path).is_ok());
+            self.0.push(File { name, path, old, diff: can_compare.then(Vec::new) });
         }
         self.look_again();
     }
@@ -165,9 +174,9 @@ impl Files {
     /// Compares with what is on disk, after a command, an undo or a step back.
     pub fn look_again(&mut self) {
         self.0.retain_mut(|f| {
-            // Pictures and other files that are not text have no diff.
+            // Pictures and files that are too large have no diff.
             if f.diff.is_none() {
-                return f.path.exists();
+                return f.old.is_some() || f.path.exists();
             }
             let now = std::fs::read_to_string(&f.path).ok();
             if now == f.old {
@@ -263,6 +272,31 @@ mod tests {
         f.look_again();
         assert_eq!(f.list(20), ["a.txt"]);
         assert_eq!(tail("src/deep/file.rs", 8), "…file.rs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_that_are_too_large_are_listed_without_lines() {
+        let dir = std::env::temp_dir().join(format!("td-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, size) in [("grown", ROOM), ("log", 9), ("new", ROOM), ("small", 0)] {
+            std::fs::File::create(dir.join(name)).unwrap().set_len(size).unwrap();
+        }
+        let text = || Old::Text("1\n".into());
+        let old = [
+            ("gone", text()),
+            ("gone log", Old::Large),
+            ("gone new", Old::New),
+            ("grown", text()),
+            ("log", Old::Large),
+            ("new", Old::New),
+            ("small", text()),
+        ];
+        let mut f = Files::default();
+        f.since(&dir, old.map(|(n, o)| (n.to_string(), o)).into());
+        let list: Vec<String> =
+            f.0.iter().map(|f| format!("{} {}", f.name, cut(&f.size(), 0, 99).1)).collect();
+        assert_eq!(list, ["gone -1", "gone log ", "grown ", "log ", "new ", "small -1"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

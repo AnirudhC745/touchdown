@@ -60,6 +60,27 @@ pub struct Cut {
     _file: Locked,
 }
 
+/// A file as it was before some work.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Old {
+    /// It was not there.
+    New,
+    Text(Vec<u8>),
+    /// There is no room to compare it.
+    Large,
+}
+
+/// To compare files, their content is held in memory: at most this much of one file, and of all together.
+const LARGEST: u64 = 2_000_000;
+pub const ROOM: u64 = 20_000_000;
+
+/// Whether a file of this size can be compared. If so, it takes its part of the room.
+pub fn fits(size: u64, room: &mut u64) -> bool {
+    let fits = size <= LARGEST.min(*room);
+    *room -= if fits { size } else { 0 };
+    fits
+}
+
 /// What is known about a turn that was cut off.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CutShort {
@@ -71,7 +92,7 @@ pub struct CutShort {
     /// Other files that changed since. A command may have done it, or the user. They stay as they are.
     pub stay: Vec<String>,
     /// If it is not sure: all of these files as they were before that turn.
-    pub old: Vec<(String, Option<Vec<u8>>)>,
+    pub old: Vec<(String, Old)>,
 }
 
 /// Held while the store changes. Other windows wait. It ends by itself, also after a crash.
@@ -436,7 +457,16 @@ impl Checkpoints {
         sure &= !files.is_empty();
         let old = match sure {
             true => vec![],
-            false => files.union(&stay).map(|f| (f.clone(), self.content(&before, f))).collect(),
+            false => {
+                // Git takes one name a line, so one with a line break is only shown.
+                let (odd, names): (Vec<_>, Vec<_>) =
+                    files.union(&stay).cloned().partition(|f| f.contains('\n'));
+                let known = self.old(names.iter().map(|f| (f.clone(), &before[..])).collect());
+                let only = |f: Vec<String>| f.into_iter().map(|f| (f, Old::Large)).collect::<Vec<_>>();
+                let mut old = known.unwrap_or_else(|_| only(names));
+                old.extend(only(odd));
+                old
+            }
         };
         if sure {
             let (others, title) = (&changed - &files, title.clone());
@@ -623,8 +653,8 @@ impl Checkpoints {
         Ok(files)
     }
 
-    /// Every file that these turns changed, with its content from before the first of them. `None` if it was new.
-    pub fn before(&self, ids: &[String]) -> Result<Vec<(String, Option<Vec<u8>>)>> {
+    /// Every file that these turns changed, as it was before the first of them.
+    pub fn before(&self, ids: &[String]) -> Result<Vec<(String, Old)>> {
         let mut turns = self.turns();
         turns.retain(|t| !t.id.is_empty() && ids.contains(&t.id));
         if turns.is_empty() {
@@ -648,27 +678,34 @@ impl Checkpoints {
                 }
             }
         }
-        let ask = first.iter().map(|(path, tree)| format!("{tree}:{path}\n")).collect();
-        let out = self.feed(&["cat-file", "--batch"], ask)?;
-        let (mut rest, mut files) = (&out[..], vec![]);
-        for path in first.into_keys() {
-            let end = rest.iter().position(|b| *b == b'\n').ok_or("git stopped early")?;
-            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
-            rest = &rest[end + 1..];
-            let mut old = None;
-            // Without a size nothing follows: it was not there, or it is another git project.
-            let parts: Vec<&str> = head.split(' ').collect();
-            if let [_, kind @ ("blob" | "tree" | "commit" | "tag"), size] = parts[..]
-                && let Ok(size) = size.parse::<usize>()
-            {
-                let content = rest.get(..size).ok_or("git stopped early")?;
-                // It can have been a folder.
-                old = (kind == "blob").then(|| content.to_vec());
-                rest = rest.get(size + 1..).unwrap_or_default();
+        self.old(first.into_iter().map(|(path, tree)| (path, &tree[..])).collect())
+    }
+
+    /// Each of these files as it was in the tree beside it.
+    fn old(&self, files: Vec<(String, &str)>) -> Result<Vec<(String, Old)>> {
+        // The sizes first, so that git never hands over a file that is too large.
+        let ask = files.iter().map(|(path, tree)| format!("{tree}:{path}\n")).collect();
+        let out = self.feed(&["cat-file", "--batch-check"], ask)?;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let (mut heads, mut room) = (out.split_terminator('\n'), ROOM);
+        let (mut all, mut ask) = (vec![], vec![]);
+        for (path, _) in files {
+            let parts: Vec<&str> = heads.next().ok_or("git stopped early")?.split(' ').collect();
+            // Anything else was not there, or it was a folder or another git project.
+            let size = if let [_, "blob", size] = parts[..] { size.parse::<u64>().ok() } else { None };
+            if let Some(size) = size.filter(|s| fits(*s, &mut room)) {
+                ask.push((all.len(), size as usize, format!("{}\n", parts[0])));
             }
-            files.push((path, old));
+            all.push((path, if size.is_some() { Old::Large } else { Old::New }));
         }
-        Ok(files)
+        let out = self.feed(&["cat-file", "--batch"], ask.iter().map(|a| &a.2[..]).collect())?;
+        let mut rest = &out[..];
+        for (at, size, _) in ask {
+            let start = rest.iter().position(|b| *b == b'\n').ok_or("git stopped early")? + 1;
+            all[at].1 = Old::Text(rest.get(start..start + size).ok_or("git stopped early")?.to_vec());
+            rest = rest.get(start + size + 1..).unwrap_or_default();
+        }
+        Ok(all)
     }
 
     /// Runs git with this on its input.
@@ -835,10 +872,39 @@ mod tests {
         fs::write(root.join("was"), "a file").unwrap();
         fs::write(root.join("x missing"), "two").unwrap();
         c.finish(&before, "1", "turn").unwrap();
-        let old = |s: &str| Some(s.as_bytes().to_vec());
-        let want =
-            [("inner", None), ("was", None), ("was/file", old("in a folder")), ("x missing", old("one"))];
+        let old = |s: &str| Old::Text(s.into());
+        let want = [
+            ("inner", Old::New),
+            ("was", Old::New),
+            ("was/file", old("in a folder")),
+            ("x missing", old("one")),
+        ];
         assert_eq!(c.before(&["1".into()]).unwrap(), want.map(|(n, o)| (n.to_string(), o)));
+    }
+
+    #[test]
+    fn old_files_that_are_too_large_are_only_named() {
+        let t = Temp::new("large");
+        let root = t.0.join("project");
+        // Eleven that fit alone, but not together. The last one is small enough for the room that is left.
+        let mut sizes: Vec<(String, u64)> = (10..21).map(|i| (format!("{i}"), LARGEST - 1)).collect();
+        sizes.extend([("0 large".into(), LARGEST + 1), ("small".into(), 5)]);
+        for (name, size) in &sizes {
+            fs::File::create(root.join(name)).unwrap().set_len(*size).unwrap();
+        }
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let before = c.save().unwrap();
+        for (name, _) in &sizes {
+            fs::write(root.join(name), "now").unwrap();
+        }
+        fs::write(root.join("new"), "now").unwrap();
+        c.finish(&before, "1", "turn").unwrap();
+        let old = c.before(&["1".into()]).unwrap();
+        assert_eq!(old.len(), 14);
+        let is = |o: Old| old.iter().filter(|f| f.1 == o).map(|f| &f.0[..]).collect::<Vec<_>>();
+        assert_eq!((is(Old::Large), is(Old::New)), (vec!["0 large", "20"], vec!["new"]));
+        assert_eq!(is(Old::Text(vec![0; 5])), ["small"]);
+        assert_eq!(is(Old::Text(vec![0; LARGEST as usize - 1])).len(), 10);
     }
 
     #[test]
@@ -936,7 +1002,7 @@ mod tests {
             let c = open();
             assert!(!look(&c, true).unwrap().sure);
             let s = look(&c, false).unwrap();
-            assert!(!s.sure && s.old == [("a".to_string(), Some(b"old".to_vec()))], "{s:?}");
+            assert!(!s.sure && s.old == [("a".to_string(), Old::Text("old".into()))], "{s:?}");
             assert_eq!(look(&c, false), None);
             assert_eq!(c.undo().unwrap_err(), "There is nothing to undo.");
             assert!(read("a").contains(if early { "1" } else { "mine" }));
