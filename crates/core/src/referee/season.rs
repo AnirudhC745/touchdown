@@ -505,6 +505,10 @@ impl Season<'_> {
         let failed: BTreeSet<&String> = now.check.failed.iter().collect();
         let known = !failed.is_empty() && failed.iter().all(|f| before.check.failed.contains(f));
         if known && !before.check.ok {
+            // The same tests can fail in every commit only because of the sandbox.
+            if let Some(why) = outside(&now.check.text).or(outside(&before.check.text)) {
+                return Err(format!("{why}."));
+            }
             let state = State::read(self.eyes, &point)?;
             let doubt = state.doubt.clone().filter(|d| !d.starts_with("the packages"));
             let state = State { doubt, ..state };

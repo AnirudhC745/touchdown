@@ -356,3 +356,15 @@ fn a_deleted_test_is_no_repair() {
     assert_eq!(calls(&r), [NoGood, Touchdown], "{r:?}");
     assert_eq!(r.rows[0].repaired, None, "{r:?}");
 }
+
+/// They fail in every commit, but only here. Nobody may read that as a project with broken tests.
+#[test]
+fn what_the_sandbox_stops_is_no_old_failure() {
+    let b = calc();
+    let run = "echo 'FAILED a.py::one - PermissionError: Operation not permitted'\necho 'FAILED a.py::two - 1 != 2'\necho '2 failed, 3 passed in 0.1s'\nexit 1\n";
+    commit(&b, "Run", &[("run.sh", run)]);
+    commit(&b, "Words", &[("calc.py", &format!("{GOOD}#\n"))]);
+    let r = record_with(&b, 1, |o| o.check = Some("sh run.sh".into()));
+    assert_eq!(calls(&r), [NoCall], "{r:?}");
+    assert!(r.rows[0].reason.contains("sandbox or this computer does not allow"), "{r:?}");
+}
