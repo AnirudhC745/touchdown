@@ -640,8 +640,8 @@ fn a_new_failure_next_to_an_old_one_is_told_apart() {
     let b = bed(&[("run.sh", run), ("code.js", "good\n"), ("data.json", "1")]);
     put(&b, "code.js", "bad\n");
     let v = judge(&b, "sh run.sh");
-    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["all \u{203a} new".to_string()][..]), "{v:?}");
-    assert_eq!(v.failed_before, ["all \u{203a} old"], "{v:?}");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.test.js \u{203a} all \u{203a} new".to_string()][..]), "{v:?}");
+    assert_eq!(v.failed_before, ["a.test.js \u{203a} all \u{203a} old"], "{v:?}");
     // Tests can be made from data, and then nobody knows whether the same ones ran.
     put(&b, "data.json", "2");
     let v = judge(&b, "sh run.sh");
