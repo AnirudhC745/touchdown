@@ -768,6 +768,16 @@ mod tests {
         (c, dir.join("app").canonicalize().unwrap())
     }
 
+    /// The conversation may still be being saved, so that a new file appears while the folder is removed.
+    fn clean_up(app: &std::path::Path) {
+        let top = app.parent().unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while let Err(e) = std::fs::remove_dir_all(top) {
+            assert!(std::time::Instant::now() < end, "{e}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn an_editor_works_with_a_session() {
         let edit = |o: &str, n: &str| Say::call("edit_file", json!({"path": "a.txt", "old": o, "new": n}));
@@ -828,7 +838,7 @@ mod tests {
         assert!(r["result"]["modes"].is_object(), "{r}");
         assert!(c.kinds().contains(&"user_message_chunk") && c.kinds().contains(&"tool_call"));
         assert_eq!(c.ask(13, "nope", json!({}))["error"]["code"], -32601);
-        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
+        clean_up(&app);
     }
 
     #[test]
@@ -845,7 +855,7 @@ mod tests {
         assert_eq!(c.ask(4, "session/prompt", p)["error"]["code"], -32600, "one at a time");
         c.send(json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": id}}));
         assert_eq!(c.until(3)["result"]["stopReason"], "cancelled");
-        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
+        clean_up(&app);
     }
 
     #[test]
