@@ -276,7 +276,7 @@ fn nothing_runs_twice_without_need() {
         events.iter().filter_map(|e| if let Event::Notice(n) = e { Some(n) } else { None }).collect();
     let runs = said.iter().filter(|n| n.starts_with("Commit ")).count();
     assert_eq!(runs, 2, "{said:?}");
-    assert!(said.iter().any(|n| n.contains("left.")), "{said:?}");
+    assert!(!said.iter().any(|n| n.contains("left.")), "these take a moment: {said:?}");
 }
 
 #[test]

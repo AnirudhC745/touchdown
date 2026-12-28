@@ -295,10 +295,7 @@ impl Season<'_> {
             }
             let recent = &took[took.len().saturating_sub(5)..];
             let each = recent.iter().sum::<f64>() / recent.len().max(1) as f64;
-            let left = match recent.len() {
-                0 => String::new(),
-                _ => format!(" About {} left.", time(each * (count.saturating_sub(i).max(1)) as f64)),
-            };
+            let left = left(each * count.saturating_sub(i).max(1) as f64);
             let what = match i < count {
                 true => format!("Commit {} of {count}, {}.{left}", i + 1, self.all[i].short),
                 false => format!("The commit before them, {}.{left}", self.all[i].short),
@@ -757,12 +754,13 @@ fn copy_of(r: &Run) -> Run {
     Run { check, counts: r.counts.clone() }
 }
 
-fn time(seconds: f64) -> String {
-    match (seconds / 60.0).round() as u64 {
-        0 => "a minute".into(),
-        1 => "1 min".into(),
-        m @ ..90 => format!("{m} min"),
-        m => format!("{:.1} hours", m as f64 / 60.0),
+/// A guess of the time that is left, if it is worth a word.
+fn left(seconds: f64) -> String {
+    match seconds {
+        ..20.0 => String::new(),
+        ..90.0 => " About a minute left.".into(),
+        ..5400.0 => format!(" About {:.0} min left.", seconds / 60.0),
+        _ => format!(" About {:.1} hours left.", seconds / 3600.0),
     }
 }
 
@@ -1118,4 +1116,16 @@ fn block(text: &str, at: usize) -> (usize, usize) {
         from -= 1;
     }
     (from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn guesses_the_time_left() {
+        let said = [3.0, 40.0, 100.0, 1200.0, 7200.0].map(super::left);
+        let min =
+            [" About a minute left.", " About 2 min left.", " About 20 min left.", " About 2.0 hours left."];
+        assert_eq!(said[0], "");
+        assert_eq!(said[1..], min);
+    }
 }
