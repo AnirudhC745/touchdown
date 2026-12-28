@@ -9,7 +9,10 @@ pub fn check_command(root: &Path) -> Option<String> {
     let has = |f: &str| root.join(f).exists();
     let read = |f: &str| fs::read_to_string(root.join(f)).unwrap_or_default();
     if has("Cargo.toml") {
-        return Some("cargo test -q".into());
+        // Alone, it leaves out the other packages when the root is one itself. Where the project names
+        // `default-members`, it chose which ones count.
+        let all = cargo_table(root, "package") && cargo_table(root, "workspace") && !cargo_default(root);
+        return Some(if all { "cargo test -q --workspace" } else { "cargo test -q" }.into());
     }
     if has("go.mod") {
         return Some("go test ./...".into());
@@ -40,6 +43,13 @@ pub fn check_command(root: &Path) -> Option<String> {
     }
     if just_target(root, "test") {
         return Some("just test".into());
+    }
+    // The tests are programs, and `ctest` alone would run them as they were built last time. The Makefile next
+    // to it often has a small `test` of its own.
+    let ctest = "cmake --build build && ctest --test-dir build --output-on-failure";
+    let listed = read("build/CTestTestfile.cmake");
+    if ["add_test(", "subdirs("].iter().any(|t| listed.contains(t)) {
+        return Some(ctest.into());
     }
     if make_target(root, "test") {
         return Some("make test".into());
@@ -85,9 +95,23 @@ pub fn check_command(root: &Path) -> Option<String> {
             return Some("deno test".into());
         }
     }
-    // The tests are programs, and `ctest` alone would run them as they were built last time.
-    has("build/CTestTestfile.cmake")
-        .then(|| "cmake --build build && ctest --test-dir build --output-on-failure".into())
+    has("build/CTestTestfile.cmake").then(|| ctest.into())
+}
+
+/// Whether the `Cargo.toml` in the root has this table, or a table in it.
+fn cargo_table(root: &Path, name: &str) -> bool {
+    let text = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    text.lines().any(|l| {
+        let l = l.trim().strip_prefix('[').map(str::trim_start).and_then(|l| l.strip_prefix(name));
+        l.is_some_and(|rest| rest.trim_start().starts_with([']', '.']))
+    })
+}
+
+/// Whether the workspace says which of its packages `cargo test` runs.
+pub fn cargo_default(root: &Path) -> bool {
+    let text = fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    text.lines()
+        .any(|l| l.trim().strip_prefix("default-members").is_some_and(|r| r.trim_start().starts_with('=')))
 }
 
 /// A build or type check, for projects where `check_command` finds no tests.
