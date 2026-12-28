@@ -128,7 +128,8 @@ impl Checkpoints {
             while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 let e = std::io::Error::last_os_error();
                 if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
-                    return Err(format!("undo: {e}"));
+                    // Some network disks have no locks. Then it is as with a single window.
+                    return Ok(Hold { _here: here, everywhere: file });
                 }
                 cancel.sleep(Duration::from_millis(20)).map_err(|e| e.message)?;
             }
