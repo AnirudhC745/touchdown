@@ -375,7 +375,9 @@ fn places(text: &str, failed: &[String]) -> Vec<String> {
 fn stopped_early(text: &str) -> bool {
     let cargo = text.contains("test failed, to rerun pass");
     let all = text.contains(" target failed:") || text.contains(" targets failed:");
-    cargo && !all || text.contains("! stopping after ")
+    // Pytest runs no test at all when one file does not load.
+    let pytest = text.contains("Interrupted: ") && text.contains(" during collection");
+    cargo && !all || pytest || text.contains("! stopping after ")
 }
 
 /// The exit code decides; the text only adds details.

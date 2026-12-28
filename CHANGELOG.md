@@ -13,7 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The names of failed tests are read from Mocha, Maven, Gradle, minitest, XCTest, Swift Testing, AVA, `dotnet test` and ExUnit too, and from Vitest when pnpm runs it. If they do not add up to the tool's own count, none is given
 - Jest tests are named with their file, also outside a `describe`, and so are Pytest files that do not load. A Vitest test such as `foo == /foo` is no longer left out
 - The ref can say FAILED BEFORE TOO in Maven, Gradle, .NET and Swift projects: folders that the test command builds again, such as `target`, no longer stand in the way
-- To compare with the commit, Composer's `vendor`, Mix's `deps` and ignored `Gemfile.lock`, `composer.lock` and `mix.lock` come along
+- When a Pytest file does not load, pytest runs no other test. The ref now asks it to go on, and where it cannot, it no longer says FAILED BEFORE TOO
+- If `make test` passes but `CMakeLists.txt` has tests that it may leave out, the ref says NO CALL and how to include them
+- To compare with the commit, Composer's `vendor`, Mix's `deps` and ignored `Gemfile.lock`, `composer.lock`, `mix.lock` and `Package.resolved` come along
 
 ## 0.7.1 - 2026-12-27
 

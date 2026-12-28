@@ -186,6 +186,7 @@ pub fn call(
             )
         });
     };
+    let small = line == "make test" && touchdown_brain::has_cmake_tests(&root);
     let rules = router.config.read().unwrap().rules.clone();
     let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
     // Settings of git that are in the way do not mean that there is no commit.
@@ -198,6 +199,7 @@ pub fn call(
         line,
         rules,
         boxed: o.sandbox,
+        small: o.check.is_none() && !set && small,
         point,
         repeated: true,
         same_tests: looked.as_ref().is_some_and(|l| l.same),
@@ -238,6 +240,8 @@ struct Game {
     line: String,
     rules: Rules,
     boxed: bool,
+    /// We chose a check that may leave out tests of the project.
+    small: bool,
     /// What to compare with, or why there is nothing.
     point: Result<Point>,
     /// Every failure in the user's folder was seen twice.
@@ -336,6 +340,10 @@ impl Game {
         }
         if now.check.ok {
             let mut v = passing(&now);
+            if v.call == Call::Touchdown && self.small {
+                v.call = Call::NoCall;
+                v.reason = "`make test` passes, but CMakeLists.txt has tests that it may leave out. Run `cmake -S . -B build` once, and they are the check. Or name the check yourself with --check.".into();
+            }
             let cargo = self.line.starts_with("cargo test") && !self.line.contains("--workspace");
             if v.call == Call::Touchdown && cargo && touchdown_brain::cargo_default(&self.root) {
                 v.notes.push("Only the packages in `default-members` of Cargo.toml were tested.".into());
@@ -536,7 +544,12 @@ impl Game {
         };
         let ran = |r: &Run| r.counts.passed.unwrap_or(0) > 0 || !r.check.failed.is_empty();
         if ran(&old) && !ran(same) && broken_code(&same.check.text) {
-            return Ok(Before::Worse("the tests ran, and now the code cannot be read or built".into()));
+            // XCTest says when it starts, and by then it is built.
+            let now = match same.check.text.contains("Test Suite '") {
+                true => "they stop in the middle",
+                false => "the code cannot be read or built",
+            };
+            return Ok(Before::Worse(format!("the tests ran, and now {now}")));
         }
         if failed.is_empty() || old.check.failed.is_empty() {
             return more.map_or_else(
@@ -722,7 +735,15 @@ fn to_the_end(line: &str) -> String {
             false => format!("{}{tool} {word}{end}", &c[1]),
         }
     });
-    new.into_owned()
+    static PYTEST: OnceLock<Regex> = OnceLock::new();
+    let pytest = PYTEST.get_or_init(|| {
+        Regex::new(r"(^|[;&|(]\s*| -m |\brun )((?:\S*/)?(?:pytest|py\.test))( |$)").expect("built-in pattern")
+    });
+    let word = "--continue-on-collection-errors";
+    match line.contains(word) {
+        true => new.into_owned(),
+        false => pytest.replace_all(&new, format!("${{1}}${{2}} {word}${{3}}")).into_owned(),
+    }
 }
 
 /// Whether this check has several steps with tests, so that a failure in one hides the next.
@@ -978,7 +999,7 @@ fn says_fail(text: &str) -> bool {
     static COUNT: OnceLock<Regex> = OnceLock::new();
     let count = concat!(
         r"(?im)\b[1-9]\d* (tests? )?(failing|failures?|failed|errors? during collection)\b",
-        r"|\b(failed|failures|errors)[:=] ?[1-9]|# fail [1-9]|ℹ fail [1-9]",
+        r"|\b(failed|failures|errors)[:=] *[1-9]|# fail [1-9]|ℹ fail [1-9]",
         // All there is when a test takes the whole program down.
         r"|test failed, to rerun pass",
     );
@@ -1110,8 +1131,8 @@ const BUILT: &[(&str, &[&str])] = &[
     (".build", &["Package.swift"]),
     ("_build", &["mix.exs"]),
 ];
-const GRADLE: &[&str] = &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
-/// These have the project's name before them.
+/// These can have the project's name before them.
+const GRADLE: &[&str] = &[".gradle", ".gradle.kts"];
 const DOTNET: &[&str] = &[".csproj", ".fsproj", ".vbproj"];
 
 const LOCKS: &[&str] = &[
@@ -1125,6 +1146,7 @@ const LOCKS: &[&str] = &[
     "Gemfile.lock",
     "composer.lock",
     "mix.lock",
+    "Package.resolved",
 ];
 
 /// Leftovers that change no test.
@@ -1493,7 +1515,7 @@ fn built_again(root: &Path, path: &str) -> bool {
     let next = folder.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten();
     next.filter(|e| e.path().is_file()).any(|e| {
         let name = e.file_name().to_string_lossy().into_owned();
-        files.iter().any(|f| if *files == DOTNET { name.ends_with(f) } else { name == *f })
+        files.iter().any(|f| if f.starts_with('.') { name.ends_with(f) } else { name == *f })
     })
 }
 
@@ -1947,7 +1969,11 @@ mod tests {
             ("./gradlew test", "./gradlew --continue test"),
             ("mvn -q test", "mvn -fae -q test"),
             ("npm test", "npm test"),
-            ("python3 -m pytest -q", "python3 -m pytest -q"),
+            ("python3 -m pytest -q", "python3 -m pytest --continue-on-collection-errors -q"),
+            ("uv run pytest", "uv run pytest --continue-on-collection-errors"),
+            ("cd a && .venv/bin/pytest -x", "cd a && .venv/bin/pytest --continue-on-collection-errors -x"),
+            ("pytest --continue-on-collection-errors", "pytest --continue-on-collection-errors"),
+            ("pip install pytest && make test", "pip install pytest && make test"),
         ] {
             assert_eq!(to_the_end(line), want);
         }

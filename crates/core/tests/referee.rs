@@ -328,6 +328,7 @@ fn what_the_test_command_builds_again_gives_no_doubt() {
         ("target", "pom.xml"),
         ("build", "build.gradle"),
         ("build", "app/build.gradle.kts"),
+        ("build", "shop/shop.gradle"),
         (".gradle", "settings.gradle"),
         (".gradle", "settings.gradle.kts"),
         ("bin", "src/Shop/Shop.csproj"),
@@ -862,7 +863,7 @@ fn submodules_come_along_while_they_stay_the_same() {
 #[test]
 fn a_lock_file_that_git_ignores_belongs_to_the_packages() {
     // Libraries often do not commit it, and without internet nobody can make a new one.
-    for lock in ["Cargo.lock", "Gemfile.lock"] {
+    for lock in ["Cargo.lock", "Gemfile.lock", "Package.resolved"] {
         let check = format!(
             "test -f {lock} || exit 1\n[ \"$(cat code)\" = good ] && echo '1 passed in 0.01s' && exit\n\
              echo 'FAILED test_a.py::test_code'\necho '1 failed in 0.01s'\nexit 1\n"
@@ -1030,4 +1031,41 @@ fn a_word_about_the_network_does_not_hide_a_broken_test() {
     );
     let v = judge(&b, "sh check.sh");
     assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
+}
+
+#[test]
+fn a_file_that_does_not_load_hides_no_new_failure() {
+    // Pytest runs nothing then, unless it is asked to go on. Here something in between leaves the word out.
+    let stops = "echo '=== short test summary info ==='\necho 'ERROR test_old.py'\necho '!!!!! Interrupted: 1 error during collection !!!!!'\n\
+                 echo '1 error in 0.10s'\nexit 2\n";
+    let b = bed(&[("check.sh", stops), ("code", "good\n")]);
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.failed.iter().any(|f| f.contains("test_old.py")), "{v:?}");
+}
+
+#[test]
+fn make_test_does_not_speak_for_the_tests_of_cmake() {
+    let make = "test:\n\t@echo '3 passed in 0.01s'\n";
+    let b = bed(&[("Makefile", make), ("CMakeLists.txt", "project(a C)\n")]);
+    assert_eq!(judge_with(&b, |_| {}).call, Call::Touchdown);
+    put(&b, "CMakeLists.txt", "project(a C)\nif(TESTS)\n  ENABLE_TESTING()\nendif()\n");
+    let v = judge_with(&b, |_| {});
+    assert!(v.call == Call::NoCall && v.reason.contains("cmake -S . -B build"), "{v:?}");
+    // Whoever names the check knows what it runs.
+    assert_eq!(judge(&b, "make test").call, Call::Touchdown);
+    put(&b, "Makefile", "test:\n\t@echo 'FAILED test_a.py::test_code'; echo '1 failed in 0.01s'; exit 1\n");
+    assert_eq!(judge_with(&b, |_| {}).call, Call::NoGood);
+}
+
+#[test]
+fn a_crash_in_the_middle_is_not_called_a_build_error() {
+    let good = "echo \"Test Suite 'All tests' started\"\necho '2 passed in 0.01s'\n";
+    let bad = "echo \"Test Suite 'All tests' started\"\necho 'a.swift:3: Fatal error: Index out of range'\n\
+               echo 'error: Exited with unexpected signal code 5'\nexit 1\n";
+    let b = bed(&[("check.sh", good)]);
+    put(&b, "check.sh", bad);
+    let v = judge(&b, "sh check.sh");
+    assert!(!v.reason.contains("read or built"), "{v:?}");
 }

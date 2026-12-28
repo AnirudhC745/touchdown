@@ -147,6 +147,14 @@ pub fn build_command(root: &Path) -> Option<String> {
     has("build/CMakeCache.txt").then(|| "cmake --build build".into())
 }
 
+/// Whether CMake knows tests here, configured or not. A Makefile next to it may leave them out.
+pub fn has_cmake_tests(root: &Path) -> bool {
+    let text = fs::read_to_string(root.join("CMakeLists.txt")).unwrap_or_default().to_lowercase();
+    text.lines()
+        .map(str::trim_start)
+        .any(|l| ["enable_testing", "add_test", "include(ctest"].iter().any(|w| l.starts_with(w)))
+}
+
 /// Whether a Java or Kotlin project has any tests. Its tools say nothing when it has none.
 pub fn has_jvm_tests(root: &Path) -> bool {
     any_file(root, 20, |n, p| {
