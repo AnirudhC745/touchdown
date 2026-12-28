@@ -532,6 +532,10 @@ impl Season<'_> {
         let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
         self.flaky.extend(old.counts.flaky.iter().cloned());
         if old.check.ok != before.check.ok || set(&old) != set(before) {
+            // What the sandbox does not allow can fail in another way each time.
+            if let Some(why) = outside(&old.check.text).or(outside(&before.check.text)) {
+                return Err(format!("{why}."));
+            }
             self.flaky.extend(set(&old).symmetric_difference(&set(before)).cloned());
             return Err(format!("But the tests of {short} are flaky: they gave two answers."));
         }

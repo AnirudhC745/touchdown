@@ -236,6 +236,19 @@ fn flaky_tests_are_no_call() {
 }
 
 #[test]
+fn what_the_sandbox_forbids_is_not_called_flaky() {
+    // The name of what fails is another one each time, and another test fails only because of it.
+    let odd = "import unittest\nimport uuid\n\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertEqual(1, 2)\n\n\ndef no(self):\n    raise PermissionError(1, 'Operation not permitted', '.env')\n\n\nsetattr(T, 'test_' + uuid.uuid4().hex, no)\n";
+    let b = Bed::script(&[("calc.py", GOOD), ("test_calc.py", odd)], vec![]);
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "--allow-empty", "-qm", "first"]);
+    commit(&b, "Words", &[("calc.py", &format!("{GOOD}# 1\n"))]);
+    let r = record(&b, 1);
+    assert_eq!(calls(&r), [NoCall], "{r:?}");
+    assert!(!r.rows[0].reason.contains("flaky") && r.rows[0].reason.contains("sandbox"), "{r:?}");
+}
+
+#[test]
 fn no_tests_at_all_and_other_commands() {
     let b = Bed::script(&[("a.txt", "1")], vec![]);
     git(&b.project, &["add", "-A"]);
