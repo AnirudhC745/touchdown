@@ -1306,3 +1306,65 @@ fn a_check_that_fails_only_for_coverage_says_so() {
     assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
     assert!(v.reason.contains("coverage threshold for lines"), "{v:?}");
 }
+
+/// Fails for an old reason, and writes what coverage tools write.
+const REPORTS: &str = "echo x > coverage.xml\nmkdir -p htmlcov\necho x > htmlcov/index.html\n\
+    echo 'FAILED a.py::old'\necho '1 failed, 4 passed in 0.1s'\nexit 1\n";
+
+#[test]
+fn a_report_that_the_run_writes_itself_gives_no_doubt() {
+    let ignored = "coverage.xml\nhtmlcov/\n";
+    let b = bed(&[("run.sh", REPORTS), ("a.py", ""), (".gitignore", ignored)]);
+    put(&b, "a.py", "# more\n");
+    for _ in 0..2 {
+        let v = judge(&b, "sh run.sh");
+        assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    }
+    // One that lay there and that the run did not write can be something that the tests read.
+    let quiet = REPORTS.split_once("htmlcov/index.html\n").unwrap().1;
+    let b = bed(&[("run.sh", quiet), ("a.py", ""), (".gitignore", ignored)]);
+    put(&b, "a.py", "# more\n");
+    put(&b, "coverage.xml", "x");
+    let v = judge(&b, "sh run.sh");
+    assert!(v.call == Call::NoCall && v.reason.contains("may need `coverage.xml`"), "{v:?}");
+    // So can one among the tests, and any other file, also when the run writes it.
+    for other in ["tests/coverage.xml", "data.xml"] {
+        let run = format!("mkdir -p tests\necho x > {other}\n{quiet}");
+        let b = bed(&[("run.sh", &run), ("a.py", ""), ("tests/a", ""), (".gitignore", "*.xml\n")]);
+        put(&b, "a.py", "# more\n");
+        let v = judge(&b, "sh run.sh");
+        assert!(v.call == Call::NoCall && v.reason.contains(&format!("may need `{other}`")), "{v:?}");
+    }
+}
+
+/// The copies have no `data`, so the test fails in both of them, just as it does in the user's folder. But
+/// there the change broke it. The same failure in the copy does not show that the file is not needed.
+#[test]
+fn the_same_failure_without_an_ignored_file_proves_nothing() {
+    let run = "if [ -e data ] && grep -q good code; then echo '5 passed in 0.1s'; exit; fi\n\
+               echo 'FAILED a.py::reads'\necho '1 failed, 4 passed in 0.1s'\nexit 1\n";
+    let b = bed(&[("run.sh", run), ("code", "good\n"), (".gitignore", "data\n")]);
+    put(&b, "data", "1");
+    assert_eq!(judge(&b, "sh run.sh").call, Call::Touchdown);
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
+
+#[test]
+fn no_path_of_a_copy_is_shown() {
+    let run = "cat table\n[ -s table ] || echo \"ERROR: Coverage for lines (50%) does not meet threshold (90%) for $PWD/src/a.js\"\n\
+               echo 'FAILED a.py::old'\necho '1 failed, 4 passed in 0.1s'\nexit 1\n";
+    let b = bed(&[("run.sh", run), ("table", TABLE)]);
+    put(&b, "table", "");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoGood, "{v:?}");
+    let path = b.project.canonicalize().unwrap().join("src/a.js");
+    assert!(v.reason.contains(&format!("for {}", path.display())), "{v:?}");
+    // Nor in the lines of the output.
+    let build = "echo \"error: $PWD/b.c is broken\"\nexit 1\n";
+    let b = bed(&[("run.sh", build), ("a", "")]);
+    put(&b, "a", "1");
+    let v = judge(&b, "sh run.sh");
+    assert!(!v.output.is_empty() && !format!("{v:?}").contains("touchdown-ref-"), "{v:?}");
+}

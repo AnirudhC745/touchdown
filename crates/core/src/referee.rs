@@ -924,7 +924,17 @@ impl Game {
         }
         let run = self.run(dir, &place.base.join("notes-copy"), &line)?;
         self.cancel.check().map_err(|e| e.message)?;
-        run.ok_or("the tests could not run in a copy".into())
+        let mut run = run.ok_or("the tests could not run in a copy")?;
+        // People read these lines, and the copy will be gone.
+        let home = |s: &mut String| *s = move_paths(s, dir, &self.root);
+        home(&mut run.check.text);
+        run.counts.coverage.missed.iter_mut().for_each(|(limit, line)| {
+            home(limit);
+            home(line);
+        });
+        let blocked = &mut run.counts.blocked;
+        blocked.own.values_mut().flatten().chain(&mut blocked.loose).for_each(home);
+        Ok(run)
     }
 
     /// Whether exactly these tests ran and passed. A test that is not there must not count as passed.
@@ -1514,6 +1524,11 @@ const LOCKS: &[&str] = &[
     "Package.resolved",
 ];
 
+/// Reports that coverage.py, pytest-cov, jest-junit and others write under these names, and Go as its own
+/// documentation does it. They count only when the run itself wrote them, see `State::read`.
+const REPORTS: &[&str] =
+    &["coverage.xml", "coverage.json", "coverage.lcov", "htmlcov", "junit.xml", "coverage.out"];
+
 /// Leftovers that change no test.
 const LEFTOVERS: &[&str] = &[
     "__pycache__",
@@ -1625,6 +1640,8 @@ fn text(c: &mut Command) -> Result<String> {
 struct Eyes {
     root: PathBuf,
     index: PathBuf,
+    /// Before the tests ran.
+    began: SystemTime,
 }
 
 impl Eyes {
@@ -1633,7 +1650,7 @@ impl Eyes {
             return Err("this is not a git project".into());
         }
         git::check_settings(root).map_err(|_| "the project's git settings start a program")?;
-        let eyes = Eyes { root: root.into(), index: base.join("index") };
+        let eyes = Eyes { root: root.into(), index: base.join("index"), began: SystemTime::now() };
         // The copy keeps its time: git reads a file again if it is not older than the index.
         if let Ok(from) = eyes.path("index")
             && let Ok(time) = fs::metadata(&from).and_then(|m| m.modified())
@@ -1854,6 +1871,18 @@ fn leftover(path: &str, cargo: bool) -> bool {
     path.split('/').any(|c| LEFTOVERS.contains(&c) || c.ends_with(".pyc") || cargo && c == "target")
 }
 
+/// A report by its name. Among the tests it can be something that they read.
+fn is_report(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    REPORTS.contains(&path.rsplit('/').next().unwrap_or(path)) && !results::is_test(path)
+}
+
+/// Whether this file, or one right in this folder, was written after that moment.
+fn written_since(path: &Path, then: SystemTime) -> bool {
+    let new = |p: &Path| fs::symlink_metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t >= then);
+    new(path) || fs::read_dir(path).into_iter().flatten().flatten().any(|e| new(&e.path()))
+}
+
 /// The folder of installed packages that this path is in.
 fn package(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
@@ -1966,6 +1995,9 @@ impl State {
                 locks.push(p.to_string());
             } else if !is_new && built_again(root, p) {
                 // The copy builds its own.
+            } else if !is_new && is_report(p) && written_since(&root.join(p), eyes.began) {
+                // It comes out of the run. That the copies fail in the same way without a file would not be
+                // enough: they can fail because it is missing, and the user's folder because of the change.
             } else if !is_new || is_secret_file(Path::new(p)) {
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
