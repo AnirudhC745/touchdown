@@ -494,8 +494,10 @@ impl Game {
             }
             // Pytest names the file and the class with each test.
             let full = failed.iter().all(|f| f.contains(".py::"));
-            if !full && (same.counts.cut || same.counts.places.iter().any(|p| !old.counts.places.contains(p)))
-            {
+            // A test that is new in the list has a new place too, `test_a (shop.Tests)`. That says nothing about the others.
+            let news = |p: &str| p.split_once(" (").is_some_and(|(name, _)| new.iter().any(|n| n == name));
+            let elsewhere = |p: &String| !old.counts.places.contains(p) && !news(p);
+            if !full && (same.counts.cut || same.counts.places.iter().any(elsewhere)) {
                 return unknown("tests with the same names failed there, but perhaps others");
             }
         }

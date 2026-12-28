@@ -208,6 +208,23 @@ fn a_test_of_the_same_name_somewhere_else_is_another_test() {
 }
 
 #[test]
+fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
+    let tests = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_new(self): self.assertEqual(calc.one(), 1)\n    def test_old(self): self.assertEqual(1, 2)\nclass U(unittest.TestCase):\n    def test_old(self): self.assertEqual(calc.two(), 2)\n";
+    let code = |one: &str, two: &str| format!("def one(): return {one}\ndef two(): return {two}\n");
+    let b = bed(&[("test_calc.py", tests), ("calc.py", &code("1", "2"))]);
+    put(&b, "calc.py", &code("1 + 10", "2"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!((v.failed, v.failed_before), (vec!["test_new".into()], vec!["test_old".into()]));
+
+    // The other class has a `test_old` too, and that one is new. The name alone does not say so.
+    put(&b, "calc.py", &code("1 + 10", "2 + 10"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert!(v.reason.contains("the same names"), "{}", v.reason);
+}
+
+#[test]
 fn installed_packages_come_along() {
     // The test needs a package that git ignores.
     let check = "test -f node_modules/dep/index.js && python3 -m pytest -q";
