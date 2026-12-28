@@ -924,7 +924,17 @@ impl Game {
         }
         let run = self.run(dir, &place.base.join("notes-copy"), &line)?;
         self.cancel.check().map_err(|e| e.message)?;
-        run.ok_or("the tests could not run in a copy".into())
+        let mut run = run.ok_or("the tests could not run in a copy")?;
+        // People read these lines, and the copy will be gone.
+        let home = |s: &mut String| *s = move_paths(s, dir, &self.root);
+        home(&mut run.check.text);
+        run.counts.coverage.missed.iter_mut().for_each(|(limit, line)| {
+            home(limit);
+            home(line);
+        });
+        let blocked = &mut run.counts.blocked;
+        blocked.own.values_mut().flatten().chain(&mut blocked.loose).for_each(home);
+        Ok(run)
     }
 
     /// Whether exactly these tests ran and passed. A test that is not there must not count as passed.
@@ -1967,6 +1977,8 @@ impl State {
             } else if !is_new && built_again(root, p) {
                 // The copy builds its own.
             } else if !is_new || is_secret_file(Path::new(p)) {
+                // Also a report that the run writes itself. A test can read the one of the run before: in the copies
+                // that is missing, and the user's own is from the changed code.
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
                 return Err("there is another git project inside this one".into());
