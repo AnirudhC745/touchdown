@@ -619,9 +619,9 @@ impl Game {
     /// The verdict, and which of the new failures may only show what the sandbox closes. That never changes
     /// the verdict: a test that the change broke can say the same. `old` is what the commit counted.
     fn decide_and_hint(&self, now: &Run, before: Before, old: Option<&Checked>) -> Verdict {
-        let known = self.same_tests || matches!(before, Before::Some { passed: true, .. });
         let mut v = self.decide(now, before);
-        if let (Call::NoGood, false, Some(old)) = (v.call, known, old) {
+        // Also for a test that passed before: the code may do something now that the sandbox does not allow.
+        if let (Call::NoGood, Some(old)) = (v.call, old) {
             let clean = redactor(&self.router, &self.root);
             let hint = self.hint(&v.failed, &now.counts.blocked, &old.blocked);
             v.notes.extend(hint.iter().map(|h| clean.clean(h)));
@@ -637,11 +637,8 @@ impl Game {
             let line = crate::text::one_line(line, 100);
             format!("{who} may fail only because of {why}: {line}. To know, run it yourself: {}", self.line)
         };
-        // The output can say that a test passed there. Jest leaves out the file then.
-        let good =
-            |t: &String| there.good.contains(t) || there.good.contains(t.rsplit(" › ").next().unwrap_or(t));
         let (tied, rest): (Vec<&String>, Vec<&String>) =
-            failed.iter().filter(|t| !good(t)).partition(|t| here.own.contains_key(*t));
+            failed.iter().partition(|t| here.own.contains_key(*t));
         let mut out: Vec<String> = tied
             .iter()
             .filter_map(|t| {
@@ -992,16 +989,25 @@ fn together(mut all: Vec<(String, Verdict)>) -> Verdict {
     for (step, o) in all {
         // Only what counts as much as the first may stand next to it.
         if rank(&o) == rank(&v) {
-            v.failed.extend(o.failed);
+            add(&mut v.failed, o.failed);
         }
-        v.failed_before.extend(o.failed_before);
+        add(&mut v.failed_before, o.failed_before);
         if o.passed_before != v.passed_before {
             v.passed_before = None;
         }
         v.notes.push(format!("In `{step}`: {}", o.reason));
-        v.notes.extend(o.notes);
+        add(&mut v.notes, o.notes);
     }
     v
+}
+
+/// Several steps can run the same test.
+fn add(all: &mut Vec<String>, more: Vec<String>) {
+    for m in more {
+        if !all.contains(&m) {
+            all.push(m);
+        }
+    }
 }
 
 /// .NET can test a project for several versions at once, and then they write into each other's lines.

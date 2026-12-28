@@ -3,7 +3,7 @@
 
 use crate::referee::outside;
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 macro_rules! re {
     ($pattern:expr) => {{
@@ -19,8 +19,6 @@ pub struct Blocked {
     pub own: BTreeMap<String, Option<String>>,
     /// Such lines outside all of these parts. Nobody knows which test they belong to.
     pub loose: Vec<String>,
-    /// Tests that the output says passed.
-    pub good: BTreeSet<String>,
 }
 
 /// The tools whose output has a part for each failure.
@@ -67,7 +65,8 @@ impl Part<'_> {
             Tool::Jest | Tool::Vitest => !re!(r"^\s*>?\s*\d* ?\|").is_match(l),
             _ => true,
         };
-        let wants = re!(r"(?i)\bassert|\bexpected\b|^\s*(received|left|right):|^[-+] ");
+        let wants =
+            re!(r"(?i)\bassert|\bexpected\b|\bwant(ed)?\b|^\s*(received|left|right):|^(E\s)?\s*[-+] ");
         let mut lines = self.lines.iter().filter(shown).filter(|l| !wants.is_match(l));
         lines.find(|l| outside(l).is_some()).map(|l| l.trim().to_string())
     }
@@ -161,16 +160,9 @@ pub(crate) fn read(text: &str, failed: &[String]) -> Blocked {
             own.insert(name.clone(), first.clone().filter(|_| said.iter().all(Option::is_some)));
         }
     }
-    let good = re!(concat!(
-        r"^\s*(?:test (?P<cargo>\S.*?) (?:- should panic )?\.\.\. ok|--- PASS: (?P<go>\S+) \(.*",
-        r"|(?P<unittest>\S+) \([\w.]+\) \.\.\. ok|[✓√] (?P<jest>.+?)(?: \([\d.]+ ?m?s\))?",
-        r"|✔ (?P<node>.+?) \([\d.]+ms\)|ok \d+ - (?P<tap>[^#]+))$"
-    ));
-    let names = text.lines().filter_map(|l| good.captures(l));
     Blocked {
         own,
         loose: rest.into_iter().filter(|l| outside(l).is_some()).map(|l| l.trim().into()).collect(),
-        good: names.filter_map(|c| Some(c.iter().skip(1).flatten().next()?.as_str().trim().into())).collect(),
     }
 }
 
@@ -276,13 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn what_a_test_looks_for_is_no_sign() {
+        let none = |text: &str, name: &str| assert_eq!(read(text, &[name.into()]).own[name], None, "{text}");
+        none(
+            "--- FAIL: TestSay (0.00s)\n    a_test.go:12: got \"fine\", want \"Operation not permitted\"\nFAIL\n",
+            "TestSay",
+        );
+        none(
+            "✖ failing tests:\n\ntest at a.mjs:3:1\n✖ says (0.2ms)\n  AssertionError: not equal\n\
+             \u{20} + 'fine'\n  - 'Operation not permitted'\n",
+            "says",
+        );
+        none(
+            "____ test_say ____\n\n>       assert say() == 'x'\nE       AssertionError: no\n\
+             E         - Operation not permitted\nE         + fine\n",
+            "a.py::test_say",
+        );
+    }
+
+    #[test]
     fn what_belongs_to_no_test_is_loose() {
         let b = read("connect ECONNREFUSED 127.0.0.1:5432\n  1) login\n", &["login".into()]);
         assert!(b.own.is_empty() && b.loose.len() == 1, "{b:?}");
         // Who printed this is not known either.
         let b = read("  ● Console\n\n    EPERM: operation not permitted\n", &[]);
         assert_eq!(b.loose.len(), 1, "{b:?}");
-        let b = read("test a::b ... ok\ntest c ... FAILED\n--- PASS: TestA/x (0.00s)\n", &[]);
-        assert_eq!(b.good.into_iter().collect::<Vec<_>>(), ["TestA/x", "a::b"]);
     }
 }

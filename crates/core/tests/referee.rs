@@ -1138,10 +1138,10 @@ fn what_the_sandbox_may_have_stopped_is_a_hint_and_never_an_excuse() {
     let all = hints(&v);
     assert!(all.len() == 1 && all[0].starts_with("`closed` may fail"), "{v:?}");
     assert!(all[0].contains("Operation not permitted. To know, run it yourself: cargo test"), "{v:?}");
-    // This one is known to have passed there.
+    // This one passed there. The code may do something new that is not allowed here, or be wrong.
     put(&b, "src/lib.rs", &(first + &stopped_test("before")));
     let v = judge_with(&b, |_| {});
-    assert_eq!((v.call, v.passed_before, hints(&v).len()), (Call::NoGood, Some(true), 0), "{v:?}");
+    assert_eq!((v.call, v.passed_before, hints(&v).len()), (Call::NoGood, Some(true), 1), "{v:?}");
 }
 
 #[test]
@@ -1164,6 +1164,10 @@ fn an_old_test_made_with_each_that_breaks_stays_no_good() {
     let test = "test.each([[2, 2]])('adds %i and %i', (a, b) => expect(app.add(a, b)).toBe(4))\n";
     let b = bed(&[("run.sh", run), ("app.js", "good\n"), ("first.test.js", test)]);
     put(&b, "app.js", "bad\n");
+    // Only the code changed. The note is there, and the verdict stays.
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.notes.len()), (Call::NoGood, 1), "{v:?}");
+    assert!(v.notes[0].contains("adds 2 and 2` may fail only because of"), "{v:?}");
     put(&b, "fresh.test.js", "test('new', () => {})\n");
     let v = judge(&b, "sh run.sh");
     assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
