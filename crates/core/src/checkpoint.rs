@@ -215,6 +215,8 @@ impl Checkpoints {
             .env("GIT_WORK_TREE", &self.root)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // `[id].tsx` is a file here, and not also `i.tsx` and `d.tsx`.
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env_remove("GIT_INDEX_FILE");
         if let Some(i) = index {
             cmd.env("GIT_INDEX_FILE", i);
@@ -654,10 +656,14 @@ impl Checkpoints {
             let head = String::from_utf8_lossy(&rest[..end]).into_owned();
             rest = &rest[end + 1..];
             let mut old = None;
-            if !head.ends_with(" missing") {
-                let size: usize =
-                    head.rsplit(' ').next().and_then(|n| n.parse().ok()).ok_or("no size from git")?;
-                old = Some(rest.get(..size).ok_or("git stopped early")?.to_vec());
+            // Without a size nothing follows: it was not there, or it is another git project.
+            let parts: Vec<&str> = head.split(' ').collect();
+            if let [_, kind @ ("blob" | "tree" | "commit" | "tag"), size] = parts[..]
+                && let Ok(size) = size.parse::<usize>()
+            {
+                let content = rest.get(..size).ok_or("git stopped early")?;
+                // It can have been a folder.
+                old = (kind == "blob").then(|| content.to_vec());
                 rest = rest.get(size + 1..).unwrap_or_default();
             }
             files.push((path, old));
@@ -784,6 +790,55 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "");
         assert!(!root.join("new.txt").exists());
         assert_eq!(c.save().unwrap(), before);
+    }
+
+    #[test]
+    fn undo_takes_a_name_with_brackets_as_it_is() {
+        let t = Temp::new("brackets");
+        let root = t.0.join("project");
+        let (page, own) = (root.join("app/[id]/page.tsx"), root.join("app/i/page.tsx"));
+        for f in [&page, &own] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "old").unwrap();
+        }
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let before = c.save().unwrap();
+        fs::write(&page, "agent").unwrap();
+        c.finish(&before, "1", "turn").unwrap();
+        fs::write(&own, "the user's own work").unwrap();
+        assert_eq!(c.undo().unwrap().1, ["app/[id]/page.tsx"]);
+        assert_eq!(fs::read_to_string(&page).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&own).unwrap(), "the user's own work");
+    }
+
+    #[test]
+    fn what_was_there_before_is_found_beside_another_git_project() {
+        let t = Temp::new("inner");
+        let root = t.0.join("project");
+        for d in ["inner", "was"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("was/file"), "in a folder").unwrap();
+        fs::write(root.join("x missing"), "one").unwrap();
+        let commit = || {
+            for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] {
+                let mut git = Command::new("git");
+                git.args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args);
+                assert!(git.current_dir(root.join("inner")).output().unwrap().status.success());
+            }
+        };
+        commit();
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let before = c.save().unwrap();
+        commit();
+        fs::remove_dir_all(root.join("was")).unwrap();
+        fs::write(root.join("was"), "a file").unwrap();
+        fs::write(root.join("x missing"), "two").unwrap();
+        c.finish(&before, "1", "turn").unwrap();
+        let old = |s: &str| Some(s.as_bytes().to_vec());
+        let want =
+            [("inner", None), ("was", None), ("was/file", old("in a folder")), ("x missing", old("one"))];
+        assert_eq!(c.before(&["1".into()]).unwrap(), want.map(|(n, o)| (n.to_string(), o)));
     }
 
     #[test]

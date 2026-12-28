@@ -1729,7 +1729,9 @@ impl Eyes {
             if kind == "A" || !is_test && !rust {
                 continue;
             }
-            let args = [&how[..], &["-U0", &point.commit, "--", old, name]].concat();
+            // A name such as `[id].test.ts` is this one file, not a pattern.
+            let args =
+                [&["--literal-pathspecs"], &how[..], &["-U0", &point.commit, "--", old, name]].concat();
             let lines = changed_lines(&self.ask(&args).ok()?);
             // In Rust the tests are often at the end of the code.
             let start = match is_test {

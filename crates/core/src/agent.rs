@@ -203,6 +203,8 @@ enum Why {
     Full,
     /// The model said it is too long, whatever our own count says.
     Refused,
+    /// Also after that. Now even what was just read can go.
+    RefusedAgain,
 }
 
 /// Said when the work goes in circles.
@@ -541,7 +543,7 @@ impl Agent {
     pub fn undo(&mut self) -> Result<String> {
         let (title, files) = self.undo.as_ref().ok_or("Undo needs git, which is not installed.")?.undo()?;
         self.went_back(&files);
-        let list = files.join(", ");
+        let list = names(&files);
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
         )));
@@ -1065,7 +1067,7 @@ impl Agent {
                 self.notice("The repair after the second look broke the check, so it was taken back.");
                 self.push(Message::user(format!(
                     "(Touchdown put these files back to how they were when the check last passed: {})",
-                    files.join(", ")
+                    names(&files)
                 )));
                 match self.tools.run_check() {
                     _ if self.tools.cancel.is_stopped() => Outcome::Stopped,
@@ -1321,7 +1323,13 @@ impl Agent {
         let reply = match self.request(t, if next.is_some() { 30 } else { PATIENCE }) {
             Err(e) if e.kind == ErrorKind::TooLong => {
                 self.make_room(t, Why::Refused)?;
-                self.request(t, PATIENCE)?
+                match self.request(t, PATIENCE) {
+                    Err(e) if e.kind == ErrorKind::TooLong => {
+                        self.make_room(t, Why::RefusedAgain)?;
+                        self.request(t, PATIENCE)?
+                    }
+                    r => r?,
+                }
             }
             Err(e) if e.can_retry() && next.is_some() => {
                 let next = next.ok_or(e)?;
@@ -1400,8 +1408,8 @@ impl Agent {
         let limit = limit(t);
         // Results that the model has not read yet stay, or it would ask for the same again and again.
         let new = self.history.iter().rposition(|m| matches!(m, Message::Assistant { .. }));
-        let new = new
-            .filter(|i| why != Why::Asked && matches!(self.history.get(i + 1), Some(Message::Tool { .. })));
+        let stay = matches!(why, Why::Full | Why::Refused);
+        let new = new.filter(|i| stay && matches!(self.history.get(i + 1), Some(Message::Tool { .. })));
         if let Some(i) = new {
             share(&mut self.history[i..], if why == Why::Refused { limit / 5 } else { limit / 3 });
         }
@@ -1409,7 +1417,7 @@ impl Agent {
         let room = match why {
             Why::Asked => (limit / 8).min(8_000),
             Why::Full => (limit / 4).min(40_000),
-            Why::Refused => (limit / 8).min(20_000),
+            Why::Refused | Why::RefusedAgain => (limit / 8).min(20_000),
         };
         let start = tail_start(&self.history, room.min(all / 2)).min(new.unwrap_or(usize::MAX));
         self.tools.forget_reads();
@@ -1427,7 +1435,8 @@ impl Agent {
         }
         self.notice("Shortening the conversation. The newest messages stay as they are.");
         // The full text costs less when it fits: the model has it cached.
-        let fits = why != Why::Refused && self.size() + 10_000 < t.context() as usize;
+        let fits =
+            !matches!(why, Why::Refused | Why::RefusedAgain) && self.size() + 10_000 < t.context() as usize;
         let mut source = if fits { self.history.clone() } else { small };
         source.push(Message::user(prompt::SUMMARISE));
         // Some servers cut what does not fit without saying so, and then the summary would miss it.
@@ -1476,7 +1485,7 @@ impl Agent {
         let mut s = String::new();
         if !files.is_empty() {
             let more = files.len().saturating_sub(60);
-            s += &format!("Files changed: {}", files[..files.len() - more].join(", "));
+            s += &format!("Files changed: {}", names(&files[..files.len() - more]));
             s += &if more > 0 { format!(" and {more} more\n") } else { "\n".into() };
         }
         if let Some(c) = &*self.tools.last_check.lock().unwrap() {
@@ -1634,6 +1643,12 @@ fn tail_start(m: &[Message], room: usize) -> usize {
         }
     }
     start
+}
+
+/// Files for a message to the model. A name can hold line breaks, and the rest of it would look like words of
+/// the user or of Touchdown.
+fn names(files: &[String]) -> String {
+    files.iter().map(|f| f.replace(char::is_control, " ")).collect::<Vec<_>>().join(", ")
 }
 
 /// Cuts the longest results until all of them together fit in `room` tokens.
