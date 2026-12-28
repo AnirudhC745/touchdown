@@ -4,6 +4,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-28
+
+The ref: every wrong "all is well" that we know of is corrected. Please update if you use `touchdown ref`.
+
+- `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
+- `touchdown ref` no longer says TOUCHDOWN when a test broke in another package of a Cargo workspace: it tests all packages, or those in `default-members` with a note. Touchdown's own check does the same
+- With a configured CMake `build` folder, `ctest` is the check, also next to a Makefile
+- The ref no longer says FAILED BEFORE TOO when an old failure may hide a new one. After a failure it asks cargo, Gradle and Maven to go on to the end
+- NO GOOD now means that something broke since the commit. When tests failed there too and old and new cannot be told apart, the verdict is NO CALL, with the names
+- A line about the network no longer hides a test that broke
+- The names of failed tests are read from Mocha, Maven, Gradle, minitest, XCTest, Swift Testing, AVA, `dotnet test` and ExUnit too, and from Vitest when pnpm runs it. If they do not add up to the tool's own count, none is given
+- Jest tests are named with their file, also outside a `describe`, and so are Pytest files that do not load. A Vitest test such as `foo == /foo` is no longer left out
+- The ref can say FAILED BEFORE TOO in Maven, Gradle, .NET and Swift projects: folders that the test command builds again, such as `target`, no longer stand in the way
+- When a Pytest file does not load, pytest runs no other test. The ref now asks it to go on, and where it cannot, it no longer says FAILED BEFORE TOO
+- When no test passes, now or at the commit, the ref says NO CALL: such tests cannot show what changed
+- .NET projects that test several versions at once are tested one version after the other, because the versions write into each other's lines. When a name still gets lost, the ref no longer gives up, and accuses nobody because of it
+- If `make test` passes but `CMakeLists.txt` has tests that it may leave out, the ref says NO CALL and how to include them
+- To compare with the commit, Composer's `vendor`, Mix's `deps` and ignored `Gemfile.lock`, `composer.lock`, `mix.lock` and `Package.resolved` come along
+
+The first minutes, local models and large projects:
+
 - A sign-in that fails stays where it was and says why. What was offered at the start stays after you connect
 - Touchdown says how to start Ollama and LM Studio, and what to do when Ollama has no models yet
 - Ollama: Touchdown uses the room that a model really has and shortens long conversations in time. Before, Ollama dropped the oldest part without a word
@@ -16,7 +37,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The first edit in a large project waits much less for undo: with 20,000 files 1.6 seconds instead of 8.5, measured with a model that answers at once
 - A long address is copied as one line
 - `touchdown doctor` says once that no model is connected
-- `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
 
 ## 0.7.1 - 2026-12-27
 

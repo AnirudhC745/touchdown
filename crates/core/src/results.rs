@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
 
+mod runs;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Checked {
@@ -27,6 +29,13 @@ pub struct Checked {
     /// It stopped at a failure, so some tests did not run.
     #[serde(skip)]
     pub early: bool,
+    /// Every failure, so a name that two tests share stands here twice. `None` unless we know that these are
+    /// all: nothing stopped early, and there are as many as the test tool counts.
+    #[serde(skip)]
+    pub each: Option<Vec<String>>,
+    /// The names do not add up to the count, so a part of the output is broken and the count may be too.
+    #[serde(skip)]
+    pub lost: bool,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
@@ -144,7 +153,8 @@ pub fn near(line: &str, root: &Path, files: &[String], tests: &[String]) -> Opti
     let mut parts: Vec<String> = match words[..] {
         ["cargo", "test", ..] => {
             let all = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
-            if !all.contains("[workspace]") || words[2..].iter().any(|w| !matches!(*w, "-q" | "--quiet")) {
+            let plain = |w: &&str| matches!(*w, "-q" | "--quiet" | "--workspace");
+            if !all.contains("[workspace]") || !words[2..].iter().all(plain) {
                 return None;
             }
             let of = |f: &String| {
@@ -182,6 +192,8 @@ pub fn near(line: &str, root: &Path, files: &[String], tests: &[String]) -> Opti
     };
     parts.sort();
     parts.dedup();
+    // Next to it, `-p` would have no effect.
+    let line = line.replace(" --workspace", "");
     (!parts.is_empty()).then(|| format!("{line} {}", parts.join(" ")))
 }
 
@@ -248,7 +260,11 @@ fn broken(text: &str) -> Option<u32> {
             let errors = number(r"(?m)^=*\s*(?:\d+ \w+, )*(\d+) errors?\b.* in [\d.]+s", text, &PYTEST_ERROR);
             failed.into_iter().chain(errors).reduce(|a, b| a + b)
         })
-        .or_else(|| number(r"(?m)^FAILED \(.*?(?:failures|errors)=(\d+)", text, &UNITTEST))
+        .or_else(|| {
+            // Both can stand in one line: `FAILED (failures=1, errors=2, expected failures=1)`.
+            let both = r"(?:\nFAILED \(|, )(?:failures|errors)=(\d+)";
+            text.contains("\nFAILED (").then(|| number(both, text, &UNITTEST)).flatten()
+        })
 }
 
 /// How many were left out or do not count, in the words of the common tools.
@@ -286,41 +302,56 @@ fn failed(text: &str) -> Vec<String> {
     let re = LINE.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:(?:FAILED|ERROR|SUBFAILED[(\[].*[)\]]) (?P<pytest>\S+?::.+?)(?: - .*)?",
+            r"|ERROR (?P<file>\S+\.py)(?: - .*)?",
             r"|(?:FAIL|ERROR): (?P<unittest>\S+) \(.*\).*",
             r"|\s*--- FAIL: (?P<go>\S+) \(.*",
             r"|test (?P<cargo>\S.*?) (?:- should panic )?\.\.\. FAILED",
             r"|(?P<quiet>\S.*?) --- FAILED",
             r"|\s*● (?P<jest>\S.* › .+)",
-            r"|\s*FAIL\s+(?P<vitest>\S+ > .+?)",
+            r"|\s*FAIL\s+(?P<vitest>(?:\S+\s+)?\S+\.\w+ > .+?)",
             r"|\s*not ok \d+ - (?P<tap>.+?)(?: # .*)?",
             r"|\s*✖ (?P<node>.+?) \(\d[\d.]*ms\))\s*$"
         ))
         .expect("built-in pattern")
     });
-    let mut out: Vec<String> = vec![];
     let lines: Vec<&str> = text.lines().collect();
+    // Jest's own reader knows its headings from its tests, and which file a test is in.
+    let jest = runs::jest(text);
+    let mut out = jest.clone().unwrap_or_default();
+    // Pytest names a file that it could not load only in its last part. Before that, it can be a log line.
+    let last = lines.iter().position(|l| l.contains(" short test summary info ")).unwrap_or(lines.len());
+    let mut go: Vec<String> = vec![];
     // Node lists the failed tests again at the end, without the groups around them.
     let list = lines.iter().position(|l| *l == "✖ failing tests:").unwrap_or(0);
     for (i, c) in lines.iter().enumerate().filter_map(|(i, l)| Some((i, re.captures(l)?))) {
         let Some(name) = c.iter().skip(1).flatten().next() else { continue };
         let group = |l: &&str| l.trim() == "failureType: 'subtestsFailed'";
         let about = lines[i + 1..].iter().take_while(|l| l.trim() != "...").take(12);
-        if c.name("node").is_some() && i < list || c.name("tap").is_some() && about.into_iter().any(group) {
+        if c.name("node").is_some() && i < list
+            || c.name("tap").is_some() && about.into_iter().any(group)
+            || c.name("jest").is_some() && jest.is_some()
+            || c.name("file").is_some() && i < last
+        {
             continue;
         }
-        let name = name.as_str().trim().to_string();
+        let name = name.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+        if c.name("go").is_some() {
+            go.push(name.clone());
+        }
         if !out.contains(&name) && out.len() < 1000 {
             out.push(name);
         }
     }
     // Go repeats the outer test of a failing part.
-    let all = out.clone();
-    out.retain(|n| !all.iter().any(|o| o.strip_prefix(n.as_str()).is_some_and(|r| r.starts_with('/'))));
+    let part = |n: &String| go.iter().any(|o| o.strip_prefix(n.as_str()).is_some_and(|r| r.starts_with('/')));
+    let outer: Vec<String> = go.iter().filter(|n| part(n)).cloned().collect();
+    out.retain(|n| !outer.contains(n));
     out
 }
 
 /// Where the failures are: classes, packages and files. Two of them can have a test of the same name.
-fn places(text: &str) -> Vec<String> {
+/// A file or a project that the names of its tests start with says nothing new.
+fn places(text: &str, failed: &[String]) -> Vec<String> {
     static PLACE: OnceLock<Regex> = OnceLock::new();
     let re = PLACE.get_or_init(|| {
         Regex::new(concat!(
@@ -335,7 +366,8 @@ fn places(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for c in text.lines().filter_map(|l| re.captures(l)) {
         let Some(place) = c.iter().skip(1).flatten().next().map(|m| m.as_str()) else { continue };
-        if !out.iter().any(|o| o == place) {
+        let named = |n: &String| n.strip_prefix(place).is_some_and(|r| r.starts_with(' '));
+        if !out.iter().any(|o| o == place) && !failed.iter().any(named) {
             out.push(place.into());
         }
     }
@@ -346,26 +378,105 @@ fn places(text: &str) -> Vec<String> {
 fn stopped_early(text: &str) -> bool {
     let cargo = text.contains("test failed, to rerun pass");
     let all = text.contains(" target failed:") || text.contains(" targets failed:");
-    cargo && !all || text.contains("! stopping after ")
+    // Pytest runs no test at all when one file does not load.
+    let pytest = text.contains("Interrupted: ") && text.contains(" during collection");
+    cargo && !all || pytest || text.contains("! stopping after ")
 }
 
 /// The exit code decides; the text only adds details.
 pub fn read(ok: bool, text: &str) -> Checked {
-    let (failed, places, broken) = match ok {
-        true => (vec![], vec![], None),
-        false => (failed(text), places(text), broken(text)),
+    let text = &*runs::unmixed(text);
+    let mut runs = runs::read(text);
+    let sum = |first: Option<u32>, more: fn(&runs::Runs) -> u32| {
+        first.into_iter().chain(runs.iter().map(more)).reduce(u32::saturating_add)
     };
+    let (passed, skipped) = (sum(passed(text), |r| r.passed), sum(skipped(text), |r| r.skipped));
+    let (mut names, mut spots, mut count, mut all) = (vec![], vec![], None, None);
+    let lost = runs.iter().any(|r| !r.failed.is_empty() && !r.complete());
+    if !ok {
+        let others = broken(text);
+        count = sum(others, |r| r.broken);
+        names = failed(text);
+        // With one name missing, the others would say that nothing else failed.
+        if !runs.iter().all(runs::Runs::complete) {
+            names.clear();
+        } else {
+            names.extend(runs::once(runs.iter_mut().flat_map(|r| std::mem::take(&mut r.failed)).collect()));
+        }
+        all = match others {
+            // These readers have checked already that nothing is missing.
+            None | Some(0) if runs.iter().any(|r| r.broken > 0) => {
+                (!names.is_empty() && !stopped_early(text)).then(|| names.clone())
+            }
+            _ if runs.iter().all(|r| r.broken == 0) => each(text, others, &names),
+            _ => None,
+        };
+        spots = places(text, &names);
+        spots.extend(runs.iter_mut().flat_map(|r| std::mem::take(&mut r.places)));
+    }
     Checked {
         ok,
-        passed: passed(text),
-        skipped: skipped(text),
-        failed,
-        places,
-        broken,
+        passed,
+        skipped,
+        failed: names,
+        places: spots,
+        broken: count,
         early: !ok && stopped_early(text),
+        lost: !ok && lost,
+        each: all,
         time: crate::session::now(),
         ..Checked::default()
     }
+}
+
+/// See [`Checked::each`]. `broken` is what the tool counts, `names` are the different names in the whole text.
+fn each(text: &str, broken: Option<u32>, names: &[String]) -> Option<Vec<String>> {
+    static SUITES: OnceLock<Regex> = OnceLock::new();
+    // A file of tests that could not be read is in no count. Unittest gives an unexpected success no name.
+    let unnamed = ["Test suite failed to run", "Failed Suites", "unexpected successes="];
+    if stopped_early(text) || unnamed.iter().any(|w| text.contains(w)) {
+        return None;
+    }
+    let starts = |s: &str| text.lines().filter(|l| l.starts_with(s)).count();
+    // Cargo lists every test program that failed, also one that crashed before it said which test it was.
+    if starts("error: test failed, to rerun pass") > starts("test result: FAILED") {
+        return None;
+    }
+    // Node lists the failures again at the end.
+    let once = text.split("\u{2716} failing tests:").next().unwrap_or(text);
+    let all: Vec<String> = once.lines().flat_map(failed).collect();
+    let Some(count) = broken else {
+        return (!all.is_empty() && go_named_all(text)).then_some(all);
+    };
+    let count = count as usize;
+    // Node names a group with a failure in it as well, but does not count it.
+    let groups = number(r"(?m)^(?:#|\u{2139}) suites (\d+)", text, &SUITES).unwrap_or(0) as usize;
+    let one_each = all.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let fits = count == one_each || (all.len().saturating_sub(groups)..=all.len()).contains(&count);
+    if count > 0 && names.len() == count {
+        // As many different names as failures, so each has its own. Some can only be read in the whole text.
+        return Some(names.to_vec());
+    }
+    (count > 0 && fits).then_some(all)
+}
+
+/// Go gives no number. But each package that fails says so in a line of its own, after the names. Without a
+/// name it was not built, and after a panic the rest of its tests did not run.
+fn go_named_all(text: &str) -> bool {
+    let (mut packages, mut named) = (0, false);
+    for l in text.lines() {
+        if l.trim_start().starts_with("--- FAIL: ") {
+            named = true;
+        } else if l.starts_with("panic: ") {
+            return false;
+        } else if l.starts_with("FAIL\t") {
+            if !std::mem::take(&mut named) {
+                return false;
+            }
+            packages += 1;
+        }
+    }
+    packages > 0
 }
 
 /// `tests/test_a.py::TestLogin::test_logout[1]` is `logout[1]` in a list where room is short.
@@ -457,6 +568,7 @@ mod tests {
             n("cargo test -q", &["a/src/lib.rs", "a/src/x.rs"], &[]).unwrap(),
             "cargo test -q -p first"
         );
+        assert_eq!(n("cargo test -q --workspace", &["a/src/lib.rs"], &[]).unwrap(), "cargo test -q -p first");
         assert_eq!(n("cargo test -q", &["a/src/lib.rs", "README.md"], &[]), None);
         assert_eq!(n("go test ./...", &["b/x.go", "main.go"], &[]).unwrap(), "go test . ./b");
         let py = "python3 -m pytest -q";
@@ -485,6 +597,7 @@ mod tests {
 
     #[test]
     fn knows_two_tests_of_the_same_name_apart() {
+        let places = |text: &str| places(text, &[]);
         let a = places(
             "FAIL: test_x (m.A.test_x)\nFAIL\tapp/a\t0.1s\nerror: test failed, to rerun pass `-p a --lib`",
         );
@@ -510,12 +623,57 @@ mod tests {
             ("== 2 failed, 3 passed, 1 error in 0.1s ==\n", 3),
             ("1 error in 0.1s\n", 1),
             ("Ran 5 tests in 0.1s\n\nFAILED (failures=2, skipped=1)\n", 2),
+            ("Ran 9 tests in 0.1s\n\nFAILED (failures=2, errors=3, expected failures=4)\n", 5),
         ] {
             assert_eq!(read(false, text).broken, Some(n), "{text}");
         }
         assert_eq!(read(false, "Killed\n").broken, None);
         let one = "error: test failed, to rerun pass `--lib`\n";
         assert!(read(false, one).early && !read(false, &format!("{one}error: 1 target failed:\n")).early);
+    }
+
+    #[test]
+    fn every_failure_of_the_other_tools_has_a_name_too() {
+        let mocha = "  1 passing (2ms)\n  2 failing\n\n  1) a\n       works:\n     Error: x\n\n  2) b\n       works:\n     Error: x\n";
+        let names = |t: &str| read(false, t).each;
+        assert_eq!(names(mocha).unwrap(), ["a \u{203a} works", "b \u{203a} works"]);
+        assert_eq!(names(&mocha.replace("2 failing", "3 failing")), None);
+        // Two tools in one run: the second one has a failure that we cannot name.
+        assert_eq!(names(&format!("{mocha}Tests:       1 failed, 1 total\n")), None);
+        let pytest = "=== short test summary info ===\nERROR tests/x.py - ImportError: no\nFAILED tests/a.py::b - no\n1 failed, 1 error in 0.1s\n";
+        assert_eq!(names(pytest).unwrap().len(), 2);
+        let jest = " FAIL  ./a.test.js\n  \u{25cf} works\n\n    x\n\nTests:       1 failed, 1 total\n";
+        assert_eq!(names(jest).unwrap(), ["./a.test.js \u{203a} works"]);
+    }
+
+    #[test]
+    fn knows_whether_every_failure_has_a_name() {
+        let node = "\u{25b6} A\n  \u{2716} works (0.1ms)\n\u{2716} A (0.2ms)\n\u{25b6} B\n  \u{2716} works (0.3ms)\n\u{2716} B (0.3ms)\n\u{2139} suites 2\n\u{2139} pass 1\n\u{2139} fail 2\n\n\u{2716} failing tests:\n\ntest at a.test.js:3:19\n\u{2716} works (0.1ms)\n\ntest at a.test.js:3:74\n\u{2716} works (0.3ms)\n";
+        let cargo = "a --- FAILED\ntest result: FAILED. 1 passed; 1 failed;\nerror: test failed, to rerun pass `--lib`\n";
+        let end = "error: 1 target failed:\n    `--lib`\n";
+        for (text, n) in [
+            (node.to_string(), Some(4)),
+            (format!("{cargo}{end}"), Some(1)),
+            // It stopped there. And then: another test program crashed.
+            (cargo.into(), None),
+            (format!("{cargo}error: test failed, to rerun pass `--test b`\n{end}"), None),
+            ("FAILED a.py::x - no\n1 failed in 0.1s\n".into(), Some(1)),
+            ("FAILED a.py::x - no\n1 failed, 1 error in 0.1s\n".into(), None),
+            ("FAILED a.py::x - no\n".into(), None),
+            (
+                "FAIL: test_a (m.A)\nERROR: test_b (m.A)\nRan 3 tests in 0s\n\nFAILED (failures=1, errors=1, skipped=1)\n".into(),
+                Some(2),
+            ),
+            ("--- FAIL: TestA (0.0s)\nFAIL\nFAIL\tx/a\t0.1s\n".into(), Some(1)),
+            ("--- FAIL: TestA (0.0s)\nFAIL\nFAIL\tx/a\t0.1s\nFAIL\tx/b [build failed]\n".into(), None),
+            ("--- FAIL: TestA (0.0s)\npanic: no\nFAIL\tx/a\t0.1s\n".into(), None),
+            (
+                "  \u{25cf} a \u{203a} b\n  \u{25cf} Test suite failed to run\nTests:       1 failed, 1 total\n".into(),
+                None,
+            ),
+        ] {
+            assert_eq!(read(false, &text).each.map(|e| e.len()), n, "{text}");
+        }
     }
 
     #[test]

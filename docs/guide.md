@@ -170,6 +170,8 @@ touchdown check "npm test && npm run lint"
 
 For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check runs without internet.
 
+In a Cargo workspace it tests every package. If `Cargo.toml` names `default-members`, it tests only those, as cargo does, and the ref says so. For all of them: `touchdown check "cargo test --workspace"`.
+
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
 **The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, or fail again in the same way, everything still runs, so the whole check always decides.
@@ -189,7 +191,7 @@ Every test has to name its reason: words from your request, or that the behaviou
 - If it fails again, the failure is real and goes to the model.
 - If it passes, the whole check runs once more. If that passes too, Touchdown names the test as flaky and the work counts as passed.
 
-With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest and Node's own.
+With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, XCTest, Swift Testing, xUnit and ExUnit.
 
 **Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
@@ -210,9 +212,9 @@ It works with any coding agent, and needs no model, key or account. It runs the 
 | Verdict | What it means | Exit code |
 |---|---|---|
 | `TOUCHDOWN` | All tests pass. That means your tests pass, not that the work is right | 0 |
-| `NO GOOD` | Tests fail. It names them, and says whether they passed at the earlier commit or that nobody knows since when | 2 |
-| `FAILED BEFORE TOO` | The tests that fail also failed at the earlier commit, so do not blame the changes since then | 3 |
-| `NO CALL` | The tests cannot tell. It says why: there are none, a program is missing, time ran out, they need the internet or a service, or they are flaky | 4 |
+| `NO GOOD` | Something broke since the earlier commit: tests fail that did not fail there. It names them if your test tool does. Without an earlier commit, every test that fails is `NO GOOD` | 2 |
+| `FAILED BEFORE TOO` | Every test that fails also failed at the earlier commit, so do not blame the changes since then | 3 |
+| `NO CALL` | The tests cannot tell. It says why: there are none, a program is missing, time ran out, they need the internet or a service, they are flaky, or tests failed at the earlier commit too and old and new failures cannot be told apart. It names the tests that fail | 4 |
 
 Exit code 1 is an error, such as a wrong option, and 130 means that you stopped it.
 
@@ -220,7 +222,9 @@ Exit code 1 is an error, such as a wrong option, and 130 means that you stopped 
 
 **What it compares with.** While there are changes that are not committed, your last commit. A file that git does not know and that is older than that commit is no change. When everything is committed, as many agents do, the commit where your work left the main branch (`origin/HEAD`, `main` or `master`), or else the commit before the last one. The verdict always names the commit. If an agent commits its work and other files are still open, name the commit before the work with `--since`.
 
-**When it does not compare.** First it runs the tests on a clean copy of your files as they are. If they behave differently there, the copy proves nothing, and it says that it does not know since when they fail. The same goes for projects without commits, with a git submodule that changed, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. `node_modules`, `.venv` and git submodules are copied along. A project that is installed in its own `.venv`, as `pip install -e .` does, leads to the copy there, and in the sandbox the tests in a copy cannot read your working files.
+**When it does not compare.** First it runs the tests on a clean copy of your files as they are. If they behave differently there, the copy proves nothing, and the verdict is `NO CALL`. The same goes for projects with a git submodule that changed, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. `node_modules`, `.venv` and git submodules are copied along. A project that is installed in its own `.venv`, as `pip install -e .` does, leads to the copy there, and in the sandbox the tests in a copy cannot read your working files.
+
+**One failure can hide another.** Many checks stop at the first failure. So after a failure the ref asks cargo, Gradle and Maven to go on to the end. If the check has several steps with tests, such as `node a.test.js && node b.test.js`, also in `package.json` or a Makefile, it cannot see behind the step that failed. Then an old failure gives `NO CALL`, not `FAILED BEFORE TOO`. The same goes when the test tool counts more failures than it names.
 
 **Good to know.** After a failure it runs your tests at least two more times, so slow tests take a while. Your tests run in your project folder, so what they write stays there; the ref tells you when git sees such files. Without a sandbox, it asks before it runs anything, like the check.
 

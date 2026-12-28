@@ -80,6 +80,37 @@ fn notes_have_no_duplicates_and_stay_out_of_git() {
 }
 
 #[test]
+fn tests_every_package_of_a_cargo_workspace() {
+    let p = temp("workspace").join("p");
+    for (text, want) in [
+        ("[package]\nname = \"a\"\n", "cargo test -q"),
+        ("[package]\nname = \"a\"\n[workspace]\nmembers = [\"b\"]\n", "cargo test -q --workspace"),
+        (
+            "[workspace.package]\nversion = \"1.0.0\"\n[workspace]\n[package]\nname = \"a\"\n",
+            "cargo test -q --workspace",
+        ),
+        // Without a package in the root, all are tested anyway.
+        ("[workspace]\nmembers = [\"b\"]\n", "cargo test -q"),
+        ("[package]\nname = \"a\"\n[workspace]\ndefault-members = [\".\"]\n", "cargo test -q"),
+    ] {
+        fs::write(p.join("Cargo.toml"), text).unwrap();
+        assert_eq!(check_command(&p).unwrap(), want, "{text}");
+    }
+}
+
+#[test]
+fn ctest_comes_before_the_test_of_a_makefile() {
+    let p = temp("ctest").join("p");
+    fs::create_dir_all(p.join("build")).unwrap();
+    fs::write(p.join("Makefile"), "test: small\n\t./small\n").unwrap();
+    // As CMake writes it when there are no tests.
+    fs::write(p.join("build/CTestTestfile.cmake"), "# CMake generated Testfile\n").unwrap();
+    assert_eq!(check_command(&p).unwrap(), "make test");
+    fs::write(p.join("build/CTestTestfile.cmake"), "add_test([=[a]=] \"/x/a\")\n").unwrap();
+    assert!(check_command(&p).unwrap().ends_with("ctest --test-dir build --output-on-failure"));
+}
+
+#[test]
 fn detects_check_commands() {
     let t = temp("detect");
     let p = t.join("p");

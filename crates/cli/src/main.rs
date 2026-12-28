@@ -38,7 +38,7 @@ Touchdown: a coding agent for your terminal. Give it a goal; it codes, tests and
   touchdown parallel \"a\" \"b\"     several agents at once, merged safely
   touchdown ref                  whoever wrote the code: run this project's tests and give a
                                  verdict. No model, no key. Exit code 0: TOUCHDOWN, all tests
-                                 pass. 2: NO GOOD, tests fail. 3: they failed before the
+                                 pass. 2: NO GOOD, it broke. 3: they failed before the
                                  work too. 4: NO CALL, the tests cannot tell
 
 Models
