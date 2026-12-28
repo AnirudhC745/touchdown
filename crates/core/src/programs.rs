@@ -287,10 +287,12 @@ mod tests {
     fn a_program_stays_until_it_is_stopped() {
         let all = Arc::new(Programs::default());
         // The second one does not listen to a polite request; the first one uses it to say goodbye.
-        let polite = sh(
-            &all,
-            "trap 'echo bye > \"${TMPDIR:-/tmp}/td-bye-$$\"; exit' TERM; echo $$; while :; do sleep 0.05; done",
+        let bye = std::env::temp_dir().join(format!("td-bye-{}", std::process::id()));
+        let line = format!(
+            "trap 'echo bye > \"{}\"; exit' TERM; echo $$; while :; do sleep 0.05; done",
+            bye.display()
         );
+        let polite = sh(&all, &line);
         let deaf = sh(&all, "trap '' TERM HUP INT; echo $$; while :; do sleep 0.05; done");
         // What puts itself in the background stays too.
         let back = sh(&all, "nohup sleep 30 >/dev/null 2>&1 & echo $!");
@@ -302,7 +304,6 @@ mod tests {
         }
         assert_eq!((all.count(), all.stop(Some(9)).len(), all.stop(Some(1)).len()), (3, 0, 1));
         gone(&pids[0]);
-        let bye = std::env::temp_dir().join(format!("td-bye-{}", pids[0].trim()));
         assert_eq!(std::fs::read_to_string(&bye).unwrap(), "bye\n");
         std::fs::remove_file(&bye).unwrap();
         assert!(there(&pids[1]) && there(&pids[2]) && all.news().is_empty());
