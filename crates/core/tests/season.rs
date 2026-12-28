@@ -299,3 +299,60 @@ fn a_stopped_record_leaves_nothing() {
     assert!(began.elapsed().as_secs() < 30);
     assert!(Path::new(&b.project).join("calc.py").exists());
 }
+
+/// What the tests of a file say while it cannot be loaded is nothing. A break behind that belongs to the commit
+/// that made it, and not to the one that shows it.
+#[test]
+fn a_break_that_was_hidden_is_not_blamed_on_the_wrong_commit() {
+    let b = calc();
+    let half = |code: &str| format!("{code}\nx = (\n");
+    commit(&b, "Say it", &[("pyproject.toml", "[project]\nname = \"x\"\nrequires-python = \">=3.6\"\n")]);
+    commit(&b, "Does not load", &[("calc.py", &half(GOOD))]);
+    commit(&b, "Break it, unseen", &[("calc.py", &half(&bad()))]);
+    commit(&b, "Loads again", &[("calc.py", &bad())]);
+    commit(&b, "Repair", &[("calc.py", GOOD)]);
+    let r = record(&b, 5);
+    assert_eq!((r.rows[0].call, r.rows[1].call), (Touchdown, NoGood), "{r:?}");
+    assert_ne!(r.rows[2].call, Touchdown, "{r:?}");
+    assert_eq!((r.rows[3].call, r.rows[4].call), (NoCall, Touchdown), "{r:?}");
+    // It loads two commits later, but only the third one passes.
+    assert_eq!(r.rows[1].repaired, Some((r.rows[4].commit.clone(), 3)), "{r:?}");
+}
+
+/// A setup that fails hides its tests, and there can be just as many failures after it.
+#[test]
+fn a_setup_that_failed_hides_its_tests() {
+    let b = calc();
+    let tests = "import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        calc.start()\n\n    def test_add(self):\n        self.assertEqual(calc.add(1, 2), 3)\n";
+    let code =
+        |add: &str, start: &str| format!("def add(a, b):\n    return {add}\n\n\ndef start():\n    {start}\n");
+    commit(&b, "Start", &[("test_calc.py", tests), ("calc.py", &code("a + b", "pass"))]);
+    commit(&b, "Cannot start, and a break", &[("calc.py", &code("a * b", "raise OSError(5)"))]);
+    commit(&b, "Starts again", &[("calc.py", &code("a * b", "pass"))]);
+    let r = record(&b, 2);
+    assert_eq!(calls(&r), [NoGood, NoCall], "{r:?}");
+}
+
+/// A test that is only run since this commit can have failed for years.
+#[test]
+fn a_test_that_did_not_run_before_is_no_break() {
+    let b = calc();
+    let old = "import unittest\n\n\nclass Old(unittest.TestCase):\n    def test_old_thing(self):\n        self.assertEqual(1, 2)\n";
+    let run = |more: &str| format!("import unittest\nfrom test_calc import *\n{more}\nunittest.main()\n");
+    commit(&b, "Not in the list", &[("tests/old_ones.py", old), ("run_all.py", &run(""))]);
+    let list = "import sys; sys.path.insert(0, 'tests')\nfrom old_ones import *";
+    commit(&b, "In the list", &[("run_all.py", &run(list))]);
+    let r = record_with(&b, 2, |o| o.check = Some("python3 run_all.py".into()));
+    assert_eq!(calls(&r), [Touchdown, NoCall], "{r:?}");
+}
+
+#[test]
+fn a_deleted_test_is_no_repair() {
+    let b = calc();
+    commit(&b, "Break", &[("calc.py", &bad())]);
+    let less = TESTS.replace("    def test_add(self):\n        self.assertEqual(calc.add(1, 2), 3)\n\n", "");
+    commit(&b, "Delete the test", &[("test_calc.py", &less)]);
+    let r = record(&b, 2);
+    assert_eq!(calls(&r), [NoGood, Touchdown], "{r:?}");
+    assert_eq!(r.rows[0].repaired, None, "{r:?}");
+}

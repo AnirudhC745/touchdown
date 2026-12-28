@@ -24,7 +24,7 @@ pub struct Row {
     pub passed: Option<u32>,
     /// For `NoGood` what it broke, otherwise what fails.
     pub failed: Vec<String>,
-    /// The commit after which nothing of it failed any more, and how many commits later.
+    /// The first later commit where all tests pass, these among them, and how many commits later.
     pub repaired: Option<(String, usize)>,
 }
 
@@ -182,25 +182,35 @@ pub fn season(
         rows.push(r);
     }
     for i in (0..count).filter(|i| rows[*i].call == Call::NoGood).collect::<Vec<_>>() {
-        rows[i].repaired = (0..i).rev().find(|k| gone(&rows[i], played[*k].as_ref().ok())).map(|k| {
-            // Not a later one that only says so by chance.
-            (rows[k].commit.clone(), i - k)
-        });
+        let Ok(broke) = &played[i] else { continue };
+        let good = |k: &usize| {
+            rows[*k].call == Call::Touchdown
+                && played[*k].as_ref().is_ok_and(|r| skipped(r) <= skipped(broke))
+                && rows[i].failed.iter().all(|t| s.still_there(&s.all[*k].id, t))
+        };
+        let repaired = (0..i).rev().find(good).map(|k| (rows[k].commit.clone(), i - k));
+        rows[i].repaired = repaired;
     }
     rows.reverse();
     Ok(Record { rows, notes, seconds: began.elapsed().as_secs_f64(), ..record })
 }
 
-/// Whether nothing that this commit broke fails in that run.
-fn gone(broke: &Row, later: Option<&Run>) -> bool {
-    later.is_some_and(|r| {
-        let tests = !no_tests(&r.check.text, r.counts.passed);
-        // Part of a run says nothing about the rest.
-        let all = r.counts.each.is_some() && !r.counts.cut && !r.counts.early;
-        let named =
-            !broke.failed.is_empty() && all && !broke.failed.iter().any(|t| r.check.failed.contains(t));
-        r.ended() && tests && (r.check.ok && r.counts.flaky.is_empty() || !r.check.ok && named)
-    })
+fn skipped(r: &Run) -> u32 {
+    r.counts.skipped.unwrap_or(0)
+}
+
+/// A failure of this kind hides the tests behind it: a file that could not be loaded, or what runs before them.
+fn hides(test: &str) -> bool {
+    let t = test.to_lowercase();
+    is_code(test) || ["_failedtest", "setup", "teardown", "before", "after all"].iter().any(|w| t.contains(w))
+}
+
+/// Whether all tests of `now` ran at `old` too, although some failed there.
+fn all_ran(now: &Run, old: &Run) -> bool {
+    let enough = tally(&old.counts).zip(tally(&now.counts)).is_some_and(|(o, n)| o.0 >= n.0 && o.1 <= n.1);
+    let text = &old.check.text;
+    let loaded = !broken_code(text) && !text.contains("_FailedTest") && !text.contains("Failed to import");
+    enough && loaded && !old.check.failed.iter().any(|t| hides(t))
 }
 
 /// The last commits and the one before them. The second value says whether older ones are missing here.
@@ -414,6 +424,17 @@ impl Season<'_> {
         }
     }
 
+    /// Whether a commit still has this test. One that was deleted is not repaired.
+    fn still_there(&self, commit: &str, test: &str) -> bool {
+        let title = title(test);
+        // Python names the file without its ending when it cannot be loaded.
+        let files = self.eyes.ask(&["ls-tree", "-r", "-z", "--name-only", commit]).unwrap_or_default();
+        let is = |f: &str| f.rsplit('/').next().and_then(|n| n.split('.').next()) == Some(title);
+        list(&files).any(is)
+            || self.eyes.ask(&["cat-file", "-e", &format!("{commit}:{test}")]).is_ok()
+            || self.eyes.ask(&["grep", "-q", "-I", "-F", "-e", title, commit, "--"]).is_ok()
+    }
+
     /// Why a run says nothing at all.
     fn no_answer(&self, r: &Run) -> Option<String> {
         if r.check.timed_out {
@@ -538,14 +559,25 @@ impl Season<'_> {
         dir: &Path,
     ) -> Result<(String, Vec<String>)> {
         let text = &now.check.text;
+        let mut did = "passed";
         let new = match b {
             Before::Passed if !now.check.failed.is_empty() => now.check.failed.clone(),
-            Before::Some { new, .. } if !new.is_empty() => new,
+            // Something that failed there can have kept others from running, and then they are older than this.
+            Before::Some { new, .. } if !new.is_empty() => {
+                let all = all_ran(now, old);
+                let there = |t: &String| self.game.passed_there(&self.place, dir, std::slice::from_ref(t));
+                let ran: Vec<String> = new.into_iter().filter(|t| all || there(t).unwrap_or(false)).collect();
+                if ran.is_empty() {
+                    return Err(format!("At {short} other tests failed, and these may not have run there."));
+                }
+                did = if all { "did not fail" } else { "passed" };
+                ran
+            }
             // Tests of the same name in other places, or more failures than names.
             Before::Worse(why) if why.contains("cannot be read or built") => {
                 return Ok((format!("The code cannot be read or built. At {short}, the tests ran."), vec![]));
             }
-            Before::Worse(why) if changes.only_code && why.starts_with("only ") => {
+            Before::Worse(why) if changes.only_code && why.starts_with("only ") && all_ran(now, old) => {
                 return Ok((format!("{} At {short}, {why}.", fails(&now.check.failed)), vec![]));
             }
             Before::Worse(why) => return Err(format!("At {short}, {why}.")),
@@ -590,25 +622,27 @@ impl Season<'_> {
         if allowed.is_empty() {
             return Err(format!("{}.", outside(text).unwrap_or(NOT_ALLOWED)));
         }
-        let skipped = |r: &Run| r.counts.skipped.unwrap_or(0);
+        // As many tests as before, so none of them is one that did not run there.
+        let ran = tally(&old.counts).zip(tally(&now.counts)).is_some_and(|(o, n)| o.0 >= n.0 && o.1 <= n.1);
+        let more_skipped = skipped(old) > skipped(now);
         let sure: Vec<String> = allowed
             .into_iter()
-            .filter(|t| changes.left_alone(self.eyes, t))
             .filter(|t| {
-                // One that was skipped there did not pass.
-                skipped(old) <= skipped(now)
-                    || self.game.passed_there(&self.place, dir, std::slice::from_ref(t)).unwrap_or(false)
+                let Some(files) = changes.left_alone(self.eyes, t) else { return false };
+                let ask = || self.game.passed_there(&self.place, dir, std::slice::from_ref(t));
+                !changes.setting && (ran || !more_skipped && !files.is_empty() && !changes.names(&files))
+                    || ask().unwrap_or(false)
             })
             .collect();
         if sure.is_empty() {
             return Err(match new.len() {
-                1 => "This commit added or changed that test, so nobody knows whether it ever passed here.".into(),
-                _ => "This commit added or changed those tests or their files, so nobody knows whether they ever passed here.".to_string(),
+                1 => "This commit added or changed that test or how the tests run, so nobody knows whether it ever passed here.".into(),
+                _ => "This commit added or changed those tests or how they run, so nobody knows whether they ever passed here.".to_string(),
             });
         }
         let reason = match sure.len() {
-            1 => format!("1 test fails that passed at {short}."),
-            n => format!("{n} tests fail that passed at {short}."),
+            1 => format!("1 test fails that {did} at {short}."),
+            n => format!("{n} tests fail that {did} at {short}."),
         };
         Ok((reason, sure))
     }
@@ -892,6 +926,10 @@ struct Changes {
     only_code: bool,
     /// Files that tests compare with or read.
     data: bool,
+    /// Which tests run, or how.
+    setting: bool,
+    /// What it wrote into each file.
+    added: Vec<(String, String)>,
 }
 
 impl Changes {
@@ -899,24 +937,37 @@ impl Changes {
         let how = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
         let names = eyes.ask(&[&how[..], &["--name-status", "-z", old, new, "--"]].concat()).ok()?;
         let parts: Vec<&str> = list(&names).collect();
-        let mut c = Changes { commit: new.into(), lines: HashMap::new(), only_code: true, data: false };
+        let mut c = Changes {
+            commit: new.into(),
+            lines: HashMap::new(),
+            only_code: true,
+            data: false,
+            setting: false,
+            added: vec![],
+        };
+        let show = |id: &str, p: &str| eyes.ask(&["show", &format!("{id}:{p}")]).ok();
         for [kind, p] in parts.as_chunks::<2>().0 {
             // Words for people change no test.
             if crate::tools::is_prose(Path::new(p)) && !results::is_test(p) {
                 continue;
             }
+            let how_to = |id: &str| show(id, p).map(|t| how_tests_run(p, &t));
+            c.setting |= (is_setting(p) || p.ends_with("__init__.py")) && how_to(old) != how_to(new);
             c.data |= !is_code(p) && (p.ends_with(".snap") || in_tests(p));
             c.only_code &= is_code(p) && !results::is_test(p) && !in_tests(p) && !is_setting(p);
-            if *kind == "D" || !is_code(p) {
+            if *kind == "D" {
                 continue;
             }
             let diff =
                 eyes.ask(&[&["--literal-pathspecs"], &how[..], &["-U0", old, new, "--", p]].concat()).ok()?;
+            c.added.push((
+                p.to_string(),
+                diff.lines().filter(|l| l.starts_with('+')).collect::<Vec<_>>().join("\n"),
+            ));
             c.lines.insert(p.to_string(), touched(&diff));
             if p.ends_with(".rs") {
                 let holds = |id: &str| {
-                    eyes.ask(&["show", &format!("{id}:{p}")])
-                        .is_ok_and(|t| t.contains("#[cfg(test)]") || t.contains("#[test]"))
+                    show(id, p).is_some_and(|t| t.contains("#[cfg(test)]") || t.contains("#[test]"))
                 };
                 c.only_code &= !holds(old) && !holds(new);
             }
@@ -924,19 +975,25 @@ impl Changes {
         Some(c)
     }
 
-    /// Whether the test was there before, word for word, and nothing changed that it compares with.
-    fn left_alone(&self, eyes: &Eyes, test: &str) -> bool {
-        if self.only_code {
-            return true;
+    /// The files with this test, if it was there before, word for word, and nothing changed that it compares
+    /// with. Without a file, it is made up while the tests run.
+    fn left_alone(&self, eyes: &Eyes, test: &str) -> Option<BTreeSet<String>> {
+        let mut files = BTreeSet::new();
+        // The tool names the file when it cannot be loaded.
+        if is_code(test) {
+            let there = eyes.ask(&["cat-file", "-e", &format!("{}:{test}", self.commit)]).is_ok();
+            files.insert(test.to_string());
+            return (there && !self.lines.contains_key(test)).then_some(files);
         }
         let title = title(test);
-        if self.data || title.len() < 3 {
-            return false;
+        if !self.only_code && (self.data || title.len() < 3) {
+            return None;
         }
+        // `test_a.py::two` and `a.test.ts > two` say where it is.
+        let own = test.split([' ', ':']).next().filter(|f| is_code(f));
         let args = ["grep", "-n", "-I", "-z", "-F", "-e", title, &self.commit, "--"];
-        let Ok(found) = eyes.ask(&args) else { return false };
+        let found = eyes.ask(&args).unwrap_or_default();
         // `<commit>:<file>`, its line and the text, each with a zero byte after it, and the text with a new line.
-        let mut any = false;
         for l in found.lines() {
             let mut parts = l.split('\0');
             let (Some(file), Some(at)) = (parts.next(), parts.next().and_then(|n| n.parse::<usize>().ok()))
@@ -944,18 +1001,44 @@ impl Changes {
                 continue;
             };
             let file = file.split_once(':').map_or(file, |x| x.1);
-            if !is_code(file) {
+            if !is_code(file) || own.is_some_and(|o| !file.ends_with(o)) {
                 continue;
             }
-            any = true;
-            let Some(changed) = self.lines.get(file) else { continue };
-            let Ok(text) = eyes.ask(&["show", &format!("{}:{file}", self.commit)]) else { return false };
+            let tests = results::is_test(file) || in_tests(file) || file.ends_with(".rs");
+            if tests {
+                files.insert(file.to_string());
+            }
+            let Some(changed) = self.lines.get(file).filter(|_| tests) else { continue };
+            let text = eyes.ask(&["show", &format!("{}:{file}", self.commit)]).ok()?;
             let (from, to) = block(&text, at);
             if changed.iter().any(|n| (from..=to).contains(n)) {
-                return false;
+                return None;
             }
         }
-        any
+        (self.only_code || !files.is_empty()).then_some(files)
+    }
+
+    /// Whether the commit wrote the name of one of these files into another one, such as a list of tests to run.
+    fn names(&self, files: &BTreeSet<String>) -> bool {
+        files.iter().any(|f| {
+            let name = f.rsplit('/').next().unwrap_or(f);
+            let stem = name.split('.').next().unwrap_or(name);
+            self.added.iter().any(|(p, text)| p != f && text.contains(stem))
+        })
+    }
+}
+
+/// The part of a file with settings that can decide which tests run.
+fn how_tests_run(path: &str, text: &str) -> String {
+    let version = |l: &&str| !l.trim_start().trim_start_matches(['_', '"']).starts_with("version");
+    match path.rsplit('/').next().unwrap_or(path) {
+        "package.json" => {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return text.into() };
+            let keys =
+                ["scripts", "type", "workspaces", "jest", "mocha", "ava", "tap", "c8", "nyc", "vitest"];
+            keys.iter().map(|k| format!("{k}={}\n", v[*k])).collect()
+        }
+        _ => text.lines().filter(version).collect::<Vec<_>>().join("\n"),
     }
 }
 

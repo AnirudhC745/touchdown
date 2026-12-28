@@ -175,6 +175,8 @@ fn the_record_of_the_last_commits() {
         c.args(["-c", "user.name=Zaphod", "-c", "user.email=z@localhost"]).args(args);
         assert!(c.current_dir(b.app()).status().unwrap().success());
     };
+    fs::write(b.app().join("a.py"), "def b(): pass\n").unwrap();
+    git(&["add", "-A"]);
     git(&["commit", "-qam", "second"]);
     fs::write(b.app().join("a.txt"), "1").unwrap();
     git(&["commit", "-qam", "third"]);

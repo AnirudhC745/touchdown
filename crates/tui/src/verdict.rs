@@ -167,8 +167,8 @@ fn rows(r: &Record, room: usize, out: &mut Vec<String>) {
                     more(&format!("and {} more", row.failed.len() - 3));
                 }
                 match &row.repaired {
-                    Some((c, n)) => more(&format!("passes again in {c}, {}", later(*n))),
-                    None => more("not seen passing again since"),
+                    Some((c, n)) => more(&format!("all tests pass again in {c}, {}", later(*n))),
+                    None => more("not repaired in a later commit here, as far as the tests can tell"),
                 }
             }
             Call::NoCall | Call::FailedBefore => match why.iter_mut().find(|w| w.0 == row.reason) {
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(text[3], "  3 touchdowns, 1 no good (1 repaired), 2 no call. Longest streak: 2");
         assert!(text[5].starts_with("  T abc0  TOUCHDOWN  Change abc0"), "{text:?}");
         assert!(text.contains(&"      ✗ a › b".into()), "{text:?}");
-        assert!(text.contains(&"      passes again in abc2, 1 commit later".into()), "{text:?}");
+        assert!(text.contains(&"      all tests pass again in abc2, 1 commit later".into()), "{text:?}");
         assert!(text.contains(&"  abc4, abc5: No tests ran.".into()), "{text:?}");
         assert!(!text.concat().contains('\x1b'));
         record(&r, 1);
