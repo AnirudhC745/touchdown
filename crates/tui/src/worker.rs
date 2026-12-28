@@ -79,6 +79,8 @@ pub type Next = Arc<Mutex<Option<String>>>;
 pub enum Job {
     Turn(String),
     Model(String),
+    /// Chosen while something else went on. Nothing is said about it again.
+    Next(String),
     /// Runs the project's own tests.
     Check,
     Undo,
@@ -226,8 +228,12 @@ pub fn spawn(
         std::thread::spawn(move || drop(asked.send(Msg::Asked(Session::asked(&brain)))));
         for job in rx {
             let answer = match job {
+                Job::Next(m) => {
+                    agent.choice = m;
+                    let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
+                    continue;
+                }
                 job @ (Job::Turn(_) | Job::GoOn) => {
-                    switch(&mut agent, &next, &tx);
                     let mut r = match &job {
                         Job::Turn(text) => agent.turn(text),
                         _ => agent.go_on(),

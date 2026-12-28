@@ -189,11 +189,6 @@ struct Looked {
 /// Stands for the user's request in the list of turns when there was none.
 pub(crate) const WENT_ON: &str = "(went on)";
 
-/// What the user really wrote at these points.
-fn words_of(points: &[Point]) -> Vec<String> {
-    points.iter().filter(|p| p.text != WENT_ON).map(|p| p.text.clone()).collect()
-}
-
 fn random_name() -> String {
     use std::hash::{BuildHasher, Hasher, RandomState};
     format!("{:016x}", RandomState::new().build_hasher().finish())
@@ -362,7 +357,7 @@ impl Agent {
             None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
-        let asked = words_of(&Session::points(brain.dir(), &session.id));
+        let asked = session.words(brain.dir());
         let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
         let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
         // A helper's copy is thrown away, so there is nothing to undo in it.
@@ -521,10 +516,13 @@ impl Agent {
         }
         let dir = self.tools.brain.lock().unwrap().dir().to_path_buf();
         self.history = self.session.rewind(&dir, id)?;
-        self.asked = words_of(&points[..at]);
+        self.asked = self.session.words(&dir);
         self.context_used = 0;
         self.tools.forget_reads();
         self.kept = None;
+        if files {
+            self.went_back(&back);
+        }
         if !files && !self.history.is_empty() {
             self.push(Message::user("(The user went back to this point in the conversation, but kept the files as they are now. Read a file again before relying on what you remember of it.)"));
         }
@@ -533,13 +531,21 @@ impl Agent {
 
     pub fn undo(&mut self) -> Result<String> {
         let (title, files) = self.undo.as_ref().ok_or("Undo needs git, which is not installed.")?.undo()?;
-        // It was about files that are different now.
-        *self.tools.last_check.lock().unwrap() = None;
+        self.went_back(&files);
         let list = files.join(", ");
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
         )));
         Ok(format!("Undid \"{title}\": {list}. Files that git ignores are not covered."))
+    }
+
+    /// What was noted about these files is not true any more.
+    fn went_back(&self, files: &[String]) {
+        *self.tools.last_check.lock().unwrap() = None;
+        let ids: Vec<String> = self.points().into_iter().map(|p| p.id).collect();
+        // An earlier turn may have changed them too.
+        let still = self.undo.as_ref().map_or(vec![], |u| u.still_changed(&ids));
+        self.tools.touched.lock().unwrap().retain(|f| !files.contains(f) || still.contains(f));
     }
 
     pub fn status(&self) -> Status {
@@ -1176,7 +1182,9 @@ impl Agent {
         for t in typed {
             self.ui().event(Event::Steered(t.clone()));
             *self.tools.request.lock().unwrap() += &format!("\n{t}");
-            self.asked.push(self.tools.redactor.clean(&t));
+            let words = self.tools.redactor.clean(&t);
+            self.session.added(&words);
+            self.asked.push(words);
             let (text, images) = self.attach(&t);
             self.push(Message::User { text: self.tools.redactor.clean(&text), images });
         }
@@ -1381,13 +1389,20 @@ impl Agent {
     /// Replaces the older part of the conversation with a summary. The newest messages stay as they are.
     fn make_room(&mut self, t: &Target, why: Why) -> Result<(), touchdown_models::Error> {
         let limit = limit(t);
+        // Results that the model has not read yet stay, or it would ask for the same again and again.
+        let new = self.history.iter().rposition(|m| matches!(m, Message::Assistant { .. }));
+        let new = new
+            .filter(|i| why != Why::Asked && matches!(self.history.get(i + 1), Some(Message::Tool { .. })));
+        if let Some(i) = new {
+            share(&mut self.history[i..], if why == Why::Refused { limit / 5 } else { limit / 3 });
+        }
         let all: usize = self.history.iter().map(Message::tokens).sum();
         let room = match why {
             Why::Asked => (limit / 8).min(8_000),
             Why::Full => (limit / 4).min(40_000),
             Why::Refused => (limit / 8).min(20_000),
         };
-        let start = tail_start(&self.history, room.min(all / 2));
+        let start = tail_start(&self.history, room.min(all / 2)).min(new.unwrap_or(usize::MAX));
         self.tools.forget_reads();
         // Old tool output is the bulk of a long conversation, and it can be read again.
         let mut small = self.history.clone();
@@ -1438,7 +1453,7 @@ impl Agent {
             "(Summary of the conversation so far.)\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
             reply.text().trim(),
             self.facts(),
-            self.requests(6_000),
+            self.requests((limit * 4 / 10).clamp(6_000, 32_000)),
         ))];
         self.history.extend(tail);
         self.context_used = self.size() as u64;
@@ -1470,19 +1485,29 @@ impl Agent {
         if s.is_empty() { s } else { format!("(Facts noted by Touchdown, not by the model.)\n{s}\n") }
     }
 
-    /// The user's requests, newest first in line for the space, the current one nearly whole.
-    fn requests(&self, mut room: usize) -> String {
-        let mut kept = vec![];
-        for (i, a) in self.asked.iter().rev().enumerate() {
-            let text = crate::text::middle_cut(a.trim(), if i == 0 { 12_000 } else { 1_500 });
-            if i > 0 && text.len() > room {
-                kept.push("- (older requests left out)\n".to_string());
-                break;
-            }
-            room = room.saturating_sub(text.len());
-            kept.push(format!("- {text}\n"));
+    /// The user's requests: the current one nearly whole, and of the others what fits in `room` bytes. A
+    /// third of it is for the first ones, which often say what holds for all the work.
+    fn requests(&self, room: usize) -> String {
+        let Some((now, old)) = self.asked.split_last() else { return String::new() };
+        let line = |a: &String, most| format!("- {}\n", crate::text::middle_cut(a.trim(), most));
+        let old: Vec<String> = old.iter().map(|a| line(a, 1_500)).collect();
+        let (mut first, mut left) = (0, room / 3);
+        while first < old.len() && old[first].len() <= left {
+            left -= old[first].len();
+            first += 1;
         }
-        kept.into_iter().rev().collect()
+        let mut last = old.len();
+        left += room - room / 3;
+        while last > first && old[last - 1].len() <= left {
+            last -= 1;
+            left -= old[last].len();
+        }
+        let gap = match last - first {
+            0 => String::new(),
+            1 => "- (1 request left out here)\n".into(),
+            n => format!("- ({n} requests left out here)\n"),
+        };
+        old[..first].concat() + &gap + &old[last..].concat() + &line(now, 12_000)
     }
 
     fn request_quiet(&self, t: &Target, messages: &[Message]) -> Result<Reply, touchdown_models::Error> {
@@ -1600,6 +1625,32 @@ fn tail_start(m: &[Message], room: usize) -> usize {
         }
     }
     start
+}
+
+/// Cuts the longest results until all of them together fit in `room` tokens.
+fn share(messages: &mut [Message], room: usize) {
+    let mut sizes: Vec<usize> = messages
+        .iter()
+        .filter_map(|m| if let Message::Tool { text, .. } = m { Some(text.len()) } else { None })
+        .collect();
+    sizes.sort();
+    let (mut left, mut each) = (room * 4, usize::MAX);
+    for (i, size) in sizes.iter().enumerate() {
+        let part = left / (sizes.len() - i);
+        if *size > part {
+            each = part;
+            break;
+        }
+        left -= size;
+    }
+    for m in messages {
+        if let Message::Tool { text, .. } = m
+            && text.len() > each
+        {
+            *text = crate::text::middle_cut(text, each)
+                + "\n(Cut, because there is no room for all of this at once. Ask for less in one step, such as one file or a part of it.)";
+        }
+    }
 }
 
 /// Cuts tool output and drops pictures.
