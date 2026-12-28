@@ -361,10 +361,10 @@ fn a_deleted_test_is_no_repair() {
 #[test]
 fn what_the_sandbox_stops_is_no_old_failure() {
     let b = calc();
-    let run = "echo 'FAILED a.py::one - PermissionError: Operation not permitted'\necho 'FAILED a.py::two - 1 != 2'\necho '2 failed, 3 passed in 0.1s'\nexit 1\n";
-    commit(&b, "Run", &[("run.sh", run)]);
+    let more = "\n    def test_one(self):\n        raise PermissionError(1, 'Operation not permitted')\n\n    def test_two(self):\n        self.assertEqual(calc.add(1, 1), 3)\n";
+    commit(&b, "Two more", &[("test_calc.py", &format!("{TESTS}{more}"))]);
     commit(&b, "Words", &[("calc.py", &format!("{GOOD}#\n"))]);
-    let r = record_with(&b, 1, |o| o.check = Some("sh run.sh".into()));
+    let r = record(&b, 1);
     assert_eq!(calls(&r), [NoCall], "{r:?}");
     assert!(r.rows[0].reason.contains("sandbox or this computer does not allow"), "{r:?}");
 }
