@@ -147,12 +147,12 @@ fn a_program_that_stays_needs_the_same_yes_as_any_command() {
     // Not even the user's rule for this command says yes to that, and it gets no secret keys.
     unsafe { std::env::set_var("TD_FAKE_SECRET", "abcdefgh") };
     let line = "echo \"key: $TD_FAKE_SECRET.\"; sleep 30";
-    let b = Bed::script(&[("a.txt", "x")], vec![outside(line)]);
+    let b = Bed::script(&[("a.txt", "x")], vec![outside(line), outside("sleep 30")]);
     b.agent();
-    std::fs::write(b.project.join(".brain/rules.toml"), "allow = ['echo', 'sleep']\n").unwrap();
-    *b.ui.answers.lock().unwrap() = vec![Answer::Yes];
+    std::fs::write(b.project.join(".brain/rules.toml"), "allow = ['sleep 30']\n").unwrap();
+    *b.ui.answers.lock().unwrap() = vec![Answer::Yes, Answer::Yes];
     b.agent_with(stays).turn("open it").unwrap();
-    assert_eq!(asked(&b).len(), 1);
+    assert_eq!(asked(&b).len(), 2);
     assert!(b.tool_results()[0].contains("key: ."), "{:?}", b.tool_results());
     // The fixed rules hold too, and nobody is asked.
     let b = Bed::script(&[("a.txt", "x")], vec![outside("sudo -n true")]);
