@@ -823,6 +823,151 @@ fn shortening_keeps_the_newest_messages() {
     assert_eq!(a.history(), &before[..4]);
 }
 
+/// A small model reads several files in one step. If they were cut before it saw them, it would only ask again.
+#[test]
+fn what_was_just_read_reaches_the_model() {
+    let b = ollama(Some(32_768), 262_144);
+    let names: Vec<String> = (0..4).map(|i| format!("big{i}.txt")).collect();
+    for n in &names {
+        fs::write(b.project.join(n), format!("{n} line of text\n").repeat(2_000)).unwrap();
+    }
+    fs::write(b.project.join("small.txt"), "small and whole").unwrap();
+    let mut n = 0;
+    let calls = Reply::Calls(
+        String::new(),
+        names
+            .iter()
+            .chain([&"small.txt".to_string()])
+            .map(|n| ("read_file".into(), json!({"path": n})))
+            .collect(),
+    );
+    let b2 = Bed::new(&[], move |v| {
+        n += 1;
+        match v.to_string().contains("getting too long") {
+            true => Reply::text("SUMMARY"),
+            _ if n == 1 => calls.clone(),
+            _ => Reply::text("ok"),
+        }
+    });
+    b.router.config.write().unwrap().providers.get_mut("ollama").unwrap().base_url = b2.fake.url.clone();
+    *b2.fake.native.lock().unwrap() = b.fake.native.lock().unwrap().clone();
+    let ps = json!({"models": [{"name": "qwen3:8b", "context_length": 32_768}]});
+    b2.fake.native.lock().unwrap().insert("ps".into(), ps);
+    let mut a = b.agent();
+    a.choice = "ollama:qwen3:8b".into();
+    a.turn("compare them").unwrap();
+    let last = b2.fake.chats().pop().unwrap();
+    let got: Vec<&str> = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(got.len(), 5);
+    assert!(
+        got[..4].iter().all(|t| t.len() > 8_000 && t.contains("Ask for less in one step")),
+        "{}",
+        got[0].len()
+    );
+    assert!(got[4].contains("small and whole") && !got[4].contains("no room"));
+    assert!(last["messages"].to_string().len() / 4 < 32_768);
+}
+
+/// A rule from the first message holds for the whole conversation, however long it gets.
+#[test]
+fn shortening_keeps_the_first_requests_and_what_was_added_later() {
+    let b = Bed::new(&[("a.txt", "x")], |v| {
+        Reply::text(if v.to_string().contains("getting too long") { "SUMMARY" } else { "ok" })
+    });
+    let mut a = b.agent();
+    a.turn("Never touch the folder old.").unwrap();
+    a.inbox.lock().unwrap().push_back("and use tabs".into());
+    a.turn("Second.").unwrap();
+    for i in 0..60 {
+        a.turn(&format!("step {i} {}", "word ".repeat(200))).unwrap();
+    }
+    let id = a.session_id().to_string();
+    drop(a);
+    // Also when the conversation was closed in between.
+    let mut a = b.agent_with(|o| o.resume = Some(id));
+    let t = a.target().unwrap();
+    a.shorten(&t).unwrap();
+    let summary = |a: &touchdown_core::agent::Agent| match &a.history()[0] {
+        Message::User { text, .. } => text.clone(),
+        _ => panic!(),
+    };
+    let s = summary(&a);
+    assert!(s.contains("- Never touch the folder old.\n- Second.\n- and use tabs\n- step 0 "), "{s}");
+    assert!(s.contains("requests left out here)\n") && s.contains("- step 59 "), "{s}");
+    assert!(s.len() < 40_000);
+    // Going back forgets what was added after that point, and only that.
+    let p = a.points();
+    a.rewind(&p[2].id, false).unwrap();
+    a.shorten(&t).unwrap();
+    let s = summary(&a);
+    assert!(s.contains("- Second.\n- and use tabs\n") && !s.contains("step 0"), "{s}");
+    a.rewind(&p[1].id, false).unwrap();
+    a.shorten(&t).unwrap();
+    let s = summary(&a);
+    assert!(s.contains("Never touch") && !s.contains("tabs"), "{s}");
+}
+
+#[test]
+fn going_back_leaves_what_was_added_in_another_window() {
+    let b = Bed::new(&[("a.txt", "x")], |v| {
+        Reply::text(if v.to_string().contains("getting too long") { "SUMMARY" } else { "ok" })
+    });
+    let mut one = b.agent();
+    one.turn("first").unwrap();
+    let id = one.session_id().to_string();
+    let mut two = b.agent_with(|o| o.resume = Some(id.clone()));
+    one.inbox.lock().unwrap().push_back("added in one".into());
+    one.turn("asked in one").unwrap();
+    two.inbox.lock().unwrap().push_back("added in two".into());
+    two.turn("asked in two").unwrap();
+    let p = one.points();
+    one.rewind(&p[1].id, false).unwrap();
+    drop((one, two));
+    let mut all = b.agent_with(|o| o.resume = Some(id));
+    let t = all.target().unwrap();
+    all.shorten(&t).unwrap();
+    let Message::User { text, .. } = &all.history()[0] else { panic!() };
+    assert!(text.contains("- first\n- asked in two\n- added in two\n") && !text.contains("in one"), "{text}");
+}
+
+#[test]
+fn a_summary_does_not_name_changes_that_were_taken_back() {
+    let write = |f: &str, t: &str| Reply::call("write_file", json!({"path": f, "content": t}));
+    let b = Bed::script(
+        &calc(),
+        vec![
+            write("one.py", "1"),
+            Reply::text("ok"),
+            write("two.py", "2"),
+            edit("one.py", "1", "one"),
+            Reply::text("ok"),
+            write("three.py", "3"),
+            Reply::text("ok"),
+            Reply::text("SUMMARY"),
+            Reply::text("SUMMARY"),
+        ],
+    );
+    let mut a = b.agent_with(|o| o.check = Some("true".into()));
+    for t in ["first", "second", "third"] {
+        a.turn(t).unwrap();
+    }
+    let t = a.target().unwrap();
+    let p = a.points();
+    assert!(a.tools.last_check.lock().unwrap().is_some());
+    a.rewind(&p[1].id, true).unwrap();
+    assert!(!b.project.join("two.py").exists() && b.read("one.py") == "1");
+    a.shorten(&t).unwrap();
+    let Message::User { text, .. } = &a.history()[0] else { panic!() };
+    assert!(text.contains("Files changed: one.py\n"), "{text}");
+    assert!(!text.contains("Last run of the check"), "{text}");
+}
+
 #[test]
 fn old_tool_output_goes_first() {
     let big = "word ".repeat(11_000);

@@ -1511,6 +1511,10 @@ impl<W: Write> App<W> {
         // Cleared here, not on the worker, so a stop pressed right after sending is kept.
         self.cancel.reset();
         if let Some(j) = &self.jobs {
+            // Taken now: what is chosen from here on is for the message after this one.
+            if let Some(m) = self.next_model.lock().unwrap().take() {
+                let _ = j.send(Job::Next(m));
+            }
             let _ = j.send(job);
         }
     }
@@ -4301,13 +4305,12 @@ mod tests {
             Reply::call("read_file", json!({"path": "a.txt"}))
         });
         let mut b = Bed::open(Bed::folder("next"), fake, Mode::Auto, None, (70, 30));
+        // The worker hears of the message only after the model was chosen.
+        let worker = b.app.jobs.take().unwrap();
+        let (jobs, held) = mpsc::channel();
+        b.app.jobs = Some(jobs);
         b.write("go");
         b.key(KeyCode::Enter);
-        let end = Instant::now() + Duration::from_secs(10);
-        while b.fake.chats().is_empty() {
-            assert!(Instant::now() < end);
-            std::thread::sleep(Duration::from_millis(5));
-        }
         for (m, said) in [("nonsense", "no model matches"), ("t/best", "Using best from the next message.")] {
             b.write(&format!("/model {m}"));
             b.key(KeyCode::Enter);
@@ -4315,6 +4318,8 @@ mod tests {
             let s = b.see();
             assert!(s.contains(said) && b.app.v.busy.is_some(), "{s}");
         }
+        held.try_iter().for_each(|j| worker.send(j).unwrap());
+        b.app.jobs = Some(worker);
         b.until(|a| a.v.busy.is_none());
         b.write("next");
         b.key(KeyCode::Enter);
