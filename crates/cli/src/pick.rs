@@ -35,9 +35,9 @@ fn matching(items: &[(String, String)], filter: &str) -> Vec<usize> {
 }
 
 /// Arrow keys or typing choose one of `items` (name, explanation). Returns its place.
-pub fn choose(title: &str, items: &[(String, String)]) -> Result<usize, String> {
+pub fn choose(title: &str, items: &[(String, String)], at: usize) -> Result<usize, String> {
     let wide = items.iter().map(|i| i.0.chars().count()).max().unwrap_or(0).min(44);
-    let (mut filter, mut at, mut drawn) = (String::new(), 0usize, 0usize);
+    let (mut filter, mut at, mut drawn) = (String::new(), at, 0usize);
     let raw = Raw::on()?;
     let chosen = loop {
         let cols = crossterm::terminal::size().map_or(80, |s| s.0 as usize);
