@@ -119,7 +119,11 @@ pub fn fields(router: &Router, id: &str) -> Vec<Field> {
 }
 
 fn refused(e: Error, id: &str, typed: bool) -> String {
-    let var = key_from_env(id).map(|k| k.0).filter(|_| !typed);
+    refusal(e, id, key_from_env(id).map(|k| k.0).filter(|_| !typed))
+}
+
+/// `var` is where the key came from, if nobody typed it.
+fn refusal(e: Error, id: &str, var: Option<String>) -> String {
     match (e.kind, var) {
         (ErrorKind::Auth | ErrorKind::Invalid | ErrorKind::Refused, Some(var)) => {
             format!(
@@ -402,14 +406,11 @@ mod tests {
 
     #[test]
     fn a_wrong_key_from_the_shell_is_named() {
-        // Every shell has this one. It stands for a key.
         let e = |status| Error::from_response(status, "{}");
-        let var = |typed| {
-            unsafe { std::env::set_var("TDTEST_API_KEY", "x") };
-            refused(e(401), "tdtest", typed)
-        };
-        assert!(var(false).contains("did not accept the key in TDTEST_API_KEY"), "{}", var(false));
-        assert!(var(true).contains("Copy it again") && !var(true).contains("TDTEST"));
+        let shell = refusal(e(401), "openai", Some("OPENAI_API_KEY".into()));
+        assert!(shell.contains("OpenAI did not accept the key in OPENAI_API_KEY"), "{shell}");
+        let typed = refusal(e(401), "openai", None);
+        assert!(typed.contains("Copy it again") && !typed.contains("OPENAI"), "{typed}");
         assert!(refused(e(503), "nobody", true).contains("could not be checked, so it was not saved"));
     }
 
