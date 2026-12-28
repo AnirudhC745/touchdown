@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- In PHP projects with installed packages, `composer test` runs the `test` script of `composer.json` before Pest or PHPUnit is started directly. A `test` script that runs something other than tests, such as only `@lint`, is run as well, so change it if that is not wanted
+
 ## 0.10.0 - 2026-12-28
 
 - "Open the app, I want to try it" works now. The agent can start an app or a dev server that stays open while you go on. You see that it runs, and `/stop` ends it. It also ends when you leave Touchdown, even if Touchdown crashes. If it has to run outside the sandbox, you are asked first. See [Apps and servers that stay open](docs/guide.md#apps-and-servers-that-stay-open)
