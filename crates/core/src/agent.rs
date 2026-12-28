@@ -239,6 +239,15 @@ const LIMIT_RAISED: &str = "(Automatic, not written by the user.) The user allow
 
 const GO_ON: &str = "(Automatic, not written by the user.) You stopped before you answered. Go on with the task: make the next call. If the work is done, say so in a short answer.";
 
+const NOTHING_YET: &str = "There is nothing to go on with yet.";
+const HOOK_STOPPED: &str = "Your hook stopped this message";
+
+/// Whether the work can go on after this error. Not if the message never became part of the conversation:
+/// then an older request would go on.
+pub fn can_go_on(error: &str) -> bool {
+    error != NOTHING_YET && !error.starts_with(HOOK_STOPPED)
+}
+
 /// Whether the model stopped while it was still thinking. Some servers then send the thoughts once more
 /// as the answer, broken off in the middle. That must never count as finished work.
 fn no_answer(m: &Message) -> bool {
@@ -641,7 +650,7 @@ impl Agent {
     /// Goes on where an error or a stop ended the work, without a new message from the user.
     pub fn go_on(&mut self) -> Result<Outcome> {
         if self.history.is_empty() {
-            return Err("There is nothing to go on with yet.".into());
+            return Err(NOTHING_YET.into());
         }
         self.start(None)
     }
@@ -682,7 +691,7 @@ impl Agent {
             let said = self.tools.hooks.run(event, more, &self.tools.cancel);
             self.tools.hook_failures(said.failed);
             if let Some(why) = said.deny {
-                return Err(format!("Your hook stopped this message: {why}"));
+                return Err(format!("{HOOK_STOPPED}: {why}"));
             }
             added += &said.context;
         }
@@ -802,7 +811,7 @@ impl Agent {
                     m => format!(" It should work again in about {} hours.", m.div_ceil(60)),
                 });
                 Err(format!(
-                    "{}.{} Nothing is lost: /continue in the app goes on where it stopped, also with another model.",
+                    "{}.{} Nothing is lost: F5 or /continue in the app goes on where it stopped, also with another model.",
                     e.message.trim_end_matches('.'),
                     wait.unwrap_or_default()
                 ))
@@ -1040,7 +1049,7 @@ impl Agent {
                 self.push(Message::user(START));
             }
         }
-        self.notice(format!("Stopped after {} steps. /continue goes on.", self.max_steps));
+        self.notice(format!("Stopped after {} steps. F5 or /continue goes on.", self.max_steps));
         Ok(Outcome::Stopped)
     }
 

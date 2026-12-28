@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `F5` goes on when work was stopped or failed, for example after an accidental `Esc`. What was already done stays. The same is offered on the screen as *Go on*, for terminals that use `F5` themselves
+
 `touchdown ref`, when a test failed before your change too:
 
 - A new unhandled error in Vitest or a new obsolete snapshot in Jest is no longer hidden behind the old failure. It said FAILED BEFORE TOO, and now it says NO GOOD and names the error or the snapshot, or NO CALL if it is not clear that it is new

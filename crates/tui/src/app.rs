@@ -15,7 +15,7 @@ use crossterm::event::{
 use std::io::Write;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use touchdown_core::agent::{breakdown, side_question};
+use touchdown_core::agent::{breakdown, can_go_on, side_question};
 use touchdown_core::config::Presets;
 use touchdown_core::config::Think;
 use touchdown_core::connect::{self, Connected, Field, Login};
@@ -37,7 +37,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/login", "add a provider or key, or web search"),
     ("/diff", "everything that changed in this conversation"),
     ("/undo", "take back the last change"),
-    ("/continue", "go on after a stop, an error or a limit"),
+    ("/continue", "go on after a stop, an error or a limit (F5)"),
     ("/rewind", "go back to an earlier message (esc esc)"),
     ("/btw", "ask something on the side: /btw why this file?"),
     ("/clear", "start a new conversation"),
@@ -231,6 +231,8 @@ pub struct App<W: Write> {
     opening: Opening,
     cancel: Cancel,
     ready: Option<Ready>,
+    /// The last request was stopped or failed, so F5 can go on with it.
+    unfinished: bool,
     mode: Mode,
     input: Input,
     /// Sent before the agent was ready.
@@ -295,6 +297,7 @@ impl<W: Write> App<W> {
             opening: Opening::default(),
             cancel: Cancel::default(),
             ready: None,
+            unfinished: false,
             mode,
             input: Input::default(),
             waiting: vec![],
@@ -1250,6 +1253,15 @@ impl<W: Write> App<W> {
         let priced = self.v.status.price_known && !self.v.status.plan;
         let bill = if priced { format!(" · {}", round(cost)) } else { String::new() };
         let end = dim(&format!("{}{bill}", time(took)));
+        self.unfinished = match &r {
+            Ok(Outcome::Stopped | Outcome::Failing) => true,
+            Ok(_) => false,
+            Err(e) => can_go_on(e),
+        };
+        let more = self.unfinished.then(|| {
+            let label = if matches!(r, Ok(Outcome::Failing)) { "Keep trying (F5)" } else { "Go on (F5)" };
+            Idea::new(label, Act::Say("/continue".into()))
+        });
         let words = match &r {
             // Said only when the project's own check really passed.
             Ok(Outcome::Passed) => {
@@ -1268,7 +1280,10 @@ impl<W: Write> App<W> {
                 .as_str(),
             ),
             Ok(Outcome::Stopped) => "Stopped".into(),
-            Err(e) => return self.end_with_error(e),
+            Err(e) => {
+                self.v.ideas = more.into_iter().collect();
+                return self.end_with_error(e);
+            }
         };
         self.screen.gap();
         self.screen.add(move |cols, _| vec![format!("  {}", ends(&words, &end, cols.saturating_sub(4)))]);
@@ -1277,16 +1292,17 @@ impl<W: Write> App<W> {
             let undo = self.ready.as_ref().is_some_and(|r| r.tools.undo.is_some());
             let git = self.opening.root.join(".git").exists();
             let say = "Commit what you just changed, with a short message. Leave everything else alone.";
-            let failing = matches!(r, Ok(Outcome::Failing));
             self.v.ideas = [
-                failing.then(|| Idea::new("Keep trying", Act::Say("/continue".into()))),
-                (git && !failing).then(|| Idea::new("Commit this", Act::Say(say.into()))),
+                more,
+                (git && !self.unfinished).then(|| Idea::new("Commit this", Act::Say(say.into()))),
                 Some(Idea::new("Show all changes", Act::Diff)),
                 undo.then(|| Idea::new("Undo", Act::Undo)),
             ]
             .into_iter()
             .flatten()
             .collect();
+        } else {
+            self.v.ideas = more.into_iter().collect();
         }
         self.unread();
         self.v.queued.clear();
@@ -1516,6 +1532,10 @@ impl<W: Write> App<W> {
             self.v.ideas.clear();
             self.v.chosen = None;
         }
+        // Another model, the tests or a shorter history do not change what is left to do.
+        if !matches!(job, Job::Login(_) | Job::Model(_) | Job::Check | Job::Shorten) {
+            self.unfinished = false;
+        }
         self.spent_before = self.v.status.spent;
         // Cleared here, not on the worker, so a stop pressed right after sending is kept.
         self.cancel.reset();
@@ -1613,7 +1633,7 @@ impl<W: Write> App<W> {
                 for (c, d) in COMMANDS {
                     t += &format!("{} {}\n", code(&format!("{c:<11}")), d);
                 }
-                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. Ctrl+V adds a picture from the clipboard. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
+                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. F5 goes on after a stop or an error. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. Ctrl+V adds a picture from the clipboard. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
                 self.say(&t);
             }
             "model" if args.is_empty() => self.pick_model(),
@@ -2385,6 +2405,9 @@ impl<W: Write> App<W> {
                 let n = self.crew.len() + 1;
                 let step = if k.code == KeyCode::Right { 1 } else { n - 1 };
                 self.go((self.now + step) % n);
+            }
+            KeyCode::F(5) if self.unfinished && self.view(0).busy.is_none() => {
+                self.submit("/continue".into())
             }
             KeyCode::BackTab => self.set_mode(worker::next_mode(self.mode)),
             KeyCode::Esc if self.works() => self.stop(),
@@ -4203,6 +4226,68 @@ mod tests {
     }
 
     #[test]
+    fn f5_goes_on_after_an_accidental_esc() {
+        // The second answer takes so long that the user stops it.
+        let mut n = 0;
+        let fake = Fake::with(move |_| {
+            n += 1;
+            match n {
+                1 => Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"})),
+                2 => {
+                    std::thread::sleep(Duration::from_secs(2));
+                    Reply::text("Too late.")
+                }
+                _ => Reply::text("All ready."),
+            }
+        });
+        let mut b = Bed::open(Bed::folder("f5"), fake, Mode::Auto, None, (70, 30));
+        let offers = |b: &Bed| b.app.v.ideas.iter().map(|i| i.label.clone()).collect::<Vec<_>>();
+        // Nothing was stopped yet.
+        b.key(KeyCode::F(5));
+        assert!(b.app.v.busy.is_none());
+        b.write("rename it");
+        b.key(KeyCode::Enter);
+        let end = Instant::now() + Duration::from_secs(10);
+        while b.fake.chats().len() < 2 && Instant::now() < end {
+            b.until(|_| true);
+            std::thread::sleep(Duration::from_millis(5));
+            while let Ok(m) = b.rx.try_recv() {
+                b.app.handle(m);
+            }
+        }
+        // While it works, F5 does nothing.
+        b.key(KeyCode::F(5));
+        assert!(b.app.v.queued.is_empty());
+        b.key(KeyCode::Esc);
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(offers(&b)[0], "Go on (F5)");
+        assert!(b.see().contains("Go on (F5)"));
+        // What is typed stays, and what was done is not done again.
+        b.write("next");
+        b.key(KeyCode::F(5));
+        assert!(b.app.v.busy.is_some());
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("All ready.") && b.app.input.text == "next", "{:?}\n{s}", b.app.input.text);
+        assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "y\n");
+        let chats = b.fake.chats();
+        let last = chats.last().unwrap()["messages"].to_string();
+        assert!(
+            chats.len() == 3 && !last.contains("Too late.") && last.matches("rename it").count() == 1,
+            "{last}"
+        );
+        // It is finished now.
+        b.key(KeyCode::F(5));
+        assert!(b.app.v.busy.is_none() && !offers(&b).iter().any(|o| o.contains("F5")));
+        // After an error too, but not when a hook refused the message: an older one would go on.
+        b.app.input.set("");
+        for (words, can) in [("The provider is down.", true), ("Your hook stopped this message: no", false)] {
+            b.app.handle(Msg::Done(Err(words.into()), vec![]));
+            assert_eq!((b.app.unfinished, offers(&b).len()), (can, can as usize), "{words}");
+        }
+    }
+
+    #[test]
     fn work_that_still_fails_is_not_offered_for_a_commit() {
         let bad = json!({"path": "a.py", "content": "x = 1\n"});
         let answers =
@@ -4216,7 +4301,7 @@ mod tests {
         b.write("make a.py");
         b.key(KeyCode::Enter);
         b.until(|a| a.v.busy.is_none());
-        assert_eq!(offers(&b)[..2], ["Keep trying", "Show all changes"]);
+        assert_eq!(offers(&b)[..2], ["Keep trying (F5)", "Show all changes"]);
         b.key(KeyCode::Down);
         b.key(KeyCode::Enter);
         b.until(|a| a.v.busy.is_none());
