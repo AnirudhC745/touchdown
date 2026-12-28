@@ -832,6 +832,21 @@ const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
 /// Common words, so these are packages only next to the file that asks for them.
 const PACKAGES_OF: &[(&str, &str)] = &[("vendor", "composer.json"), ("deps", "mix.exs")];
 
+/// What the test command builds again from the code, and the project files that say so. `dist` is not one of
+/// them: tests in JavaScript can need it, and nothing builds it for them.
+const BUILT: &[(&str, &[&str])] = &[
+    ("target", &["pom.xml"]),
+    ("build", GRADLE),
+    (".gradle", GRADLE),
+    ("bin", DOTNET),
+    ("obj", DOTNET),
+    (".build", &["Package.swift"]),
+    ("_build", &["mix.exs"]),
+];
+const GRADLE: &[&str] = &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+/// These have the project's name before them.
+const DOTNET: &[&str] = &[".csproj", ".fsproj", ".vbproj"];
+
 const LOCKS: &[&str] = &[
     "Cargo.lock",
     "package-lock.json",
@@ -1201,6 +1216,20 @@ fn package_of(root: &Path, path: &str) -> Option<String> {
     folder.with_file_name(file).is_file().then(|| path.to_string())
 }
 
+/// A folder that git ignores as a whole, next to the project file that it is built from. The copies start
+/// without it, so both are built fresh. Where that fails, no test has a name, and nothing is compared.
+fn built_again(root: &Path, path: &str) -> bool {
+    let Some(folder) = path.strip_suffix('/').map(|p| root.join(p)) else { return false };
+    let Some((_, files)) = BUILT.iter().find(|(dir, _)| folder.file_name().is_some_and(|n| n == *dir)) else {
+        return false;
+    };
+    let next = folder.parent().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    next.filter(|e| e.path().is_file()).any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        files.iter().any(|f| if *files == DOTNET { name.ends_with(f) } else { name == *f })
+    })
+}
+
 /// How the project differs from its last commit.
 struct State {
     commit: String,
@@ -1280,8 +1309,8 @@ impl State {
                 // Made again when it is needed.
             } else if !is_new && LOCKS.contains(&p.rsplit('/').next().unwrap_or(p)) {
                 locks.push(p.to_string());
-            } else if !is_new && p.ends_with("_build/") && root.join(p).with_file_name("mix.exs").is_file() {
-                // Elixir makes it again from the code and the packages.
+            } else if !is_new && built_again(root, p) {
+                // The copy builds its own.
             } else if !is_new || is_secret_file(Path::new(p)) {
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
