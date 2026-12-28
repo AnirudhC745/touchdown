@@ -65,6 +65,15 @@ impl Drop for Bed {
     }
 }
 
+/// Nobody is there to say yes, so without a sandbox no command runs that somebody could end.
+fn no_sandbox() -> bool {
+    let no = !touchdown_core::sandbox::available();
+    if no {
+        eprintln!("no sandbox here; skipped");
+    }
+    no
+}
+
 fn edit() -> Answer {
     Answer::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}))
 }
@@ -76,6 +85,9 @@ fn slow() -> Answer {
 
 #[test]
 fn asked_to_end_it_cleans_up() {
+    if no_sandbox() {
+        return;
+    }
     let b = Bed::new("term", vec![edit(), slow()]);
     let mut c = b.start(&["run", "fix it"]).spawn().unwrap();
     b.at_work(&mut c, 2);
@@ -90,6 +102,9 @@ fn asked_to_end_it_cleans_up() {
 
 #[test]
 fn parallel_work_that_is_asked_to_end_leaves_no_copies() {
+    if no_sandbox() {
+        return;
+    }
     let slow = || Answer::call("shell", json!({"command": "sleep 20"}));
     let b = Bed::new("copies", vec![slow(), slow()]);
     let mut c = b.start(&["parallel", "one", "two"]).spawn().unwrap();
@@ -103,6 +118,9 @@ fn parallel_work_that_is_asked_to_end_leaves_no_copies() {
 
 #[test]
 fn killed_work_can_be_taken_back() {
+    if no_sandbox() {
+        return;
+    }
     for own in [false, true] {
         let more = Answer::call("edit_file", json!({"path": "a.txt", "old": "y", "new": "z"}));
         let b = Bed::new("kill", vec![edit(), slow(), more]);
