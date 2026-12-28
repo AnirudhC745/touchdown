@@ -4255,6 +4255,11 @@ mod tests {
 
     #[test]
     fn a_model_chosen_while_it_works_takes_the_next_message() {
+        // Without a sandbox the command waits for a yes.
+        if !touchdown_core::sandbox::available() {
+            eprintln!("no sandbox here; skipped");
+            return;
+        }
         let slow = Reply::call("shell", json!({"command": "sleep 1"}));
         let mut b = Bed::new("next", vec![slow], Mode::Auto);
         b.write("go");
