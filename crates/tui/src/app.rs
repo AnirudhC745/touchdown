@@ -4436,7 +4436,13 @@ mod tests {
         let keep = |s: &str| Reply::call("shell", json!({"command": s, "keep": true}));
         let answers =
             vec![keep("sleep 71"), Reply::text("It is open."), keep("sleep 72"), Reply::text("Again.")];
-        let mut b = Bed::new("stays", answers, Mode::Auto);
+        let mut answers = answers.into_iter();
+        // Without a sandbox, a second model is asked about each command.
+        let fake = Fake::with(move |chat| match chat["messages"].to_string().contains("has no sandbox") {
+            true => Reply::text("{\"allow\": true, \"reason\": \"test\"}"),
+            false => answers.next().unwrap_or(Reply::text("ok")),
+        });
+        let mut b = Bed::open(Bed::folder("stays"), fake, Mode::Auto, None, (100, 30));
         b.write("/stop");
         b.key(KeyCode::Enter);
         assert!(b.see().contains("No app or server is open") && !b.see().contains("running"));

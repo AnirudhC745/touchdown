@@ -130,7 +130,7 @@ From the command line, `touchdown parallel "add tests for login" "translate the 
 
 Ask for it, for example "open the app, I want to try it" or "start the dev server". The agent starts it so that it stays open while you talk about something else. The last line of the window says that it runs. It ends when you close it, when you type `/stop`, when the agent stops it, and always when you leave Touchdown. `/stop` ends all of them, `/stop 2` only the second. At most four can be open at once.
 
-If it ends by itself, you see that at once, and the agent gets the end of its output with your next message.
+If it ends by itself, you see that at once, and the agent hears of it with your next message and can read what it printed.
 
 It starts in the sandbox, like any command. There, a desktop app cannot save its settings in your home folder, and some do not start at all. Then the agent can ask you to run it outside the sandbox. You are asked every time.
 

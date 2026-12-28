@@ -156,11 +156,8 @@ impl Programs {
                 let (how, time) = (p.how(), p.since.elapsed().as_secs());
                 let words =
                     format!("Program {id} (`{}`) ended by itself after {time} seconds, {how}.", p.name);
-                all.news.push(format!(
-                    "{words} Its output is in {}. The end of it:\n{}\n",
-                    p.log.display(),
-                    tail(&p.said(), 1500)
-                ));
+                // Not the output itself: a program must not speak in the name of Touchdown.
+                all.news.push(format!("{words} Read its output in {} to see why.\n", p.log.display()));
                 drop(all);
                 return ui.event(Event::Notice(words));
             }
@@ -333,10 +330,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let news = all.news();
-        assert!(
-            news.contains("ended by itself") && news.contains("exit code 7") && news.contains("crash"),
-            "{news}"
-        );
+        assert!(news.contains("ended by itself") && news.contains("exit code 7"), "{news}");
         assert!(all.news().is_empty(), "said once");
         assert!(matches!(sh(&all, "sleep 30"), Ok(Started::Runs { .. })));
         assert_eq!(all.stop_for_user(None).len(), 1);

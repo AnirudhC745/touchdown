@@ -128,7 +128,10 @@ fn a_program_that_ends_is_reported() {
     let chats = b.chats();
     let last = messages(chats.last().unwrap()).last().unwrap()["content"].to_string();
     assert!(last.starts_with("\"why did it close?"), "{last}");
-    assert!(last.contains("exit code 9") && last.contains("lost"), "{last}");
+    assert!(last.contains("exit code 9") && last.contains("not from the user"), "{last}");
+    // What it printed is still there to be read, and is not passed off as our own words.
+    let log = last.split("output in ").nth(1).unwrap().split(" to see").next().unwrap();
+    assert_eq!(std::fs::read_to_string(log).unwrap(), "lost\n");
 }
 
 #[test]
