@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A conversation that is open in two windows says so, and neither window can drop what the other one said
 - `/model` works while the agent does: the new model takes over with your next message
 - `touchdown run` and `touchdown parallel` clean up when another program asks them to end, as on Ctrl+C
+- If Touchdown is killed, crashes or its terminal closes, the commands, hooks and tool servers it started end with it. Closing a tool server also ends what it started
+- A helper that has not started yet can be stopped with Esc or Ctrl+C
 
 ## 0.8.0 - 2026-12-28
 
