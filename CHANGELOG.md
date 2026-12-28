@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Lists of models without details show the newest first and leave out models that cannot write code
 - Connection problems are said in plain words, and a wrong key from your shell is named
 - When tests still fail, the first offer is "Keep trying", not "Commit this"
+- The first edit in a large project waits much less for undo: with 20,000 files 1.6 seconds instead of 8.5, measured with a model that answers at once
 - A long address is copied as one line
 - `touchdown doctor` says once that no model is connected
 - `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
