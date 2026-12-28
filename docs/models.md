@@ -39,6 +39,18 @@ touchdown -m chatgpt:<model>
 
 This opens OpenAI's own sign-in page in your browser. Usage counts against your plan, so Touchdown shows "ChatGPT plan" instead of a price, and the spending limit does not apply. The sign-in is stored in `~/.config/touchdown/chatgpt.json`, readable only by you. `touchdown logout chatgpt` ends it.
 
+## Models on your own computer
+
+Start [Ollama](https://ollama.com) or the server of LM Studio, then choose it in the list. You need no key.
+
+Ollama gives a model little room by default: 4,000 tokens on computers with less than 24 GB of graphics memory. That is too little for coding, so the model soon forgets what it read. Ollama advises at least 64,000 for coding tools. Set it in the settings of its app, or start it like this:
+
+```sh
+OLLAMA_CONTEXT_LENGTH=64000 ollama serve
+```
+
+More room needs more memory. `ollama ps` shows how much a model got. Touchdown asks Ollama (0.10 or newer) for that number and shortens long conversations in time, because Ollama itself drops the oldest part without telling anyone. Choose [a model that can use tools](https://ollama.com/search?c=tools); others cannot edit files.
+
 ## Media
 
 ```sh

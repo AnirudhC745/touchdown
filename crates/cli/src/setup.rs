@@ -85,7 +85,12 @@ pub fn login(home: &Home, a: &Args) -> Res {
                     (name.to_string(), found.unwrap_or(about.to_string()))
                 })
                 .collect();
-            PROVIDERS[choose("Connect a model provider", &list)?].0.into()
+            // Only without a model: later people come here for another one.
+            let at = match router(home)?.has_model() {
+                true => 0,
+                false => connect::likely(|id| key_from_env(id).is_some(), &connect::here()),
+            };
+            PROVIDERS[choose("Connect a model provider", &list, at)?].0.into()
         }
     };
     match id.as_str() {
@@ -115,7 +120,7 @@ fn first_model(home: &Home, id: &str, c: &Connected) -> Res {
         return ok();
     }
     let list: Vec<(String, String)> = c.models.iter().map(|m| (m.clone(), String::new())).collect();
-    let at = choose("Which model should Touchdown use?", &list)?;
+    let at = choose("Which model should Touchdown use?", &list, 0)?;
     let mut config = Config::load(home)?;
     config.model = format!("{id}:{}", c.models[at]);
     config.save(home)?;
@@ -273,16 +278,14 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
         false,
     );
     let p = router.tensorfactory();
-    line(
-        match p.key {
-            None => Err("not signed in; run touchdown login".into()),
-            Some(_) => p.test_key().map(|_| "signed in".into()).map_err(|e| e.message),
-        },
-        "TensorFactory",
-        router.connected().is_empty(),
-    );
-    for l in [("fast", Level::Fast), ("balanced", Level::Balanced), ("best", Level::Best)] {
-        line(router.target(l.0, l.1).map(|t| t.name()), l.0, false);
+    if p.key.is_some() {
+        let key = p.test_key().map(|_| "signed in".into()).map_err(|e| e.message);
+        line(key, "TensorFactory", router.connected().is_empty());
+        for l in [("fast", Level::Fast), ("balanced", Level::Balanced), ("best", Level::Best)] {
+            line(router.target(l.0, l.1).map(|t| t.name()), l.0, false);
+        }
+    } else if router.connected().is_empty() {
+        line(Err("none yet; run touchdown login".into()), "model provider", true);
     }
     for id in router.connected() {
         line(router.other_catalog(&id).map(|c| format!("{} models", c.models.len())), &id, false);

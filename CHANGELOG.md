@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- A sign-in that fails stays where it was and says why. What was offered at the start stays after you connect
+- Touchdown says how to start Ollama and LM Studio, and what to do when Ollama has no models yet
+- Ollama: Touchdown uses the room that a model really has and shortens long conversations in time. Before, Ollama dropped the oldest part without a word
+- When Ollama gives a model little room, Touchdown says so once, and how to raise it
+- The list of providers starts at one whose key is in your shell, or at a running Ollama that has models
+- A key that could not be checked, for example without internet, does not have to be pasted again
+- Lists of models without details show the newest first and leave out models that cannot write code
+- Connection problems are said in plain words, and a wrong key from your shell is named
+- When tests still fail, the first offer is "Keep trying", not "Commit this"
+- A long address is copied as one line
+- `touchdown doctor` says once that no model is connected
 - `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
 - `touchdown ref` no longer says TOUCHDOWN when a test broke in another package of a Cargo workspace: it tests all packages, or those in `default-members` with a note. Touchdown's own check does the same
 - With a configured CMake `build` folder, `ctest` is the check, also next to a Makefile

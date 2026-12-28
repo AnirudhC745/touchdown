@@ -802,7 +802,12 @@ impl Agent {
             self.read_inbox();
             self.guard_spending().map_err(invalid)?;
             self.warn_of_limit();
-            let target = self.target().map_err(invalid)?;
+            let mut target = self.target().map_err(invalid)?;
+            if target.provider.id == "ollama" {
+                self.tools.router.measure(&target, false);
+                target = self.target().map_err(invalid)?;
+                self.tell_little_room(&target);
+            }
             self.shorten_if_needed(&target)?;
             let began = Instant::now();
             let reply = self.ask(&target);
@@ -812,6 +817,7 @@ impl Agent {
             self.steps += 1;
             let calls = reply.calls().to_vec();
             self.push(reply.message.clone());
+            self.tell_little_room(&target);
             self.ui().event(Event::Status(self.status()));
 
             if calls.is_empty() {
@@ -1206,6 +1212,15 @@ impl Agent {
         reply
     }
 
+    /// Helpers use the same model, and the user's own conversation says it.
+    fn tell_little_room(&self, t: &Target) {
+        if self.tools.lead.is_none()
+            && let Some(words) = self.tools.router.little_room(t)
+        {
+            self.notice(words);
+        }
+    }
+
     /// Pictures stay in the conversation, but a model that cannot see does not get them. Said once, and again
     /// only when there are more.
     fn tell_what_is_left_out(&mut self, t: &Target) {
@@ -1286,6 +1301,12 @@ impl Agent {
     }
 
     fn shorten_if_needed(&mut self, t: &Target) -> Result<(), touchdown_models::Error> {
+        // With a very small model the rules and tools alone fill most of it. A summary every other step
+        // would only cost time.
+        let fixed = self.size() - self.history.iter().map(Message::tokens).sum::<usize>();
+        if fixed * 2 > limit(t) {
+            return Ok(());
+        }
         match self.size() > limit(t) && self.history.len() > 4 {
             true => self.make_room(t, Why::Full),
             false => Ok(()),
@@ -1328,8 +1349,11 @@ impl Agent {
         let fits = why != Why::Refused && self.size() + 10_000 < t.context() as usize;
         let mut source = if fits { self.history.clone() } else { small };
         source.push(Message::user(prompt::SUMMARISE));
-        let mut reply = self.request_quiet(t, &source);
-        if reply.as_ref().is_err_and(|e| e.kind == ErrorKind::TooLong) {
+        // Some servers cut what does not fit without saying so, and then the summary would miss it.
+        let sent = source.iter().map(Message::tokens).sum::<usize>() + self.size() - all;
+        let cut = t.provider.id == "ollama" && sent + summary_room(t) as usize > t.context() as usize;
+        let mut reply = if cut { None } else { Some(self.request_quiet(t, &source)) };
+        if reply.as_ref().is_none_or(|r| r.as_ref().is_err_and(|e| e.kind == ErrorKind::TooLong)) {
             trim(&mut source, 200);
             let each = (limit * 2 / source.len().max(1)).clamp(200, 4_000);
             for m in &mut source {
@@ -1337,9 +1361,9 @@ impl Agent {
                     *text = crate::text::middle_cut(text, each);
                 }
             }
-            reply = self.request_quiet(t, &source);
+            reply = Some(self.request_quiet(t, &source));
         }
-        let reply = reply?;
+        let reply = reply.expect("asked above")?;
         if reply.text().trim().is_empty() {
             return Err(touchdown_models::Error::new(
                 ErrorKind::TooLong,
@@ -1410,7 +1434,7 @@ impl Agent {
             system: &self.system,
             messages,
             tools: &self.tools.specs,
-            max_tokens: 8000,
+            max_tokens: summary_room(t),
             patience: PATIENCE,
             effort: self.effort(),
             thread: &self.thread,
@@ -1499,6 +1523,11 @@ pub fn breakdown(system: &str, history: &[Message], tools: &[ToolSpec]) -> Vec<(
 /// Very long conversations are slow and costly even when they fit.
 fn limit(t: &Target) -> usize {
     (t.context() * 3 / 4).min(400_000) as usize
+}
+
+/// How long a summary may get.
+fn summary_room(t: &Target) -> u32 {
+    (t.context() / 4).clamp(2000, 8000) as u32
 }
 
 /// Where the newest messages begin that fit in `room`. Never between a call and its result.

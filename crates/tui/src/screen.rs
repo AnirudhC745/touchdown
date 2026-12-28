@@ -275,12 +275,20 @@ impl<W: Write> Screen<W> {
     }
 
     pub fn marked_text(&self) -> Option<String> {
-        let lines: Vec<String> = self
-            .marked()
-            .into_iter()
-            .filter_map(|(r, from, to)| Some(cut(self.page.get(r)?, from, to).1.trim_end().to_string()))
-            .collect();
-        let text = lines.join("\n").trim_matches('\n').to_string();
+        let mut text = String::new();
+        // One long word that did not fit, such as an address, is still one word.
+        let mut goes_on = false;
+        for (r, from, to) in self.marked() {
+            let Some(l) = self.page.get(r) else { continue };
+            let part = cut(l, from, to).1;
+            let part = part.trim_end();
+            text += if goes_on { part.trim_start() } else { part };
+            goes_on = width(l.trim_end()) + 2 == self.cols && !cut(l, 0, usize::MAX).1.trim().contains(' ');
+            if !goes_on {
+                text.push('\n');
+            }
+        }
+        let text = text.trim_matches('\n').to_string();
         (!text.trim().is_empty()).then_some(text)
     }
 
@@ -400,5 +408,19 @@ mod tests {
         t.process(&s.out);
         let marked = |r, c| t.screen().cell(r, c).unwrap().inverse();
         assert_eq!((marked(0, 5), marked(0, 6), marked(1, 2), marked(1, 3)), (false, true, true, false));
+    }
+
+    #[test]
+    fn a_long_address_is_copied_whole() {
+        let mut s = Screen::new(Vec::new(), (30, 8));
+        let address = format!("https://a.example/{}end", "x".repeat(50));
+        s.text("  ", &format!("Go to\n{address}\nand come back"));
+        s.draw(&[], &[], &footer(""), (1, 2), &[], &[]);
+        s.mark_from((1, 2));
+        s.mark_to((3, 29));
+        assert_eq!(s.marked_text().unwrap(), address);
+        s.mark_from((0, 0));
+        s.mark_to((4, 29));
+        assert_eq!(s.marked_text().unwrap(), format!("  Go to\n  {address}\n  and come back"));
     }
 }

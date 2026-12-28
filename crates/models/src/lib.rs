@@ -8,6 +8,7 @@ mod http;
 pub mod login;
 pub mod media;
 pub mod oauth;
+pub mod ollama;
 mod openai;
 mod responses;
 pub mod rpc;

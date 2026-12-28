@@ -23,6 +23,21 @@ fn an_editor_can_sign_in() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Someone without a model needs one line about that, not one for each level of one provider.
+#[test]
+fn doctor_says_once_that_no_model_is_connected() {
+    let home = std::env::temp_dir().join(format!("td-doctor-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
+    for (var, _) in std::env::vars().filter(|(k, _)| k.ends_with("_API_KEY")) {
+        c.env_remove(var);
+    }
+    let o = c.arg("doctor").env("HOME", &home).env("TOUCHDOWN_HOME", &home).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(!o.status.success() && said.contains("model provider none yet; run touchdown login"), "{said}");
+    assert!(!said.contains("TensorFactory") && !said.contains("balanced"), "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A file name can hold codes that change what the terminal shows.
 #[test]
 fn undo_prints_plain_file_names() {
