@@ -150,20 +150,26 @@ fn old_failures_are_not_blamed_on_the_last_change() {
     put(&b, "tests", "one ok\ntwo bad\nthree sub\nfour bad\n");
     let v = judge(&b, PY);
     assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
-    assert!(v.reason.contains("may not have run"), "{}", v.reason);
+    assert_eq!((v.failed, v.failed_before), (vec!["test_a.py::four".into()], vec!["test_a.py::two".into()]));
+    assert!(v.reason.contains("did not fail at") && v.reason.contains("may be a new test"), "{}", v.reason);
 }
 
 #[test]
 fn without_a_sure_comparison_it_says_so() {
-    let unsure = |b: &Bed, why: &str| {
+    let says = |b: &Bed, call: Call, words: &str, why: &str| {
         let v = judge(b, PY);
-        assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
-        assert!(v.reason.contains("do not know since when") && v.reason.contains(why), "{}", v.reason);
+        assert_eq!((v.call, v.passed_before), (call, None), "{v:?}");
+        assert!(v.reason.contains(words) && v.reason.contains(why), "{}", v.reason);
         assert_eq!(v.failed, ["test_a.py::two"]);
     };
+    // There is a commit, and it does not tell.
+    let unsure =
+        |b: &Bed, why: &str| says(b, Call::NoCall, "tell whether the changes since then did it", why);
+    // There is none, so a failure is a failure.
+    let alone = |b: &Bed, why: &str| says(b, Call::NoGood, "do not know since when", why);
     // Everything is committed, so there is nothing older.
     let b = pytest("one ok\ntwo bad\n", "x\n");
-    unsure(&b, "no earlier commit");
+    alone(&b, "no earlier commit");
     // The failing test may need a file that git ignores, so failing without it proves nothing.
     put(&b, "code.txt", "y\n");
     put(&b, ".gitignore", "settings.local\n");
@@ -188,9 +194,9 @@ fn without_a_sure_comparison_it_says_so() {
 
     // No commit, and no git at all.
     let b = Bed::script(&[("pytest.py", PYTEST), ("tests", "one ok\ntwo bad\n"), ("code.txt", "")], vec![]);
-    unsure(&b, "no commit yet");
+    alone(&b, "no commit yet");
     fs::remove_dir_all(b.project.join(".git")).unwrap();
-    unsure(&b, "not a git project");
+    alone(&b, "not a git project");
 }
 
 #[test]
@@ -217,11 +223,15 @@ fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
     assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
     assert_eq!((v.failed, v.failed_before), (vec!["test_new".into()], vec!["test_old".into()]));
 
-    // The other class has a `test_old` too, and that one is new. The name alone does not say so.
+    // The other class has a `test_old` too, and that one is new. The name alone does not say so, but there
+    // are more of them.
     put(&b, "calc.py", &code("1 + 10", "2 + 10"));
     let v = judge_with(&b, |_| {});
-    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
-    assert!(v.reason.contains("the same names"), "{}", v.reason);
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!((v.failed.len(), v.failed_before), (2, vec!["test_old".into()]));
+    put(&b, "calc.py", &code("1", "2 + 10"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_old".to_string()][..]), "{v:?}");
 }
 
 #[test]
@@ -239,7 +249,7 @@ fn installed_packages_come_along() {
     // Packages that lead back to the user's files would test the new code twice.
     std::os::unix::fs::symlink(&b.project, b.project.join("node_modules/app")).unwrap();
     let v = judge(&b, check);
-    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
     assert!(v.reason.contains("point to your working files"), "{}", v.reason);
 }
 
@@ -252,7 +262,7 @@ fn a_project_that_is_installed_in_its_own_environment_is_compared() {
     put(&b, ".venv/lib/python3/site-packages/app.pth", &format!("{root}/src\n"));
     // Stands for pytest: it finds the code only through the note.
     let tool = "for f in $(cat \"$ENVDIR/lib/python3/site-packages/app.pth\"); do\n\
-                [ \"$(sh $f/code.sh)\" = good ] || { echo 'FAILED test_a.py::test_code'; exit 1; }\ndone\n\
+                [ \"$(sh $f/code.sh)\" = good ] || { echo 'FAILED test_a.py::test_code'; echo '1 failed in 0.01s'; exit 1; }\ndone\n\
                 echo '1 passed in 0.01s'\n";
     put(&b, ".venv/bin/check", &format!("ENVDIR='{root}/.venv'\n{tool}"));
     let check = "sh .venv/bin/check";
@@ -261,7 +271,7 @@ fn a_project_that_is_installed_in_its_own_environment_is_compared() {
     // Without a sandbox nothing keeps the copy away from the user's files, so nothing is compared.
     b.ui.answers.lock().unwrap().push(touchdown_core::Answer::Yes);
     let v = judge_with(&b, |o| (o.check, o.sandbox) = (Some(check.into()), false));
-    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
     assert!(v.reason.contains("point to your working files"), "{}", v.reason);
     b.ui.answers.lock().unwrap().clear();
     let v = judge(&b, check);
@@ -459,7 +469,7 @@ fn work_that_is_committed_already_is_judged_too() {
     put(&b, "notes.txt", "x");
     commit(&b, "Notes");
     let v = judge(&b, PY);
-    assert_eq!((v.call, v.passed_before), (Call::NoGood, None), "{v:?}");
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
     assert!(v.reason.contains("--since"), "{}", v.reason);
     let v = since(&b, "HEAD~2").unwrap();
     assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(2)), "{v:?}");
@@ -645,14 +655,14 @@ fn a_new_failure_next_to_an_old_one_is_told_apart() {
     // Tests can be made from data, and then nobody knows whether the same ones ran.
     put(&b, "data.json", "2");
     let v = judge(&b, "sh run.sh");
-    assert_eq!((v.call, v.failed_before.len()), (Call::NoGood, 0), "{v:?}");
-    assert!(v.reason.contains("may not have run"), "{}", v.reason);
+    assert_eq!((v.call, v.passed_before, v.failed_before.len()), (Call::NoGood, None, 1), "{v:?}");
+    assert!(v.reason.contains("may be a new test"), "{}", v.reason);
 }
 
 #[test]
 fn submodules_come_along_while_they_stay_the_same() {
     let b = bed(&[("readme", ""), ("check.sh", "sh data/run.sh\n"), ("code", "good\n")]);
-    let data = "[ \"$(cat code)\" = good ] || { echo 'FAILED test_a.py::test_code'; exit 1; }\necho '1 passed in 0.01s'\n";
+    let data = "[ \"$(cat code)\" = good ] || { echo 'FAILED test_a.py::test_code'; echo '1 failed in 0.01s'; exit 1; }\necho '1 passed in 0.01s'\n";
     let other = bed(&[("run.sh", data)]);
     let from = other.project.to_str().unwrap();
     git(&b.project, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", from, "data"]);
@@ -666,14 +676,14 @@ fn submodules_come_along_while_they_stay_the_same() {
     assert_eq!(v.call, Call::FailedBefore, "{v:?}");
     put(&b, "data/run.sh", &format!("{data}true\n"));
     let v = judge(&b, "sh check.sh");
-    assert!(v.call == Call::NoGood && v.reason.contains("a git submodule changed"), "{v:?}");
+    assert!(v.call == Call::NoCall && v.reason.contains("a git submodule changed"), "{v:?}");
 }
 
 #[test]
 fn a_lock_file_that_git_ignores_belongs_to_the_packages() {
     // Libraries in Rust often do not commit it, and without internet cargo cannot make a new one.
     let check = "test -f Cargo.lock || exit 1\n[ \"$(cat code)\" = good ] && echo '1 passed in 0.01s' && exit\n\
-                 echo 'FAILED test_a.py::test_code'\nexit 1\n";
+                 echo 'FAILED test_a.py::test_code'\necho '1 failed in 0.01s'\nexit 1\n";
     let b = bed(&[(".gitignore", "Cargo.lock\n"), ("readme", ""), ("check.sh", check), ("code", "good\n")]);
     put(&b, "Cargo.lock", "1");
     put(&b, "code", "bad\n");
@@ -693,4 +703,146 @@ fn an_early_stop_is_not_called_fewer_tests() {
     put(&b, "check.sh", one);
     let v = judge(&b, "sh check.sh");
     assert_eq!((v.call, v.passed_before, v.notes.len()), (Call::NoGood, Some(true), 0), "{v:?}");
+}
+
+fn crate_of(name: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+}
+
+fn rust_test(name: &str, right: bool) -> String {
+    format!("#[test]\nfn {name}() {{\n    assert!({right});\n}}\n")
+}
+
+#[test]
+fn every_package_of_a_cargo_workspace_is_tested() {
+    let b = bed(&[
+        ("Cargo.toml", &format!("{}[workspace]\nmembers = [\"part\"]\n", crate_of("app"))),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", &rust_test("in_app", true)),
+        ("part/Cargo.toml", &crate_of("part")),
+        ("part/src/lib.rs", &rust_test("in_part", true)),
+    ]);
+    put(&b, "part/src/lib.rs", &rust_test("in_part", false));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!((v.failed, v.check.as_deref()), (vec!["in_part".into()], Some("cargo test -q --workspace")));
+    // Where the project chose some of them, it says so.
+    put(&b, "Cargo.toml", "[workspace]\nmembers = [\"part\", \"other\"]\ndefault-members = [\"other\"]\n");
+    put(&b, "other/Cargo.toml", &crate_of("other"));
+    put(&b, "other/src/lib.rs", &rust_test("in_other", true));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed), (Call::Touchdown, Some(1)), "{v:?}");
+    assert!(v.notes.iter().any(|n| n.contains("default-members")), "{v:?}");
+}
+
+/// Cargo runs no more test programs after one that fails.
+#[test]
+fn an_old_failure_does_not_hide_a_new_one_in_cargo() {
+    let b = bed(&[
+        ("Cargo.toml", &crate_of("app")),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", &rust_test("old", false)),
+        ("tests/more.rs", &rust_test("later", true)),
+    ]);
+    put(&b, "src/lib.rs", &format!("// a comment\n{}", rust_test("old", false)));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.failed_before), (Call::FailedBefore, vec!["old".into()]), "{:?}", v.reason);
+    put(&b, "tests/more.rs", &rust_test("later", false));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!((v.failed, v.failed_before), (vec!["later".into()], vec!["old".into()]));
+}
+
+/// Prints what pytest would: the tests of the file that fail.
+const STEP: &str = "n=$(grep -c . $1)\n[ $n = 0 ] && echo '1 passed in 0.01s' && exit\n\
+    sed 's/^/FAILED a.py::/' $1\necho \"$n failed in 0.01s\"\nexit 1\n";
+
+#[test]
+fn a_step_that_did_not_run_is_not_called_good() {
+    let check = "sh step.sh one && sh step.sh two";
+    let b = bed(&[("step.sh", STEP), ("one", "old\n"), ("two", ""), ("readme", "")]);
+    put(&b, "two", "new\n");
+    let v = judge(&b, check);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoCall, &["a.py::old".to_string()][..]), "{v:?}");
+    assert!(v.reason.contains("the steps after it did not run"), "{}", v.reason);
+    // Both stop at the same step, so what is new there is new.
+    put(&b, "one", "old\nnew\n");
+    let v = judge(&b, check);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
+    // The first step passes now, and what fails after it may have failed all along.
+    put(&b, "one", "");
+    put(&b, "two", "x\ny\n");
+    assert_eq!(judge(&b, check).call, Call::NoCall);
+    // A step without tests hides none.
+    put(&b, "one", "old\n");
+    assert_eq!(judge(&b, "echo eslint && sh step.sh one").call, Call::FailedBefore);
+}
+
+#[test]
+fn two_tests_of_one_name_are_two_failures() {
+    // As Node reports it. The groups are no part of the name.
+    let node = "n=$(cat code)\ni=0\nwhile [ $i -lt $n ]; do i=$((i+1)); echo \"not ok $i - works\"; echo '  ---'; \
+        echo \"  location: '/w/a.test.js:$i:1'\"; echo '  ...'; done\necho \"# pass $((2-n))\"\necho \"# fail $n\"\nexit 1\n";
+    let b = bed(&[("run.sh", node), ("code", "1\n"), ("readme", "")]);
+    put(&b, "readme", "more");
+    assert_eq!(judge(&b, "sh run.sh").call, Call::FailedBefore);
+    put(&b, "code", "2\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["works".to_string()][..]), "{v:?}");
+}
+
+#[test]
+fn a_harmless_change_is_never_no_good_in_a_project_that_failed_before() {
+    for fails in [
+        // No names, no number, not every name, the network, a broken build.
+        "echo '3 failing'",
+        "echo 'BUILD FAILED'",
+        "echo 'FAILED a.py::b'; echo '2 failed in 0.1s'",
+        "echo 'FAILED a.py::b'",
+        "echo 'FAILED a.py::b'; echo '1 failed in 0.1s'; echo 'getaddrinfo ENOTFOUND example.com'",
+        "echo 'a.go:3:5: undefined: x'",
+    ] {
+        let b = bed(&[("check.sh", &format!("{fails}\nexit 1\n")), ("a.py", "")]);
+        put(&b, "a.py", "# a comment\n");
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{fails}: {v:?}");
+    }
+}
+
+#[test]
+fn more_failures_than_before_are_no_good_also_without_names() {
+    let b = bed(&[("check.sh", "echo '1 failed in 0.1s'\nexit 1\n")]);
+    put(&b, "check.sh", "echo '2 failed in 0.1s'\nexit 1\n");
+    let v = judge(&b, "sh check.sh");
+    assert!(v.call == Call::NoGood && v.reason.contains("only 1 failed"), "{v:?}");
+    // The tests ran there, and now nothing can run.
+    put(&b, "check.sh", "echo 'a.go:3:5: undefined: x'\nexit 1\n");
+    let b2 = bed(&[("check.sh", "echo '1 failed, 3 passed in 0.1s'\nexit 1\n")]);
+    put(&b2, "check.sh", "echo 'a.go:3:5: undefined: x'\nexit 1\n");
+    let v = judge(&b2, "sh check.sh");
+    assert!(v.call == Call::NoGood && v.reason.contains("cannot be read or built"), "{v:?}");
+}
+
+#[test]
+fn a_word_about_the_network_does_not_hide_a_broken_test() {
+    let net = "echo 'Coveralls: getaddrinfo ENOTFOUND coveralls.io'";
+    let b = bed(&[("check.sh", &format!("{net}\necho '3 passed in 0.1s'\n"))]);
+    let broken = format!("echo 'FAILED a.py::new'\n{net}\necho '1 failed, 2 passed in 0.1s'\nexit 1\n");
+    put(&b, "check.sh", &broken);
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(
+        (v.call, v.passed_before, &v.failed[..]),
+        (Call::NoGood, Some(true), &["a.py::new".to_string()][..])
+    );
+    // Next to a test that failed there too, for a reason of its own.
+    let old = format!("echo 'FAILED a.py::old'\n{net}\necho '1 failed, 2 passed in 0.1s'\nexit 1\n");
+    let b = bed(&[("check.sh", &old)]);
+    put(
+        &b,
+        "check.sh",
+        &old.replace("a.py::old'", "a.py::old'\necho 'FAILED a.py::new'")
+            .replace("1 failed, 2", "2 failed, 1"),
+    );
+    let v = judge(&b, "sh check.sh");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
 }

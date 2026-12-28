@@ -27,6 +27,10 @@ pub struct Checked {
     /// It stopped at a failure, so some tests did not run.
     #[serde(skip)]
     pub early: bool,
+    /// Every failure, so a name that two tests share stands here twice. `None` unless we know that these are
+    /// all: nothing stopped early, and there are as many as the test tool counts.
+    #[serde(skip)]
+    pub each: Option<Vec<String>>,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
@@ -144,7 +148,8 @@ pub fn near(line: &str, root: &Path, files: &[String], tests: &[String]) -> Opti
     let mut parts: Vec<String> = match words[..] {
         ["cargo", "test", ..] => {
             let all = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
-            if !all.contains("[workspace]") || words[2..].iter().any(|w| !matches!(*w, "-q" | "--quiet")) {
+            let plain = |w: &&str| matches!(*w, "-q" | "--quiet" | "--workspace");
+            if !all.contains("[workspace]") || !words[2..].iter().all(plain) {
                 return None;
             }
             let of = |f: &String| {
@@ -182,6 +187,8 @@ pub fn near(line: &str, root: &Path, files: &[String], tests: &[String]) -> Opti
     };
     parts.sort();
     parts.dedup();
+    // Next to it, `-p` would have no effect.
+    let line = line.replace(" --workspace", "");
     (!parts.is_empty()).then(|| format!("{line} {}", parts.join(" ")))
 }
 
@@ -248,7 +255,11 @@ fn broken(text: &str) -> Option<u32> {
             let errors = number(r"(?m)^=*\s*(?:\d+ \w+, )*(\d+) errors?\b.* in [\d.]+s", text, &PYTEST_ERROR);
             failed.into_iter().chain(errors).reduce(|a, b| a + b)
         })
-        .or_else(|| number(r"(?m)^FAILED \(.*?(?:failures|errors)=(\d+)", text, &UNITTEST))
+        .or_else(|| {
+            // Both can stand in one line: `FAILED (failures=1, errors=2, expected failures=1)`.
+            let both = r"(?:\nFAILED \(|, )(?:failures|errors)=(\d+)";
+            text.contains("\nFAILED (").then(|| number(both, text, &UNITTEST)).flatten()
+        })
 }
 
 /// How many were left out or do not count, in the words of the common tools.
@@ -363,9 +374,56 @@ pub fn read(ok: bool, text: &str) -> Checked {
         places,
         broken,
         early: !ok && stopped_early(text),
+        each: if ok { None } else { each(text, broken) },
         time: crate::session::now(),
         ..Checked::default()
     }
+}
+
+/// See [`Checked::each`]. `broken` is what the tool counts.
+fn each(text: &str, broken: Option<u32>) -> Option<Vec<String>> {
+    static SUITES: OnceLock<Regex> = OnceLock::new();
+    // A file of tests that could not be read is in no count. Unittest gives an unexpected success no name.
+    let unnamed = ["Test suite failed to run", "Failed Suites", "unexpected successes="];
+    if stopped_early(text) || unnamed.iter().any(|w| text.contains(w)) {
+        return None;
+    }
+    let starts = |s: &str| text.lines().filter(|l| l.starts_with(s)).count();
+    // Cargo lists every test program that failed, also one that crashed before it said which test it was.
+    if starts("error: test failed, to rerun pass") > starts("test result: FAILED") {
+        return None;
+    }
+    // Node lists the failures again at the end.
+    let once = text.split("\u{2716} failing tests:").next().unwrap_or(text);
+    let all: Vec<String> = once.lines().flat_map(failed).collect();
+    let Some(count) = broken else {
+        return (!all.is_empty() && go_named_all(text)).then_some(all);
+    };
+    let count = count as usize;
+    // Node names a group with a failure in it as well, but does not count it.
+    let groups = number(r"(?m)^(?:#|\u{2139}) suites (\d+)", text, &SUITES).unwrap_or(0) as usize;
+    let one_each = all.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let fits = count == one_each || (all.len().saturating_sub(groups)..=all.len()).contains(&count);
+    (count > 0 && fits).then_some(all)
+}
+
+/// Go gives no number. But each package that fails says so in a line of its own, after the names. Without a
+/// name it was not built, and after a panic the rest of its tests did not run.
+fn go_named_all(text: &str) -> bool {
+    let (mut packages, mut named) = (0, false);
+    for l in text.lines() {
+        if l.trim_start().starts_with("--- FAIL: ") {
+            named = true;
+        } else if l.starts_with("panic: ") {
+            return false;
+        } else if l.starts_with("FAIL\t") {
+            if !std::mem::take(&mut named) {
+                return false;
+            }
+            packages += 1;
+        }
+    }
+    packages > 0
 }
 
 /// `tests/test_a.py::TestLogin::test_logout[1]` is `logout[1]` in a list where room is short.
@@ -457,6 +515,7 @@ mod tests {
             n("cargo test -q", &["a/src/lib.rs", "a/src/x.rs"], &[]).unwrap(),
             "cargo test -q -p first"
         );
+        assert_eq!(n("cargo test -q --workspace", &["a/src/lib.rs"], &[]).unwrap(), "cargo test -q -p first");
         assert_eq!(n("cargo test -q", &["a/src/lib.rs", "README.md"], &[]), None);
         assert_eq!(n("go test ./...", &["b/x.go", "main.go"], &[]).unwrap(), "go test . ./b");
         let py = "python3 -m pytest -q";
@@ -510,12 +569,43 @@ mod tests {
             ("== 2 failed, 3 passed, 1 error in 0.1s ==\n", 3),
             ("1 error in 0.1s\n", 1),
             ("Ran 5 tests in 0.1s\n\nFAILED (failures=2, skipped=1)\n", 2),
+            ("Ran 9 tests in 0.1s\n\nFAILED (failures=2, errors=3, expected failures=4)\n", 5),
         ] {
             assert_eq!(read(false, text).broken, Some(n), "{text}");
         }
         assert_eq!(read(false, "Killed\n").broken, None);
         let one = "error: test failed, to rerun pass `--lib`\n";
         assert!(read(false, one).early && !read(false, &format!("{one}error: 1 target failed:\n")).early);
+    }
+
+    #[test]
+    fn knows_whether_every_failure_has_a_name() {
+        let node = "\u{25b6} A\n  \u{2716} works (0.1ms)\n\u{2716} A (0.2ms)\n\u{25b6} B\n  \u{2716} works (0.3ms)\n\u{2716} B (0.3ms)\n\u{2139} suites 2\n\u{2139} pass 1\n\u{2139} fail 2\n\n\u{2716} failing tests:\n\ntest at a.test.js:3:19\n\u{2716} works (0.1ms)\n\ntest at a.test.js:3:74\n\u{2716} works (0.3ms)\n";
+        let cargo = "a --- FAILED\ntest result: FAILED. 1 passed; 1 failed;\nerror: test failed, to rerun pass `--lib`\n";
+        let end = "error: 1 target failed:\n    `--lib`\n";
+        for (text, n) in [
+            (node.to_string(), Some(4)),
+            (format!("{cargo}{end}"), Some(1)),
+            // It stopped there. And then: another test program crashed.
+            (cargo.into(), None),
+            (format!("{cargo}error: test failed, to rerun pass `--test b`\n{end}"), None),
+            ("FAILED a.py::x - no\n1 failed in 0.1s\n".into(), Some(1)),
+            ("FAILED a.py::x - no\n1 failed, 1 error in 0.1s\n".into(), None),
+            ("FAILED a.py::x - no\n".into(), None),
+            (
+                "FAIL: test_a (m.A)\nERROR: test_b (m.A)\nRan 3 tests in 0s\n\nFAILED (failures=1, errors=1, skipped=1)\n".into(),
+                Some(2),
+            ),
+            ("--- FAIL: TestA (0.0s)\nFAIL\nFAIL\tx/a\t0.1s\n".into(), Some(1)),
+            ("--- FAIL: TestA (0.0s)\nFAIL\nFAIL\tx/a\t0.1s\nFAIL\tx/b [build failed]\n".into(), None),
+            ("--- FAIL: TestA (0.0s)\npanic: no\nFAIL\tx/a\t0.1s\n".into(), None),
+            (
+                "  \u{25cf} a \u{203a} b\n  \u{25cf} Test suite failed to run\nTests:       1 failed, 1 total\n".into(),
+                None,
+            ),
+        ] {
+            assert_eq!(read(false, &text).each.map(|e| e.len()), n, "{text}");
+        }
     }
 
     #[test]

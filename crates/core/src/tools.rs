@@ -1441,7 +1441,7 @@ impl Tools {
     fn results(&self, ok: bool, o: &shell::Output) -> Checked {
         let mut c = crate::results::read(ok, &shell::plain(o.whole.as_ref().unwrap_or(&o.text)));
         c.cut = o.whole.is_none();
-        for name in c.failed.iter_mut().chain(&mut c.places) {
+        for name in c.failed.iter_mut().chain(&mut c.places).chain(c.each.iter_mut().flatten()) {
             *name = self.redactor.clean(name);
         }
         c
