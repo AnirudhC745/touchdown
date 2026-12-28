@@ -54,6 +54,20 @@ test("the plugin gets the new number and runs the version before", () => {
   assert.equal(p.read(`${at}/hooks/ref.mjs`), 'const PACKAGE = "@deepvariance/touchdown@0.1.0"')
 })
 
+test("the examples in the docs follow", () => {
+  const p = project("0.1.0")
+  const at = "docs/ref-in-your-agent.md"
+  p.write(at, "rev: v0.0.7   # newest\n- uses: deepvariance/touchdown@v0.1.0\n- uses: actions/checkout@v7\nTried with 0.0.7\n")
+  assert.match(p.run("check").err, /ref-in-your-agent\.md has an example with 0\.0\.7/)
+  assert.ok(p.run("bump", "minor").ok)
+  assert.equal(p.read(at), "rev: v0.2.0   # newest\n- uses: deepvariance/touchdown@v0.2.0\n- uses: actions/checkout@v7\nTried with 0.0.7\n")
+  assert.ok(p.run("check").ok)
+  // A preview is not for everyone.
+  p.write("CHANGELOG.md", "## Unreleased\n\n- more\n")
+  assert.ok(p.run("bump", "0.3.0-beta.1").ok && p.run("check").ok)
+  assert.match(p.read(at), /@v0\.2\.0/)
+})
+
 test("every kind of bump", () => {
   for (const [from, which, to] of [
     ["1.2.3", "patch", "1.2.4"],

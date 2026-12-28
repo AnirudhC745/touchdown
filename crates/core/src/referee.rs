@@ -1661,7 +1661,10 @@ fn is_setting(path: &str) -> bool {
 /// when it was moved here. `None` when that cannot be known.
 fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
     let m = fs::symlink_metadata(path).ok()?;
-    let (made, written) = (m.created().ok()?, m.modified().ok()?);
+    let made = m.created().ok();
+    #[cfg(target_os = "linux")]
+    let made = made.or_else(|| made_on_linux(path));
+    let (made, written) = (made?, m.modified().ok()?);
     let mut last = made.max(written);
     #[cfg(unix)]
     if strict {
@@ -1669,6 +1672,32 @@ fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
         last = last.max(SystemTime::UNIX_EPOCH + Duration::from_secs(changed));
     }
     Some((made.min(written), last))
+}
+
+/// When a file was made, from the kernel itself: the standard library cannot tell in a program built
+/// with musl, as our releases are. `None` when the file system does not keep it.
+#[cfg(target_os = "linux")]
+fn made_on_linux(path: &Path) -> Option<SystemTime> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: only numbers, for which zero is a value.
+    let mut s: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` ends with a zero byte, `s` has the size the kernel writes, and both outlive the call.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_BTIME,
+            &mut s as *mut libc::statx,
+        )
+    };
+    if done != 0 || s.stx_mask & libc::STATX_BTIME == 0 {
+        return None;
+    }
+    let secs = u64::try_from(s.stx_btime.tv_sec).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, s.stx_btime.tv_nsec))
 }
 
 /// What happened to the tests since a commit.
@@ -2525,5 +2554,25 @@ mod tests {
                 (true, 9, "more".into())
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tells_when_a_file_was_made() {
+        let path = std::env::temp_dir().join(format!("td-made-{}", std::process::id()));
+        fs::write(&path, "x").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        let made = made_on_linux(&path);
+        // With musl the standard library does not know, and not every file system keeps it.
+        if let Ok(known) = fs::symlink_metadata(&path).unwrap().created() {
+            assert_eq!(made, Some(known));
+        }
+        if let Some(made) = made {
+            assert!(made > old);
+            assert_eq!(times(&path, false), Some((old, made)));
+        }
+        fs::remove_file(&path).unwrap();
+        assert_eq!(made_on_linux(&path), None);
     }
 }

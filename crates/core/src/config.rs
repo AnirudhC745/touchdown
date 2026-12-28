@@ -85,9 +85,9 @@ impl Home {
 
     /// Environment first, then our own file, then the TensorFactory CLI's saved key.
     pub fn key(&self, provider: &str, env: Option<&str>) -> Option<Secret> {
-        let var = env
-            .map_or_else(|| format!("{}_API_KEY", provider.to_uppercase().replace('-', "_")), String::from);
-        let found = std::env::var(var).ok().or_else(|| self.keys().remove(provider)).or_else(|| {
+        let vars = env.map_or_else(|| key_vars(provider), |v| vec![v.into()]);
+        let set = vars.iter().filter_map(|v| std::env::var(v).ok()).find(|k| !k.trim().is_empty());
+        let found = set.or_else(|| self.keys().remove(provider)).or_else(|| {
             let shared = user_home().join(".config/tensorfactory/api_key");
             (provider == "tensorfactory").then(|| fs::read_to_string(shared).ok()).flatten()
         });
@@ -112,6 +112,15 @@ impl Home {
         };
         self.write_private("keys.toml", &toml::to_string(&keys).map_err(|e| e.to_string())?)
     }
+}
+
+/// The variables that can hold a provider's key. Google's own tools know its key by two names.
+pub(crate) fn key_vars(provider: &str) -> Vec<String> {
+    let mut all = vec![format!("{}_API_KEY", provider.to_uppercase().replace('-', "_"))];
+    if provider == "google" {
+        all.push("GEMINI_API_KEY".into());
+    }
+    all
 }
 
 /// How much the agent may do without asking.

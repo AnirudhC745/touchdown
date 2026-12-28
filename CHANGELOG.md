@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- A key of OpenAI, Anthropic, Google, OpenRouter and others in your shell is no longer overlooked by `touchdown run`. It says which key it found and how to choose a model. `GEMINI_API_KEY` works like `GOOGLE_API_KEY`
+- Adding your own server: if it wants a key, Touchdown asks for it, where it said "Nothing answers". If no models are found at the address, it says so and lets you correct the address
+- A mistyped command such as `touchdown reff` suggests the right one, and `touchdown ref --help` and `touchdown login --help` show only their own help
+- When you leave after a conversation, the line about `touchdown resume` also comes when the price of the model is not known
+- `Ctrl+D` also leaves from a list or a form when nothing is typed
+
 `touchdown ref`, for people who try it for the first time:
 
 - After `npx`, the advice names a command that works there: `npx @deepvariance/touchdown` instead of `touchdown`
@@ -12,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A `venv` folder is used like `.venv`
 - Without a sandbox, it says how to get one on your system. For Ubuntu 24.04 the two commands are in [The sandbox on Linux](docs/linux.md)
 - With no tests to run, it no longer says "compared with" a commit
+- On Linux, a new file that is not in git yet no longer always leads to NO CALL. The downloads for Linux could not see when a file was made
 
 ## 0.9.1 - 2026-12-28
 

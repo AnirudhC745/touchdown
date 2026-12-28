@@ -301,10 +301,10 @@ impl Server {
 
     fn handle(&self, method: &str, p: &Value, after: &mut Option<Arc<Open>>) -> Reply {
         match method {
-            "authenticate" => match has_model(&self.router()) {
-                true => Ok(json!({})),
-                false => Err(no_login()),
-            },
+            "authenticate" => {
+                let r = self.router();
+                if has_model(&r) { Ok(json!({})) } else { Err(no_login(&r)) }
+            }
             "session/new" => {
                 let (id, o) = self.start(p, None)?;
                 let mut r = o.settings();
@@ -366,7 +366,7 @@ impl Server {
         let root = config::project_root(Path::new(cwd)).map_err(|e| (INVALID, e))?;
         let router = Arc::new(self.router());
         if !has_model(&router) {
-            return Err(no_login());
+            return Err(no_login(&router));
         }
         if let Some(o) = resume.as_ref().and_then(|id| self.sessions.lock().unwrap().remove(id)) {
             o.cancel.stop();
@@ -437,8 +437,8 @@ impl Server {
     }
 }
 
-fn no_login() -> Refusal {
-    (NO_LOGIN, "No model provider yet. Run `touchdown login` in a terminal.".into())
+fn no_login(r: &Router) -> Refusal {
+    (NO_LOGIN, touchdown_core::connect::no_model(r))
 }
 
 fn has_model(r: &Router) -> bool {

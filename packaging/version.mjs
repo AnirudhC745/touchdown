@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The version lives in Cargo.toml; Cargo.lock and CHANGELOG.md follow it. This keeps the three together.
 // The plugin for Claude Code gets the new number too, and runs the version before it, which npm has already.
+// The examples in the docs name the newest version as well.
 //
 //   node packaging/version.mjs show            the version in Cargo.toml
 //   node packaging/version.mjs check           fail when the files disagree
@@ -22,6 +23,8 @@ const fail = (m) => {
 const SHAPE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/
 const LOCKED = /(\[\[package\]\]\nname = "touchdown-[a-z]+"\nversion = ")([^"]+)(")/g
 const UNRELEASED = "## Unreleased\n"
+const EXAMPLES = ["docs/guide.md", "docs/ref-in-your-agent.md"]
+const EXAMPLE = /(\brev: v|deepvariance\/touchdown@v)(\d[0-9A-Za-z.-]*)/g
 
 const current = read("Cargo.toml").match(/\[workspace\.package\]\nversion = "([^"]+)"/)?.[1]
 if (!SHAPE.test(current ?? "")) fail("Cargo.toml has no version under [workspace.package]")
@@ -32,6 +35,9 @@ const part = (title) => {
   const found = parts.find((p) => p.split("\n")[0].split(" ")[0] === title)
   return found?.slice(found.indexOf("\n")).trim()
 }
+
+// Nobody should copy a preview from the docs.
+const examples = (version) => EXAMPLES.filter((f) => !version.includes("-") && fs.existsSync(path.join(root, f)))
 
 const numbers = (v) => v.match(SHAPE).slice(1, 4).map(Number)
 /** Newer than: a finished version is newer than its own previews. */
@@ -58,6 +64,10 @@ const check = () => {
   const locked = [...read("Cargo.lock").matchAll(LOCKED)].map((m) => m[2])
   if (!locked.length || locked.some((v) => v !== current)) fail(`Cargo.lock does not have ${current}. Run: cargo check`)
   if (!read("CHANGELOG.md").includes(UNRELEASED)) fail('CHANGELOG.md has no "## Unreleased" part')
+  for (const f of examples(current)) {
+    const old = [...read(f).matchAll(EXAMPLE)].find((m) => m[2] !== current)
+    if (old) fail(`${f} has an example with ${old[2]}, but the version is ${current}`)
+  }
   if (part(current) === "") fail(`The changelog says nothing about ${current}`)
 }
 
@@ -71,6 +81,7 @@ const bump = (which) => {
   write("Cargo.toml", read("Cargo.toml").replace(/(\[workspace\.package\]\nversion = ")[^"]+/, `$1${version}`))
   write("Cargo.lock", read("Cargo.lock").replace(LOCKED, `$1${version}$3`))
   write("CHANGELOG.md", read("CHANGELOG.md").replace(UNRELEASED, `${UNRELEASED}\n## ${version} - ${today}\n`))
+  for (const f of examples(version)) write(f, read(f).replace(EXAMPLE, `$1${version}`))
   const plugin = "plugins/touchdown-ref"
   if (version !== current && fs.existsSync(path.join(root, plugin))) {
     const about = `${plugin}/.claude-plugin/plugin.json`

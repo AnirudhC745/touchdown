@@ -38,6 +38,63 @@ fn doctor_says_once_that_no_model_is_connected() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// What the program says without a terminal and without any key but these.
+fn said(name: &str, args: &[&str], keys: &[&str]) -> String {
+    let home = std::env::temp_dir().join(format!("td-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
+    for (var, _) in std::env::vars().filter(|(k, _)| k.ends_with("_API_KEY")) {
+        c.env_remove(var);
+    }
+    c.envs(keys.iter().map(|k| (k, "sk-nobody")));
+    c.args(args).current_dir(&home).env("HOME", &home).env("TOUCHDOWN_HOME", &home).stdin(Stdio::null());
+    let o = c.output().unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+}
+
+#[test]
+fn a_key_of_any_provider_is_seen() {
+    let run = |keys: &[&str]| said("keys", &["run", "hello"], keys);
+    for (var, name, id) in [
+        ("OPENAI_API_KEY", "OpenAI", "openai"),
+        ("ANTHROPIC_API_KEY", "Anthropic", "anthropic"),
+        ("OPENROUTER_API_KEY", "OpenRouter", "openrouter"),
+        ("GEMINI_API_KEY", "Google Gemini", "google"),
+        ("GOOGLE_API_KEY", "Google Gemini", "google"),
+    ] {
+        let s = run(&[var]);
+        assert!(s.contains(&format!("{name} has a key in {var}, but no model is chosen yet")), "{s}");
+        assert!(
+            s.contains(&format!("`touchdown login {id}`")) && s.contains(&format!("-m {id}:<model>")),
+            "{s}"
+        );
+        assert!(!s.contains("TensorFactory") && !s.contains("sk-nobody"), "{s}");
+    }
+    let s = run(&["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]);
+    assert!(s.contains("ANTHROPIC_API_KEY, OpenAI has a key") && s.contains("`touchdown login`"), "{s}");
+    let s = run(&[]);
+    assert!(
+        s.contains("No model provider yet") && s.contains("ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_mistyped_command_and_help_for_one_command() {
+    for (typed, meant) in [("rf", "ref"), ("reff", "ref"), ("modles", "models")] {
+        let s = said("typo", &[typed], &[]);
+        assert!(s.contains(&format!("Did you mean `touchdown {meant}`?")), "{s}");
+    }
+    assert!(!said("typo", &["documentation"], &[]).contains("Did you mean"));
+    let help = |args: &[&str]| said("help", args, &[]);
+    let (r, l) = (help(&["ref", "--help"]), help(&["login", "--help"]));
+    assert!(r.contains("--since") && r.contains("NO CALL") && !r.contains("touchdown image"), "{r}");
+    assert!(l.contains("--url") && l.contains("openrouter") && !l.contains("touchdown image"), "{l}");
+    assert_eq!(help(&["help", "ref"]), r);
+    assert!(help(&["--help"]).contains("touchdown image"));
+}
+
 /// A file name can hold codes that change what the terminal shows.
 #[test]
 fn undo_prints_plain_file_names() {

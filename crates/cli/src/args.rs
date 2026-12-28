@@ -91,9 +91,48 @@ impl Args {
     }
 }
 
+/// The word that was probably meant. One slip is enough for a short word, two for a longer one.
+pub fn nearest<'a>(word: &str, all: &[&'a str]) -> Option<&'a str> {
+    let most = if word.chars().count() < 6 { 1 } else { 2 };
+    let far = all.iter().map(|w| (slips(word, w), *w));
+    far.filter(|(n, _)| *n <= most).min_by_key(|(n, _)| *n).map(|(_, w)| w)
+}
+
+/// How many letters are missing, too many, wrong or swapped with the next one.
+fn slips(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 {
+                i + j
+            } else {
+                let same = usize::from(a[i - 1] != b[j - 1]);
+                (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + same)
+            };
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slip_leads_to_the_command() {
+        let all = ["run", "ref", "models", "login", "trust", "stats"];
+        let near = |w| nearest(w, &all);
+        assert_eq!(
+            ["rf", "reff", "rfe", "modles", "lgoin"].map(near),
+            ["ref", "ref", "ref", "models", "login"].map(Some)
+        );
+        // Far from everything: a guess would only confuse.
+        assert_eq!(["test", "fix", "tests", "documentation", ""].map(near), [None; 5]);
+    }
 
     #[test]
     fn reads_options_anywhere() {

@@ -19,7 +19,7 @@
 | `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/skills` and `/help` |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
-| `Ctrl+D` | leave |
+| `Ctrl+D` | leave, when nothing is typed |
 
 There are three modes. In *Auto*, the default, it works alone and a second model checks risky steps. In *Ask* it shows you every change and command first. In *Plan* it only reads and plans.
 
@@ -46,7 +46,7 @@ There are three modes. In *Auto*, the default, it works alone and a second model
 
 ## The window
 
-Touchdown fills the terminal window and lays everything out again when you change its size. Scroll with the mouse wheel or `Page Up` and `Page Down`; drag to copy text. When you leave, your terminal looks as it did before, with one line that sums up the session. `touchdown resume` continues the conversation.
+Touchdown fills the terminal window and lays everything out again when you change its size. Scroll with the mouse wheel or `Page Up` and `Page Down`; drag to copy text. When you leave, your terminal looks as it did before. After a conversation, one line stays: what it cost, if the price is known, and that `touchdown resume` continues it.
 
 If the program is killed or the power goes in the middle of the work, the next start offers to take back what the agent had changed. Files that you edited since then are never overwritten: if some of the changes may be yours, it only shows them.
 
@@ -262,7 +262,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 2, persist-credentials: false }
       - run: npm ci                          # what your tests need
-      - uses: deepvariance/touchdown@v0.9.0
+      - uses: deepvariance/touchdown@v0.9.1
         with:
           check: npm test                    # may be left out
 ```
@@ -278,7 +278,7 @@ It compares with the base of the pull request. `fetch-depth: 2` brings that comm
 
 **The tests of the pull request run there**, as in any CI, and so does what you install before. Use `on: pull_request` and give the job no secrets. Never use `pull_request_target`: it runs next to your secrets and a token that can write, so the action refuses it. The tests run in the sandbox, without internet. The action asks for no key, calls no model and does not comment on the pull request.
 
-The version of the action is also the version of Touchdown that it downloads, and it checks the checksum of the download. A tag can be moved; for a fixed version, write the full commit in place of `v0.8.0`. It works on Linux and macOS runners. On GitHub's own Linux runners it installs `bubblewrap` and allows it to make a sandbox; on your own runners, install it yourself, and `jq` as well.
+The version of the action is also the version of Touchdown that it downloads, and it checks the checksum of the download. A tag can be moved; for a fixed version, write the full commit in place of the version. It works on Linux and macOS runners. On GitHub's own Linux runners it installs `bubblewrap` and allows it to make a sandbox; on your own runners, install it yourself, and `jq` as well.
 
 ## `.brain`
 
