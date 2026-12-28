@@ -1480,8 +1480,9 @@ impl Tools {
         let line = self.check.as_deref()?;
         if !self.boxed && !self.may_run_open(line) {
             self.ui.event(Event::Notice(format!(
-                "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `touchdown trust` allows it.",
-                self.redactor.clean(line)
+                "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `{} trust` allows it.",
+                self.redactor.clean(line),
+                shell::own_command()
             )));
             return None;
         }
@@ -1519,8 +1520,11 @@ impl Tools {
             return true;
         }
         *answer.get_or_insert_with(|| {
-            let why = "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project.";
-            let yes = self.ask("Run the check without a sandbox?", line, why, None).is_ok();
+            let why = format!(
+                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. To get a sandbox instead: {}",
+                crate::sandbox::advice()
+            );
+            let yes = self.ask("Run the check without a sandbox?", line, &why, None).is_ok();
             if yes {
                 let _ = trust.set(&name, Some(&print));
             }

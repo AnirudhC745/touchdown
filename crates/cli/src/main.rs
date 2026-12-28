@@ -365,8 +365,10 @@ fn start(raw: Vec<String>) -> Res {
             if a.words.is_empty() {
                 println!(
                     "{}",
-                    touchdown_core::agent::check_of(&b, &root)
-                        .unwrap_or("No check command found. Set one: touchdown check \"npm test\"".into())
+                    touchdown_core::agent::check_of(&b, &root).unwrap_or_else(|| format!(
+                        "No check command found. Set one: {} check \"npm test\"",
+                        touchdown_core::shell::own_command()
+                    ))
                 );
             } else {
                 std::fs::write(&path, a.words.join(" ")).map_err(|e| e.to_string())?;
@@ -447,7 +449,8 @@ fn app(router: Arc<Router>, o: Options, first: Option<String>) -> Res {
 fn referee(router: Arc<Router>, o: Options, a: &Args) -> Res {
     if let Some(w) = a.words.first() {
         return Err(format!(
-            "`touchdown ref` takes no words, such as `{w}`. For another check: touchdown ref --check \"npm test\""
+            "`touchdown ref` takes no words, such as `{w}`. For another check: {} ref --check \"npm test\"",
+            touchdown_core::shell::own_command()
         ));
     }
     let since = std::time::Instant::now();

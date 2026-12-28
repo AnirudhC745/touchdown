@@ -516,6 +516,55 @@ fn a_build_error_shows_its_lines() {
     assert!(v.failed.is_empty() && v.output == ["a.go:3:5: undefined: x"], "{v:?}");
 }
 
+/// A Python of the project that has no pytest, with the words of the real one.
+#[cfg(unix)]
+#[test]
+fn no_call_when_the_project_uses_pytest_and_it_is_not_installed() {
+    use std::os::unix::fs::PermissionsExt;
+    let python = "#!/bin/sh\necho \"$0: No module named pytest\" >&2; exit 1\n";
+    let unit = "import unittest\nclass T(unittest.TestCase):\n    def test_b(self): pass\n";
+    let b = bed(&[
+        ("requirements.txt", "pytest\n"),
+        ("test_a.py", "def test_a():\n    assert 1 == 2\n"),
+        // Unittest would find this one alone and say that all is well.
+        ("test_b.py", unit),
+        (".gitignore", ".venv\n"),
+    ]);
+    put(&b, ".venv/bin/python", python);
+    let p = b.project.join(".venv/bin/python");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    for change in ["", "def test_a():\n    assert 1 == 1\n"] {
+        if !change.is_empty() {
+            put(&b, "test_a.py", change);
+        }
+        let v = judge_with(&b, |_| {});
+        assert_eq!((v.call, v.passed), (Call::NoCall, None), "{v:?}");
+        for part in [
+            "No tests ran. This project uses pytest",
+            "`.venv/bin/python` does not have it",
+            ".venv/bin/python -m pip install -r requirements.txt",
+        ] {
+            assert!(v.reason.contains(part), "{v:?}");
+        }
+    }
+}
+
+/// What looks like a missing program can be the change itself.
+#[test]
+fn a_change_that_takes_pytest_away_is_no_missing_program() {
+    let b = pytest("one ok\n", "");
+    fs::remove_file(b.project.join("pytest.py")).unwrap();
+    // Where pytest is installed, that one runs and finds no tests.
+    let installed = std::process::Command::new("python3")
+        .args(["-c", "import pytest"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    let v = judge(&b, PY);
+    assert_eq!(v.call, if installed { Call::NoCall } else { Call::NoGood }, "{v:?}");
+}
+
 #[test]
 fn no_call_when_the_tests_say_nothing_about_the_code() {
     let b = bed(&[("a.txt", "1")]);
@@ -523,6 +572,8 @@ fn no_call_when_the_tests_say_nothing_about_the_code() {
     let none = judge_with(&b, |_| {});
     assert_eq!((none.call, none.call.code()), (Call::NoCall, 4));
     assert!(none.reason.contains("no tests here"), "{none:?}");
+    // Nothing was compared.
+    assert_eq!(none.commit, None);
     for (check, why) in [
         ("", "no tests here"),
         ("echo 'test result: ok. 0 passed; 0 failed;'", "No tests ran"),

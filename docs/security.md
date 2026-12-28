@@ -28,6 +28,24 @@
 - Secrets are recognised by known values and common shapes. An unusual one in a normal file can be missed.
 - Without a sandbox, nothing contains a command. The second model checks each one first. The project's check runs without that, because the model would only see its name: you are asked once for each project before it runs. Commands do not get your secret environment variables, unless you approve one that acts in your name. Plugins do not run. This is so on Linux without `bubblewrap` (Touchdown looks only where the system installs programs, so on NixOS add it to `environment.systemPackages`), and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you.
 
+## The sandbox on Linux
+
+`touchdown doctor` says whether it works. Without it, nothing holds back the tests and commands that run, so it is worth the minute.
+
+1. Install `bubblewrap`: `sudo apt install bubblewrap` on Debian and Ubuntu, `sudo dnf install bubblewrap` on Fedora. On NixOS, add `pkgs.bubblewrap` to `environment.systemPackages`.
+2. Ubuntu 24.04 and newer also need a rule for AppArmor, because they let only programs with such a rule make a sandbox. These two commands add it, and it stays after a restart:
+
+   ```sh
+   printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile touchdown-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/touchdown-bwrap
+   sudo apparmor_parser -r /etc/apparmor.d/touchdown-bwrap
+   ```
+
+   The rule is for `bubblewrap` only, but every program on your computer can start `bubblewrap`. To take it back: `sudo apparmor_parser -R /etc/apparmor.d/touchdown-bwrap`, and delete the file.
+
+Inside a container, or inside the sandbox of another agent, it often cannot work at all. Run Touchdown outside of them.
+
+## Your own care
+
 Use *Ask* mode or a separate user account for projects you do not trust.
 
 ## Reporting a problem

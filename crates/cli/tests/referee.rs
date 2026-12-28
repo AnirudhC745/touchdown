@@ -62,6 +62,42 @@ impl Drop for Bed {
     }
 }
 
+/// After npx there is no `touchdown`, so its own advice has to name what works.
+#[test]
+fn the_advice_works_for_people_who_used_npx() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let b = Bed::new("npx");
+    let check = "test $(cat a.txt) = 1 || { echo 'FAILED a.py::b'; exit 1; }";
+    b.allow(check);
+    // As npx starts it: its own folder comes first in the PATH.
+    let (npx, bin) = (b.0.join("_npx/1/node_modules/.bin"), b.0.join("bin"));
+    fs::create_dir_all(&npx).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    symlink(env!("CARGO_BIN_EXE_touchdown"), npx.join("touchdown")).unwrap();
+    let path = |d: &[&Path]| {
+        let all = d.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(":");
+        format!("{all}:/usr/bin:/bin:/usr/sbin:/sbin")
+    };
+    let say = |path: String, args: &[&str]| {
+        let o = b.start(args).env("PATH", path).output().unwrap();
+        let text = [o.stdout, o.stderr].concat();
+        String::from_utf8(text).unwrap().split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let long = "npx @deepvariance/touchdown";
+    for (args, words) in [
+        (&["-q", "--check", check][..], "can fix this: {}"),
+        (&["-q"], "say how: {} check \"npm test\""),
+        (&["words"], "another check: {} ref --check"),
+    ] {
+        let text = say(path(&[&npx]), args);
+        assert!(text.contains(&words.replace("{}", long)), "{text}");
+    }
+    fs::copy(env!("CARGO_BIN_EXE_touchdown"), bin.join("touchdown")).unwrap();
+    fs::set_permissions(bin.join("touchdown"), fs::Permissions::from_mode(0o755)).unwrap();
+    let text = say(path(&[&npx, &bin]), &["-q", "--check", check]);
+    assert!(text.ends_with("can fix this: touchdown"), "{text}");
+}
+
 fn wait_for(p: &Path) {
     let end = Instant::now() + Duration::from_secs(20);
     while !p.exists() {

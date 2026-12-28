@@ -185,6 +185,48 @@ fn bwrap(top: &Path) -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// The next step for somebody whose computer has no sandbox that works.
+pub fn advice() -> String {
+    advice_for(Path::new("/"), cfg!(target_os = "linux"))
+}
+
+fn advice_for(top: &Path, linux: bool) -> String {
+    const PAGE: &str =
+        "https://github.com/deepvariance/touchdown/blob/main/docs/security.md#the-sandbox-on-linux";
+    const INSTALL: &[(&str, &str)] = &[
+        ("usr/bin/apt-get", "sudo apt install bubblewrap"),
+        ("usr/bin/dnf", "sudo dnf install bubblewrap"),
+        ("usr/bin/pacman", "sudo pacman -S bubblewrap"),
+        ("usr/bin/zypper", "sudo zypper install bubblewrap"),
+        ("sbin/apk", "sudo apk add bubblewrap"),
+    ];
+    let has = |p: &str| top.join(p).exists();
+    if !linux {
+        return "A sandbox cannot start inside another one, such as that of a coding agent. Run this in a terminal of your own.".into();
+    }
+    if bwrap(top).is_none() {
+        let how = match INSTALL.iter().find(|(program, _)| has(program)) {
+            Some((_, line)) => format!("Install one: {line}"),
+            None if has("run/current-system/sw") => {
+                "Add `pkgs.bubblewrap` to `environment.systemPackages`".into()
+            }
+            None => "Install the package `bubblewrap`".into(),
+        };
+        return format!("{how} (more: {PAGE}).");
+    }
+    // A container shows the setting of the computer around it.
+    let boxed = has(".dockerenv") || has("run/.containerenv");
+    let rule = top.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+    if !boxed && std::fs::read_to_string(rule).is_ok_and(|s| s.trim() == "1") {
+        return format!(
+            "`bubblewrap` is installed, but this system does not let it make one, as Ubuntu 24.04 does by default. Two commands allow it: {PAGE}"
+        );
+    }
+    format!(
+        "`bubblewrap` is installed, but something does not let it make one. That is common in containers and in the sandbox of a coding agent, so run this outside of them (more: {PAGE})."
+    )
+}
+
 /// A command that runs `argv` inside the limits, or `None` if this system has no sandbox.
 pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
     if cfg!(target_os = "macos") {
@@ -390,6 +432,40 @@ mod tests {
         file("usr/bin/bwrap");
         assert_eq!(bwrap(&top), Some(top.join("usr/bin/bwrap")));
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn says_how_to_get_a_sandbox() {
+        let top = std::env::temp_dir().join(format!("td-advice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let file = |p: &str, text: &str| {
+            std::fs::create_dir_all(top.join(p).parent().unwrap()).unwrap();
+            std::fs::write(top.join(p), text).unwrap();
+        };
+        let says = |words: &str| {
+            let a = advice_for(&top, true);
+            assert!(a.contains(words), "{words}: {a}");
+        };
+        assert!(advice_for(&top, false).contains("a terminal of your own"));
+        std::fs::create_dir_all(&top).unwrap();
+        says("Install the package `bubblewrap`");
+        file("usr/bin/apt-get", "");
+        says("sudo apt install bubblewrap");
+        file("usr/bin/bwrap", "");
+        says("something does not let it");
+        let rule = "proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+        file(rule, "1\n");
+        says("Two commands allow it");
+        // The rule of the computer around a container.
+        file(".dockerenv", "");
+        says("something does not let it");
+        std::fs::remove_file(top.join(".dockerenv")).unwrap();
+        file(rule, "0\n");
+        says("something does not let it");
+        std::fs::remove_dir_all(&top).unwrap();
+        // The address leads to a heading that is there.
+        let page = include_str!("../../../docs/security.md");
+        assert!(page.contains("\n## The sandbox on Linux\n"));
     }
 
     #[test]

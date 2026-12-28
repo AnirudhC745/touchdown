@@ -183,12 +183,17 @@ pub fn call(
     };
     let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
     let Some(line) = line else {
+        let tests = looked.map_or(vec![], |t| t.files);
+        let named = eyes.as_ref().ok().zip(point.as_ref().ok()).filter(|_| !tests.is_empty());
         return Ok(Verdict {
-            tests: looked.map_or(vec![], |t| t.files),
-            commit: eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.about(p)),
+            commit: named.and_then(|(e, p)| e.about(p)),
+            tests,
             ..Verdict::new(
                 Call::NoCall,
-                "There are no tests here that Touchdown knows how to run. If there are, say how: touchdown check \"npm test\"",
+                format!(
+                    "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
+                    shell::own_command()
+                ),
             )
         });
     };
@@ -319,9 +324,15 @@ impl Game {
     fn judge(&mut self, place: &mut Place, eyes: Option<&Eyes>) -> Result<Verdict> {
         let no_call = |why: &str| Ok(Verdict::new(Call::NoCall, why));
         let Some(mut now) = self.run(&self.root, &place.base.join("notes"), &self.line)? else {
-            return no_call(
-                "This computer has no sandbox, and running these tests without one was not allowed. `touchdown trust` allows it for this project.",
-            );
+            // Elsewhere there is one in every terminal.
+            let ask = match cfg!(target_os = "linux") {
+                true => " Without one, start the ref in a terminal: there it asks you first.",
+                false => "",
+            };
+            return no_call(&format!(
+                "This computer has no sandbox, and running these tests without one was not allowed. {}{ask}",
+                crate::sandbox::advice()
+            ));
         };
         self.now = now.ended().then(|| now.counts.clone());
         let text = &now.check.text.clone();
@@ -401,6 +412,8 @@ impl Game {
                 );
             }
             Some(reason)
+        } else if let Some(python) = no_pytest(&self.line, text) {
+            Some(self.get_pytest(python))
         } else if let Some(p) = lacks(text) {
             Some(format!("{p}."))
         } else if all.is_empty() && !says_fail(text) {
@@ -513,6 +526,21 @@ impl Game {
                 }
             },
         }
+    }
+
+    fn get_pytest(&self, python: &str) -> String {
+        let list = touchdown_brain::pytest_list(&self.root).map(|f| crate::text::join_words(&[f]));
+        let what = list.map_or("pytest".into(), |f| format!("-r {f}"));
+        let how = match python.contains('/') {
+            true => format!("{python} -m pip install {what}"),
+            // Many systems let pip install nothing outside such a folder, and the check looks there first.
+            false => {
+                format!("{python} -m venv .venv && .venv/bin/python -m pip install {what}")
+            }
+        };
+        format!(
+            "No tests ran. This project uses pytest, and `{python}` does not have it. Install it, with all that your tests need: {how}"
+        )
     }
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
@@ -1457,6 +1485,15 @@ fn signs(text: &str) -> Vec<String> {
     }
     found.truncate(4);
     found
+}
+
+/// The Python that was asked for pytest alone and does not have it, so that no test ran.
+fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let asked = LINE
+        .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern"));
+    let python = asked.captures(line)?.get(1)?.as_str();
+    text.lines().any(|l| l.trim_end().ends_with(": No module named pytest")).then_some(python)
 }
 
 /// Something that has to be installed. The code can also be at fault, for example with a wrong import.

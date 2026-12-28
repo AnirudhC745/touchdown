@@ -10,7 +10,7 @@ mod detect;
 mod map;
 mod symbols;
 
-pub use detect::{build_command, cargo_default, check_command, has_cmake_tests, has_jvm_tests};
+pub use detect::{build_command, cargo_default, check_command, has_cmake_tests, has_jvm_tests, pytest_list};
 pub use map::{FileInfo, Map};
 pub use symbols::{Definition, language};
 

@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+`touchdown ref`, for people who try it for the first time:
+
+- After `npx`, the advice names a command that works there: `npx @deepvariance/touchdown` instead of `touchdown`
+- Python projects that list pytest in a file such as `requirements.txt`, or have tests that only pytest runs, are tested with pytest. Before, `unittest` left these tests out without a word, and could even say TOUCHDOWN if it found others
+- If pytest is not installed, it says so and names the command that installs it
+- A `venv` folder is used like `.venv`
+- Without a sandbox, it says how to get one on your system. For Ubuntu 24.04 the two commands are in [Security](docs/security.md#the-sandbox-on-linux)
+- With no tests to run, it no longer says "compared with" a commit
+
 ## 0.9.1 - 2026-12-28
 
 Please update: this fixes an undo that could reset files it should not touch.

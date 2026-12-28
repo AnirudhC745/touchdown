@@ -39,7 +39,7 @@ The first time, choose a model provider: paste a key, sign in with your ChatGPT 
 
 ## Check the work of any agent
 
-After another coding agent, or you, changed something, let the ref look at it. It runs your tests and needs no model, no key and no installation:
+After another coding agent, or you, changed something, let the ref look at it. It runs your tests and needs no model, no key and no installation of Touchdown:
 
 ```sh
 npx @deepvariance/touchdown ref
@@ -48,6 +48,8 @@ npx @deepvariance/touchdown ref
 These are two real runs in a small sample project, where we broke one line on purpose and then corrected it:
 
 <img src="assets/ref.gif" alt="A terminal runs npx @deepvariance/touchdown ref. The first answer is NO GOOD: 1 test fails, takes off a discount, and the same check passed at the last commit. One line of code is corrected. The second run answers TOUCHDOWN: 3 tests pass." width="820">
+
+On Linux, your tests run in a sandbox only if `bubblewrap` is installed, and Ubuntu 24.04 also needs [one rule](docs/security.md#the-sandbox-on-linux). Without a sandbox, the ref asks before it runs them.
 
 If your tests pass, it says `TOUCHDOWN`. If they failed before the change too, it says so, and if they cannot tell, it makes no call. [More about the ref](docs/guide.md#the-ref).
 

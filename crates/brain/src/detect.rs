@@ -277,6 +277,24 @@ fn files(
     .map(|e| e.into_path())
 }
 
+/// The list of packages for pip that names pytest, such as `requirements.txt`.
+pub fn pytest_list(root: &Path) -> Option<String> {
+    let mut found = vec![];
+    for dir in ["", "requirements/"] {
+        for e in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".txt")
+                && (!dir.is_empty() || name.contains("requirements"))
+                && fs::read_to_string(e.path())
+                    .is_ok_and(|t| t.lines().any(|l| l.trim_start().to_lowercase().starts_with("pytest")))
+            {
+                found.push(format!("{dir}{name}"));
+            }
+        }
+    }
+    found.into_iter().min()
+}
+
 fn python(root: &Path) -> Option<String> {
     let mut tests = vec![];
     for dir in ["", "tests", "test"] {
@@ -290,10 +308,21 @@ fn python(root: &Path) -> Option<String> {
     let config = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini"]
         .iter()
         .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("pytest")));
+    // Only pytest runs plain functions and classes without a base. Unittest passes over them in silence.
+    let plain = |l: &str| {
+        l.starts_with("def test_")
+            || l.starts_with("async def test_")
+            || l.starts_with("class Test") && !l.contains('(')
+    };
     let uses = config
         || root.join("conftest.py").exists()
-        || tests.iter().take(20).any(|(_, p)| fs::read_to_string(p).is_ok_and(|t| t.contains("pytest")));
-    let python = if root.join(".venv/bin/python").exists() { ".venv/bin/python" } else { "python3" };
+        || pytest_list(root).is_some()
+        || tests
+            .iter()
+            .take(20)
+            .any(|(_, p)| fs::read_to_string(p).is_ok_and(|t| t.contains("pytest") || t.lines().any(plain)));
+    let python = [".venv/bin/python", "venv/bin/python"].into_iter().find(|p| root.join(p).exists());
+    let python = python.unwrap_or("python3");
     let (dir, _) = tests.first()?;
     Some(if uses {
         format!("{python} -m pytest -q")
