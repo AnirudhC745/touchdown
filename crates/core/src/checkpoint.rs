@@ -74,7 +74,13 @@ impl Checkpoints {
     /// Saves the project as it is now and returns its id.
     pub fn save(&self) -> Result<String> {
         let _one = self.saving.lock().unwrap();
-        self.git(&["add", "-A", "--ignore-errors", "."]).or_else(|e| {
+        // The first save takes in every file of the project. A "big" file goes straight into one pack,
+        // and that is many times faster than one small file for each. Later saves are small, and each
+        // would leave a pack of its own.
+        let packed = !self.store.join("index").exists()
+            && self.git(&["-c", "core.bigFileThreshold=1", "add", "-A", "--ignore-errors", "."]).is_ok();
+        let added = if packed { Ok(vec![]) } else { self.git(&["add", "-A", "--ignore-errors", "."]) };
+        added.or_else(|e| {
             // One unreadable file should not turn undo off.
             if e.contains("adding files failed") || e.contains("Permission denied") {
                 Ok(vec![])
@@ -246,5 +252,84 @@ impl Checkpoints {
             }
         }
         Ok(first.into_keys().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let d = std::env::temp_dir().join(format!("td-undo-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(d.join("project")).unwrap();
+            Temp(d)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn count(c: &Checkpoints, what: &str) -> usize {
+        let text = c.text(&["count-objects", "-v"]).unwrap();
+        text.lines().find_map(|l| l.strip_prefix(what)?.strip_prefix(": ")).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_first_save_makes_one_pack_and_undo_works_from_it() {
+        let t = Temp::new("pack");
+        let root = t.0.join("project");
+        fs::create_dir_all(root.join("in")).unwrap();
+        for i in 0..200 {
+            fs::write(root.join(format!("in/{i}.txt")), format!("file {i}\n")).unwrap();
+        }
+        fs::write(root.join("empty"), "").unwrap();
+        fs::write(root.join("windows.txt"), "one\r\ntwo\r\n").unwrap();
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let before = c.save().unwrap();
+        assert_eq!(count(&c, "packs"), 1);
+        // Only the lists of files are on their own.
+        assert!(count(&c, "count") < 10, "{}", count(&c, "count"));
+
+        fs::write(root.join("in/7.txt"), "changed\n").unwrap();
+        fs::write(root.join("windows.txt"), "one\r\n").unwrap();
+        fs::remove_file(root.join("empty")).unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+        assert_eq!(c.finish(&before, "", "turn").unwrap().len(), 4);
+        assert_eq!(count(&c, "packs"), 1, "small saves make no packs");
+        assert!(c.patch(&before, &c.save().unwrap()).unwrap().contains("-file 7\n+changed"));
+        assert_eq!(c.altered(&before, &c.save().unwrap()).unwrap(), ["in/7.txt", "windows.txt"]);
+
+        c.undo().unwrap();
+        assert_eq!(fs::read_to_string(root.join("in/7.txt")).unwrap(), "file 7\n");
+        assert_eq!(fs::read_to_string(root.join("windows.txt")).unwrap(), "one\r\ntwo\r\n");
+        assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "");
+        assert!(!root.join("new.txt").exists());
+        assert_eq!(c.save().unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_does_not_stop_the_first_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Temp::new("closed");
+        let root = t.0.join("project");
+        for name in ["a", "closed", "z"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(root.join("closed")).is_ok() {
+            return; // The administrator can read everything.
+        }
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let saved = c.save().unwrap();
+        assert_eq!(c.content(&saved, "a").unwrap(), b"a");
+        assert_eq!(c.content(&saved, "z").unwrap(), b"z");
     }
 }
