@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use touchdown_core::referee::{Call, TestFile, Verdict};
+use touchdown_core::shell::own_command;
 use touchdown_core::{Answer, Event, Question, Ui};
 
 /// The verdict as lines that also make sense without colours, and when they are pasted somewhere.
@@ -83,11 +84,12 @@ pub fn card(v: &Verdict, cols: usize) -> Vec<String> {
     }
     // The work may be in that commit already.
     if v.call == Call::FailedBefore && v.commits_ago == Some(0) {
-        let hint = "Is that commit part of the work? touchdown ref --since <older commit>";
-        out.extend(wrap(hint, room).iter().map(|l| dim(l)));
+        let hint = format!("Is that commit part of the work? {} ref --since <older commit>", own_command());
+        out.extend(wrap(&hint, room).iter().map(|l| dim(l)));
     }
     if v.call == Call::NoGood {
-        out.extend(wrap("Touchdown can fix this: touchdown", room).iter().map(|l| dim(l)));
+        let hint = format!("Touchdown can fix this: {}", own_command());
+        out.extend(wrap(&hint, room).iter().map(|l| dim(l)));
     }
     let lines = out.iter().map(|l| format!("  {l}"));
     [String::new()].into_iter().chain(lines).chain([String::new()]).collect()

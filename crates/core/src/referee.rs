@@ -183,12 +183,17 @@ pub fn call(
     };
     let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
     let Some(line) = line else {
+        let tests = looked.map_or(vec![], |t| t.files);
+        let named = eyes.as_ref().ok().zip(point.as_ref().ok()).filter(|_| !tests.is_empty());
         return Ok(Verdict {
-            tests: looked.map_or(vec![], |t| t.files),
-            commit: eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.about(p)),
+            commit: named.and_then(|(e, p)| e.about(p)),
+            tests,
             ..Verdict::new(
                 Call::NoCall,
-                "There are no tests here that Touchdown knows how to run. If there are, say how: touchdown check \"npm test\"",
+                format!(
+                    "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
+                    shell::own_command()
+                ),
             )
         });
     };
@@ -210,10 +215,16 @@ pub fn call(
         repeated: true,
         same_tests: looked.as_ref().is_some_and(|l| l.same),
         alone,
+        no_pytest: false,
+        allowed: false,
         now: None,
         then: None,
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
+    let ours = o.check.is_none() && !set;
+    if v.call == Call::NoCall && game.no_pytest && ours && !game.cancel.is_stopped() {
+        v = game.without_pytest(&mut place, eyes.as_ref().ok(), v)?;
+    }
     if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
         game.count(&mut place, eyes, &looked, &mut v);
         v.tests = looked.files;
@@ -256,6 +267,10 @@ struct Game {
     same_tests: bool,
     /// There is no earlier commit, so nothing can be compared.
     alone: bool,
+    /// The check needs pytest, which is not installed.
+    no_pytest: bool,
+    /// The user has allowed all tests to run, so a part of them needs no second question.
+    allowed: bool,
     /// The counts in the user's folder, and at the commit.
     now: Option<Checked>,
     then: Option<Checked>,
@@ -311,6 +326,10 @@ impl Game {
     fn run(&self, root: &Path, notes: &Path, line: &str) -> Result<Option<Run>> {
         let mut tools = self.tools(root, notes, &in_turn(line))?;
         tools.apart = root != self.root;
+        tools.for_ref = true;
+        if self.allowed {
+            tools.open_check = Some(true).into();
+        }
         let Some(check) = tools.run_check() else { return Ok(None) };
         let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();
         Ok(Some(Run { check, counts }))
@@ -319,12 +338,19 @@ impl Game {
     fn judge(&mut self, place: &mut Place, eyes: Option<&Eyes>) -> Result<Verdict> {
         let no_call = |why: &str| Ok(Verdict::new(Call::NoCall, why));
         let Some(mut now) = self.run(&self.root, &place.base.join("notes"), &self.line)? else {
-            return no_call(
-                "This computer has no sandbox, and running these tests without one was not allowed. `touchdown trust` allows it for this project.",
-            );
+            // Elsewhere there is one in every terminal.
+            let ask = match cfg!(target_os = "linux") {
+                true => " Without one, start the ref in a terminal: there it asks you first.",
+                false => "",
+            };
+            return no_call(&format!(
+                "This computer has no sandbox, and running these tests without one was not allowed. {}{ask}",
+                crate::sandbox::advice()
+            ));
         };
         self.now = now.ended().then(|| now.counts.clone());
         let text = &now.check.text.clone();
+        self.no_pytest = no_pytest(&self.line, text).is_some();
         if self.cancel.is_stopped() {
             return no_call("");
         }
@@ -401,6 +427,8 @@ impl Game {
                 );
             }
             Some(reason)
+        } else if let Some(python) = no_pytest(&self.line, text) {
+            Some(self.get_pytest(python))
         } else if let Some(p) = lacks(text) {
             Some(format!("{p}."))
         } else if all.is_empty() && !says_fail(text) {
@@ -513,6 +541,42 @@ impl Game {
                 }
             },
         }
+    }
+
+    /// What `unittest` can run may show a real break. If all of it passes, that says nothing about the
+    /// other tests, so `v` stays.
+    fn without_pytest(&mut self, place: &mut Place, eyes: Option<&Eyes>, v: Verdict) -> Result<Verdict> {
+        let Some(part) = touchdown_brain::without_pytest(&self.root) else { return Ok(v) };
+        let whole = std::mem::replace(&mut self.line, part);
+        let seen = (self.now.take(), self.then.take());
+        self.allowed = true;
+        let mut found = self.judge(place, eyes)?;
+        // Unittest cannot start in a folder without `__init__.py`. Pytest can.
+        let started = !found.output.iter().any(|l| l.contains("Start directory is not importable"));
+        let bad = matches!(found.call, Call::NoGood | Call::FailedBefore) && started;
+        if !bad && found.failed.is_empty() {
+            self.line = whole;
+            (self.now, self.then) = seen;
+            return Ok(v);
+        }
+        let more = v.reason.strip_prefix("No tests ran. ").unwrap_or(&v.reason);
+        found.notes.push(format!("Tests that need pytest did not run. {more}"));
+        Ok(found)
+    }
+
+    fn get_pytest(&self, python: &str) -> String {
+        let list = touchdown_brain::pytest_list(&self.root).map(|f| crate::text::join_words(&[f]));
+        let what = list.map_or("pytest".into(), |f| format!("-r {f}"));
+        let how = match python.contains('/') {
+            true => format!("{python} -m pip install {what}"),
+            // Many systems let pip install nothing outside such a folder, and the check looks there first.
+            false => {
+                format!("{python} -m venv .venv && .venv/bin/python -m pip install {what}")
+            }
+        };
+        format!(
+            "No tests ran. This project uses pytest, and `{python}` does not have it. Install it, with all that your tests need: {how}"
+        )
     }
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
@@ -1459,6 +1523,15 @@ fn signs(text: &str) -> Vec<String> {
     found
 }
 
+/// The Python that was asked for pytest alone and does not have it, so that no test ran.
+pub(crate) fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let asked = LINE
+        .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern"));
+    let python = asked.captures(line)?.get(1)?.as_str();
+    text.lines().any(|l| l.trim_end().ends_with(": No module named pytest")).then_some(python)
+}
+
 /// Something that has to be installed. The code can also be at fault, for example with a wrong import.
 fn lacks(text: &str) -> Option<String> {
     static PACKAGE: OnceLock<Regex> = OnceLock::new();
@@ -1588,7 +1661,10 @@ fn is_setting(path: &str) -> bool {
 /// when it was moved here. `None` when that cannot be known.
 fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
     let m = fs::symlink_metadata(path).ok()?;
-    let (made, written) = (m.created().ok()?, m.modified().ok()?);
+    let made = m.created().ok();
+    #[cfg(target_os = "linux")]
+    let made = made.or_else(|| made_on_linux(path));
+    let (made, written) = (made?, m.modified().ok()?);
     let mut last = made.max(written);
     #[cfg(unix)]
     if strict {
@@ -1596,6 +1672,32 @@ fn times(path: &Path, strict: bool) -> Option<(SystemTime, SystemTime)> {
         last = last.max(SystemTime::UNIX_EPOCH + Duration::from_secs(changed));
     }
     Some((made.min(written), last))
+}
+
+/// When a file was made, from the kernel itself: the standard library cannot tell in a program built
+/// with musl, as our releases are. `None` when the file system does not keep it.
+#[cfg(target_os = "linux")]
+fn made_on_linux(path: &Path) -> Option<SystemTime> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: only numbers, for which zero is a value.
+    let mut s: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` ends with a zero byte, `s` has the size the kernel writes, and both outlive the call.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_BTIME,
+            &mut s as *mut libc::statx,
+        )
+    };
+    if done != 0 || s.stx_mask & libc::STATX_BTIME == 0 {
+        return None;
+    }
+    let secs = u64::try_from(s.stx_btime.tv_sec).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, s.stx_btime.tv_nsec))
 }
 
 /// What happened to the tests since a commit.
@@ -2452,5 +2554,25 @@ mod tests {
                 (true, 9, "more".into())
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tells_when_a_file_was_made() {
+        let path = std::env::temp_dir().join(format!("td-made-{}", std::process::id()));
+        fs::write(&path, "x").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        let made = made_on_linux(&path);
+        // With musl the standard library does not know, and not every file system keeps it.
+        if let Ok(known) = fs::symlink_metadata(&path).unwrap().created() {
+            assert_eq!(made, Some(known));
+        }
+        if let Some(made) = made {
+            assert!(made > old);
+            assert_eq!(times(&path, false), Some((old, made)));
+        }
+        fs::remove_file(&path).unwrap();
+        assert_eq!(made_on_linux(&path), None);
     }
 }

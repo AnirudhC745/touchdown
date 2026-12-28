@@ -1805,6 +1805,37 @@ fn the_model_hears_that_the_limit_is_near() {
     assert_eq!(told, 1);
 }
 
+/// Without pytest, a failure that unittest finds goes back to the model, and a pass is not called tested.
+#[cfg(unix)]
+#[test]
+fn without_pytest_a_failure_counts_and_a_pass_does_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut files = calc();
+    files.push(("test_plain.py", "def test_plain():\n    assert True\n"));
+    files.push((
+        ".venv/bin/python",
+        "#!/bin/sh\ncase \"$*\" in '-m pytest'*) echo \"$0: No module named pytest\" >&2; exit 1;; esac\nexec python3 \"$@\"\n",
+    ));
+    let b = Bed::script(
+        &files,
+        vec![
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a - b", "new": "a * b + 1"})),
+            Reply::text("Fixed."),
+            Reply::call("edit_file", json!({"path": "calc.py", "old": "a * b + 1", "new": "a + b"})),
+            Reply::text("Now it adds."),
+            Reply::text("Pytest is missing, so not everything is tested."),
+        ],
+    );
+    let python = b.project.join(".venv/bin/python");
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = b.agent();
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Finished);
+    assert!(!a.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| c.ok));
+    let told = |n: usize| b.fake.chats()[n]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(told(2).contains("5 != 4") && told(2).contains("Pytest is not installed"), "{}", told(2));
+    assert!(told(4).contains("a program is missing"), "{}", told(4));
+}
+
 #[test]
 fn a_missing_test_program_is_not_a_failure() {
     let b = Bed::script(

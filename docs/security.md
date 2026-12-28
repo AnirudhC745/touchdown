@@ -26,7 +26,7 @@
 - Git itself can run your project's hooks, for example those of husky, when the agent commits. They run in the sandbox, but with access to `.git`.
 - Keys in `~/.npmrc` can be read inside the sandbox, because npm needs that file.
 - Secrets are recognised by known values and common shapes. An unusual one in a normal file can be missed.
-- Without a sandbox, nothing contains a command. The second model checks each one first. The project's check runs without that, because the model would only see its name: you are asked once for each project before it runs. Commands do not get your secret environment variables, unless you approve one that acts in your name. Plugins do not run. This is so on Linux without `bubblewrap` (Touchdown looks only where the system installs programs, so on NixOS add it to `environment.systemPackages`), and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you.
+- Without a sandbox, nothing contains a command. The second model checks each one first. The project's check runs without that, because the model would only see its name: you are asked once for each project before it runs. Commands do not get your secret environment variables, unless you approve one that acts in your name. Plugins do not run. This is so on Linux without `bubblewrap` (Touchdown looks only where the system installs programs, so on NixOS add it to `environment.systemPackages`), and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you, and [The sandbox on Linux](linux.md) says how to turn it on.
 
 Use *Ask* mode or a separate user account for projects you do not trust.
 

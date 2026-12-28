@@ -6,6 +6,32 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use touchdown_models::Cancel;
 
+/// What people type to start this program. Who used `npx` has no `touchdown`, and then only the long form works.
+pub fn own_command() -> &'static str {
+    match on_path(&std::env::var_os("PATH").unwrap_or_default()) {
+        true => "touchdown",
+        false => "npx @deepvariance/touchdown",
+    }
+}
+
+fn on_path(path: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(path).any(|dir| {
+        // npx and npm scripts add such folders only for the program that they start.
+        dir.is_absolute() && !dir.ends_with("node_modules/.bin") && runs(&dir.join("touchdown"))
+    })
+}
+
+#[cfg(unix)]
+fn runs(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runs(p: &std::path::Path) -> bool {
+    p.is_file()
+}
+
 const KEEP_START: usize = 12_000;
 const KEEP_END: usize = 24_000;
 /// Test results can stand anywhere in a long output.
@@ -193,6 +219,29 @@ pub fn plain(text: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_for_people_who_used_npx() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = std::env::temp_dir().join(format!("td-own-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (npx, bin) = (top.join("_npx/1/node_modules/.bin"), top.join("bin"));
+        for d in [&npx, &bin] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("touchdown"), "").unwrap();
+        }
+        let mode = |d: &std::path::Path, m| {
+            std::fs::set_permissions(d.join("touchdown"), std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(&npx, 0o755);
+        mode(&bin, 0o644);
+        let path = std::env::join_paths([&npx, &bin]).unwrap();
+        assert!(!on_path(&path) && !on_path("".as_ref()) && !on_path(".".as_ref()));
+        mode(&bin, 0o755);
+        assert!(on_path(&path));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     fn sh(s: &str, ms: u64) -> Output {
         let mut c = Command::new("sh");

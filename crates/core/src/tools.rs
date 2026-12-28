@@ -7,6 +7,7 @@ use crate::diff::{DiffLine, counts, diff};
 use crate::edit::{loose_replace, not_found, places};
 use crate::hooks::Hooks;
 use crate::redact::{Redactor, is_secret_file, secret_env};
+use crate::referee::no_pytest;
 use crate::results::{Check, Checked};
 use crate::router::{Level, Router};
 use crate::rules::{Decision, Protected, Rules};
@@ -111,10 +112,12 @@ pub struct Tools {
     /// `root` is a copy that has to stand on its own: commands cannot read the user's folder, except for
     /// what git keeps there.
     pub(crate) apart: bool,
+    /// For the ref, which draws its own conclusions when pytest is missing.
+    pub(crate) for_ref: bool,
     /// Commands can run in a sandbox.
     pub(crate) boxed: bool,
     /// The user's answer to running the check without one.
-    open_check: Mutex<Option<bool>>,
+    pub(crate) open_check: Mutex<Option<bool>>,
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
     pub(crate) next_id: AtomicU64,
@@ -431,6 +434,7 @@ impl Tools {
             always: Default::default(),
             base: s.base,
             apart: false,
+            for_ref: false,
             boxed: s.boxed,
             open_check: Default::default(),
             outside: s.outside.into(),
@@ -1480,8 +1484,9 @@ impl Tools {
         let line = self.check.as_deref()?;
         if !self.boxed && !self.may_run_open(line) {
             self.ui.event(Event::Notice(format!(
-                "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `touchdown trust` allows it.",
-                self.redactor.clean(line)
+                "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `{} trust` allows it.",
+                self.redactor.clean(line),
+                shell::own_command()
             )));
             return None;
         }
@@ -1490,7 +1495,13 @@ impl Tools {
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
         let mut hint = String::new();
         let began = Instant::now();
-        let (done, summary) = match self.check_twice(id, line, near, &mut hint) {
+        let found = self.check_twice(id, line, near, &mut hint).and_then(|r| {
+            match !self.for_ref && !r.0.ok && no_pytest(line, &r.0.text).is_some() {
+                true => self.check_without_pytest(id, line, r.0.text, &mut hint),
+                false => Ok(r),
+            }
+        });
+        let (done, summary) = match found {
             Ok(r) => r,
             Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
         };
@@ -1509,6 +1520,35 @@ impl Tools {
         Some(Check { text, hint: self.redactor.clean(&hint), ..done })
     }
 
+    /// Pytest is not installed. What `unittest` can run may still show what broke, but never that all is well.
+    fn check_without_pytest(
+        &self,
+        id: u64,
+        line: &str,
+        said: String,
+        hint: &mut String,
+    ) -> Result<(Check, String)> {
+        let nothing_ran = self.last_check.lock().unwrap().clone();
+        let ours = touchdown_brain::check_command(&self.root).is_some_and(|c| c == line);
+        if let Some(part) = touchdown_brain::without_pytest(&self.root).filter(|_| ours) {
+            let (mut done, summary) = self.check_twice(id, &part, false, hint)?;
+            if !done.failed.is_empty() {
+                done.text = format!(
+                    "Pytest is not installed, so only `{part}` ran, and tests that need pytest did not:\n{}",
+                    done.text
+                );
+                return Ok((done, summary));
+            }
+            // Passing is no result for the whole.
+            if let Some(c) = nothing_ran {
+                self.checked(c);
+            }
+            hint.clear();
+        }
+        let text = said + "\n(Pytest is not installed.)";
+        Ok((Check { missing: true, text, ..Check::default() }, "not tested: pytest is missing".into()))
+    }
+
     /// The tests may be written by the model, and without a sandbox nothing holds them back. A second
     /// model would only see the name of the test command, so the user decides, once for each project.
     fn may_run_open(&self, line: &str) -> bool {
@@ -1519,8 +1559,11 @@ impl Tools {
             return true;
         }
         *answer.get_or_insert_with(|| {
-            let why = "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project.";
-            let yes = self.ask("Run the check without a sandbox?", line, why, None).is_ok();
+            let why = format!(
+                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. {}",
+                crate::sandbox::advice()
+            );
+            let yes = self.ask("Run the check without a sandbox?", line, &why, None).is_ok();
             if yes {
                 let _ = trust.set(&name, Some(&print));
             }

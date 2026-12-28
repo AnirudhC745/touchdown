@@ -516,6 +516,118 @@ fn a_build_error_shows_its_lines() {
     assert!(v.failed.is_empty() && v.output == ["a.go:3:5: undefined: x"], "{v:?}");
 }
 
+/// A Python of the project that has no pytest, with the words of the real one.
+#[cfg(unix)]
+fn python_without_pytest(b: &Bed) {
+    use std::os::unix::fs::PermissionsExt;
+    let python = "#!/bin/sh\ncase \"$*\" in '-m pytest'*) echo \"$0: No module named pytest\" >&2; exit 1;; esac\nexec python3 \"$@\"\n";
+    put(b, ".venv/bin/python", python);
+    let p = b.project.join(".venv/bin/python");
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What unittest can run still shows a real break, but its pass is no pass for the others.
+#[cfg(unix)]
+#[test]
+fn without_pytest_the_other_tests_still_show_a_break() {
+    let unit = |n: u8| {
+        format!(
+            "import unittest, calc\nclass T(unittest.TestCase):\n    def test_b(self): self.assertEqual(calc.one(), {n})\n"
+        )
+    };
+    let start = |n: u8| {
+        let b = bed(&[
+            ("calc.py", "def one(): return 1\n"),
+            ("test_a.py", "def test_a():\n    assert True\n"),
+            ("test_b.py", &unit(n)),
+            (".gitignore", ".venv\n__pycache__\n"),
+        ]);
+        python_without_pytest(&b);
+        b
+    };
+    let note = |v: &Verdict| {
+        v.notes.iter().any(|n| n.contains("Tests that need pytest did not run") && n.contains("pip install"))
+    };
+    let b = start(1);
+    let green = judge_with(&b, |_| {});
+    assert!(green.call == Call::NoCall && green.reason.contains("uses pytest"), "{green:?}");
+    assert_eq!((green.passed, green.check.as_deref()), (None, Some(".venv/bin/python -m pytest -q")));
+
+    put(&b, "calc.py", "def one(): return 2\n");
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.failed.len(), v.passed_before), (Call::NoGood, 1, Some(true)), "{v:?}");
+    assert!(note(&v) && v.failed[0].contains("test_b"), "{v:?}");
+    assert_eq!(v.check.as_deref(), Some(".venv/bin/python -m unittest -q"));
+
+    let b = start(3);
+    put(&b, "other.txt", "work");
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.failed_before.len()), (Call::FailedBefore, 1), "{v:?}");
+    assert!(note(&v), "{v:?}");
+
+    // A file that needs pytest itself fails without it, and that is no break.
+    let b = start(1);
+    put(&b, "test_b.py", &format!("import pytest\n{}", unit(1)));
+    let v = judge_with(&b, |_| {});
+    assert!(v.call == Call::NoCall && v.failed.is_empty(), "{v:?}");
+
+    // Pytest needs no `__init__.py`, so taking it away breaks nothing.
+    let b = bed(&[
+        ("tests/__init__.py", ""),
+        ("tests/test_b.py", "import unittest\nclass T(unittest.TestCase):\n    def test_b(self): pass\n"),
+        ("requirements.txt", "pytest\n"),
+        (".gitignore", ".venv\n__pycache__\n"),
+    ]);
+    python_without_pytest(&b);
+    fs::remove_file(b.project.join("tests/__init__.py")).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert!(v.call == Call::NoCall && v.reason.contains("uses pytest"), "{v:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_call_when_the_project_uses_pytest_and_it_is_not_installed() {
+    let unit = "import unittest\nclass T(unittest.TestCase):\n    def test_b(self): pass\n";
+    let b = bed(&[
+        ("requirements.txt", "pytest\n"),
+        ("test_a.py", "def test_a():\n    assert 1 == 2\n"),
+        // Unittest would find this one alone and say that all is well.
+        ("test_b.py", unit),
+        (".gitignore", ".venv\n"),
+    ]);
+    python_without_pytest(&b);
+    for change in ["", "def test_a():\n    assert 1 == 1\n"] {
+        if !change.is_empty() {
+            put(&b, "test_a.py", change);
+        }
+        let v = judge_with(&b, |_| {});
+        assert_eq!((v.call, v.passed), (Call::NoCall, None), "{v:?}");
+        for part in [
+            "No tests ran. This project uses pytest",
+            "`.venv/bin/python` does not have it",
+            ".venv/bin/python -m pip install -r requirements.txt",
+        ] {
+            assert!(v.reason.contains(part), "{v:?}");
+        }
+    }
+}
+
+/// What looks like a missing program can be the change itself.
+#[test]
+fn a_change_that_takes_pytest_away_is_no_missing_program() {
+    let b = pytest("one ok\n", "");
+    fs::remove_file(b.project.join("pytest.py")).unwrap();
+    // Where pytest is installed, that one runs and finds no tests.
+    let installed = std::process::Command::new("python3")
+        .args(["-c", "import pytest"])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    let v = judge(&b, PY);
+    assert_eq!(v.call, if installed { Call::NoCall } else { Call::NoGood }, "{v:?}");
+}
+
 #[test]
 fn no_call_when_the_tests_say_nothing_about_the_code() {
     let b = bed(&[("a.txt", "1")]);
@@ -523,6 +635,8 @@ fn no_call_when_the_tests_say_nothing_about_the_code() {
     let none = judge_with(&b, |_| {});
     assert_eq!((none.call, none.call.code()), (Call::NoCall, 4));
     assert!(none.reason.contains("no tests here"), "{none:?}");
+    // Nothing was compared.
+    assert_eq!(none.commit, None);
     for (check, why) in [
         ("", "no tests here"),
         ("echo 'test result: ok. 0 passed; 0 failed;'", "No tests ran"),

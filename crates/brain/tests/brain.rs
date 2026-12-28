@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use touchdown_brain::{Brain, build_command, check_command};
+use touchdown_brain::{Brain, build_command, check_command, pytest_list};
 
 /// A folder that is gone after the test, also when the test fails.
 struct Gone(PathBuf);
@@ -139,6 +139,33 @@ fn detects_check_commands() {
     assert_eq!(check_command(&p).unwrap(), "python3 -m unittest -q");
     fs::write(p.join("package.json"), r#"{"scripts":{"test":"vitest run"}}"#).unwrap();
     assert_eq!(check_command(&p).unwrap(), "npm test");
+}
+
+/// Unittest passes over the tests of pytest in silence, and then nobody knows that they did not run.
+#[test]
+fn finds_out_that_a_project_uses_pytest() {
+    let t = temp("pytest");
+    let p = t.join("p");
+    let unit = "import unittest\nclass TestA(unittest.TestCase):\n    def test_a(self): pass\n";
+    fs::write(p.join("test_a.py"), unit).unwrap();
+    fs::write(p.join("requirements.txt"), "flask\n# no pytest\n").unwrap();
+    assert_eq!(check_command(&p).unwrap(), "python3 -m unittest -q");
+    for tests in ["def test_b():\n", "async def test_b():\n", "class TestB:\n    def test_b(self): pass\n"] {
+        fs::write(p.join("test_b.py"), tests).unwrap();
+        assert_eq!(check_command(&p).unwrap(), "python3 -m pytest -q", "{tests}");
+    }
+    fs::remove_file(p.join("test_b.py")).unwrap();
+    fs::create_dir(p.join("requirements")).unwrap();
+    for list in ["requirements/test.txt", "requirements-dev.txt"] {
+        fs::write(p.join(list), "flask\npytest>=8\n").unwrap();
+        assert_eq!(check_command(&p).unwrap(), "python3 -m pytest -q");
+        assert_eq!(pytest_list(&p).as_deref(), Some(list));
+        fs::remove_file(p.join(list)).unwrap();
+    }
+    assert_eq!((check_command(&p).unwrap().as_str(), pytest_list(&p)), ("python3 -m unittest -q", None));
+    fs::create_dir_all(p.join("venv/bin")).unwrap();
+    fs::write(p.join("venv/bin/python"), "").unwrap();
+    assert_eq!(check_command(&p).unwrap(), "venv/bin/python -m unittest -q");
 }
 
 #[test]

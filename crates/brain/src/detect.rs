@@ -277,7 +277,65 @@ fn files(
     .map(|e| e.into_path())
 }
 
+/// The list of packages for pip that names pytest, such as `requirements.txt`.
+pub fn pytest_list(root: &Path) -> Option<String> {
+    let mut found = vec![];
+    for dir in ["", "requirements/"] {
+        for e in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".txt")
+                && (!dir.is_empty() || name.contains("requirements"))
+                && fs::read_to_string(e.path())
+                    .is_ok_and(|t| t.lines().any(|l| l.trim_start().to_lowercase().starts_with("pytest")))
+            {
+                found.push(format!("{dir}{name}"));
+            }
+        }
+    }
+    found.into_iter().min()
+}
+
 fn python(root: &Path) -> Option<String> {
+    let (python, dir, uses) = python_tests(root)?;
+    // Only pytest runs plain functions and classes without a base. Unittest passes over them in silence.
+    let plain = |l: &str| {
+        l.starts_with("def test_")
+            || l.starts_with("async def test_")
+            || l.starts_with("class Test") && !l.contains('(')
+    };
+    let plain = |t: &String| t.lines().any(plain);
+    Some(match uses {
+        Pytest::Named => format!("{python} -m pytest -q"),
+        Pytest::NotNamed(tests) if pytest_list(root).is_some() || tests.iter().any(plain) => {
+            format!("{python} -m pytest -q")
+        }
+        Pytest::NotNamed(_) => unittest(python, dir),
+    })
+}
+
+/// For a project whose check needs pytest: what runs a part of its tests without it. `None` when its settings
+/// or tests name pytest, because then a failure without pytest proves nothing.
+pub fn without_pytest(root: &Path) -> Option<String> {
+    let (python, dir, uses) = python_tests(root)?;
+    matches!(uses, Pytest::NotNamed(_)).then(|| unittest(python, dir))
+}
+
+fn unittest(python: &str, dir: &str) -> String {
+    match dir {
+        "" => format!("{python} -m unittest -q"),
+        _ => format!("{python} -m unittest discover -q -s {dir} -t ."),
+    }
+}
+
+enum Pytest {
+    /// In its settings or its tests.
+    Named,
+    /// With the text of the tests.
+    NotNamed(Vec<String>),
+}
+
+/// The Python to use, the first folder with tests, and whether they need pytest.
+fn python_tests(root: &Path) -> Option<(&'static str, &'static str, Pytest)> {
     let mut tests = vec![];
     for dir in ["", "tests", "test"] {
         for e in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
@@ -287,19 +345,13 @@ fn python(root: &Path) -> Option<String> {
             }
         }
     }
+    let (dir, _) = *tests.first()?;
+    let python = [".venv/bin/python", "venv/bin/python"].into_iter().find(|p| root.join(p).exists());
     let config = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini"]
         .iter()
         .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("pytest")));
-    let uses = config
-        || root.join("conftest.py").exists()
-        || tests.iter().take(20).any(|(_, p)| fs::read_to_string(p).is_ok_and(|t| t.contains("pytest")));
-    let python = if root.join(".venv/bin/python").exists() { ".venv/bin/python" } else { "python3" };
-    let (dir, _) = tests.first()?;
-    Some(if uses {
-        format!("{python} -m pytest -q")
-    } else if dir.is_empty() {
-        format!("{python} -m unittest -q")
-    } else {
-        format!("{python} -m unittest discover -q -s {dir} -t .")
-    })
+    let texts: Vec<String> = tests.iter().take(20).filter_map(|(_, p)| fs::read_to_string(p).ok()).collect();
+    let named = config || root.join("conftest.py").exists() || texts.iter().any(|t| t.contains("pytest"));
+    let uses = if named { Pytest::Named } else { Pytest::NotNamed(texts) };
+    Some((python.unwrap_or("python3"), dir, uses))
 }

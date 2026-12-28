@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - When you leave after a conversation, the line about `touchdown resume` also comes when the price of the model is not known
 - `Ctrl+D` also leaves from a list or a form when nothing is typed
 
+`touchdown ref`, for people who try it for the first time:
+
+- After `npx`, the advice names a command that works there: `npx @deepvariance/touchdown` instead of `touchdown`
+- Python projects that list pytest in a file such as `requirements.txt`, or have tests that only pytest runs, are tested with pytest. Before, `unittest` left these tests out without a word, and could even say TOUCHDOWN if it found others
+- If pytest is not installed, it says so and names the command that installs it. What `unittest` can run is still tested, so a break there is `NO GOOD`, but a pass is not `TOUCHDOWN`. The check in the app does the same
+- A `venv` folder is used like `.venv`
+- Without a sandbox, it says how to get one on your system. For Ubuntu 24.04 the two commands are in [The sandbox on Linux](docs/linux.md)
+- With no tests to run, it no longer says "compared with" a commit
+- On Linux, a new file that is not in git yet no longer always leads to NO CALL. The downloads for Linux could not see when a file was made
+
 ## 0.9.1 - 2026-12-28
 
 Please update: this fixes an undo that could reset files it should not touch.
