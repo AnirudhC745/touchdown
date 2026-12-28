@@ -9,6 +9,7 @@ const WITH_VALUE: &[&str] = &[
     "model",
     "mode",
     "check",
+    "last",
     "limit",
     "dir",
     "out",

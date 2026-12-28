@@ -245,6 +245,7 @@ Your coding agent says done. The ref checks the replay.
 ```sh
 touchdown ref                     # run the tests and give a verdict
 touchdown ref --since a1b2c3d     # compare with this commit
+touchdown ref --last 20           # a verdict for each of the last 20 commits
 touchdown ref --json              # for scripts
 ```
 
@@ -282,6 +283,45 @@ With `--json` the last line is the result:
 ```
 
 `verdict` is `touchdown`, `no_good`, `failed_before`, `no_call`, `stopped` or `error`. `passed_before` is `null` when nobody knows. `output` has a few lines when no test could be named.
+
+### The record of the last commits
+
+`touchdown ref --last 20` goes over the last 20 commits of the current branch, at most 200, and tests each one:
+
+```text
+  shop, the last 6 commits
+  T T x = T -
+  3 touchdowns, 1 no good (1 repaired), 1 failed before too, 1 no call. Longest streak: 2
+
+  T 4f0c2aa  TOUCHDOWN          Add a basket
+  T 9b1d7e0  TOUCHDOWN          Show the total
+  x 27c5e13  NO GOOD            Faster discounts
+      ✗ test_discount (test_shop.Prices)
+      passes again in e80b6f4, 2 commits later
+  = 61aa9d2  FAILED BEFORE TOO  Better words
+  T e80b6f4  TOUCHDOWN          Round only once
+  - c3920bd  NO CALL            Newer packages
+```
+
+Below that it says why there was no call. The oldest commit comes first.
+
+**What is compared.** Each commit with the one before it. A merge counts as one commit, compared with the state of the branch before the merge. The commits that it brought in are not listed. Your open changes count for nothing: every commit is tested in a clean copy, also the last one, and your files, branches, stash and index stay as they are.
+
+**When it says `NO GOOD`.** A test failed that this commit did not touch and that passed one commit earlier, and both happened twice. Or the code cannot be read or built any more. "Passes again" names the first later commit where none of these tests failed.
+
+**When it says `NO CALL`.** The packages on your computer are those of today. A commit that asks for other packages, or for a newer Node or Python than yours, is not judged. The same goes for a failure in a commit that changed packages, for a new or changed test that fails, for flaky tests, for tests that need the internet or a file that git ignores, for a commit with another test command, and for a commit whose tests take too long. After two that take too long, it does not try the older ones. With `--check` the same command runs everywhere.
+
+**It takes a while.** Every commit runs your tests once, and a break three times or more. It says how much time is left. Commits with the same files are tested once.
+
+**No names.** The record says what happened to the code, and not who did it. It leaves out authors, also from the line that GitHub writes for a merge. The rest of a message is shown as it was written, so read it before you share it.
+
+The exit code is 2 if a commit is `NO GOOD`, otherwise 3 if one is `FAILED BEFORE TOO`, 0 if one is `TOUCHDOWN`, and 4 if there was no call at all. With `--json`, the last line has `verdict` for that, `commits` from old to new, and the sums:
+
+```json
+{"type":"result","verdict":"no_good","reason":null,"check":"npm test","commits":[{"commit":"27c5e13","subject":"Faster discounts","merge":false,"verdict":"no_good","reason":"1 test fails that passed at 9b1d7e0.","passed":11,"failed":["discount"],"repaired_by":"e80b6f4","repaired_after":2}],"touchdowns":3,"no_good":1,"failed_before":1,"no_call":1,"repaired":1,"longest_streak":2,"shallow":false,"notes":[],"sandbox":true,"seconds":31.5,"error":null}
+```
+
+`reason` at the top says why nothing could be tested, for example because there are no tests.
 
 ### In other coding agents
 

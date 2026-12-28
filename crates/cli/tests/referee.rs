@@ -164,3 +164,54 @@ fn ctrl_c_leaves_nothing_behind() {
     b.start(&["--check", "true"]).output().unwrap();
     assert_eq!(b.left(), 0);
 }
+
+#[test]
+fn the_record_of_the_last_commits() {
+    let b = Bed::new("last");
+    let check = "test $(cat a.txt) = 1 || { echo 'FAILED a.py::b'; echo '1 failed in 0.1s'; exit 1; }; echo '1 passed in 0.1s'";
+    b.allow(check);
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.args(["-c", "user.name=Zaphod", "-c", "user.email=z@localhost"]).args(args);
+        assert!(c.current_dir(b.app()).status().unwrap().success());
+    };
+    git(&["commit", "-qam", "second"]);
+    fs::write(b.app().join("a.txt"), "1").unwrap();
+    git(&["commit", "-qam", "third"]);
+    let o = b.start(&["--last", "20", "--check", check]).output().unwrap();
+    let text = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(o.status.code(), Some(2), "{text}");
+    assert!(text.contains("  app, the last 3 commits\n  T x T\n"), "{text}");
+    assert!(text.contains("2 touchdowns, 1 no good (1 repaired). Longest streak: 1"), "{text}");
+    assert!(text.contains("✗ a.py::b") && text.contains(", 1 commit later"), "{text}");
+    let o = b.start(&["--json", "--last=20", "--check", check]).output().unwrap();
+    let text = String::from_utf8(o.stdout).unwrap();
+    let v: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (v["verdict"].as_str(), v["commits"][1]["verdict"].as_str()),
+        (Some("no_good"), Some("no_good"))
+    );
+    assert_eq!(v["commits"][1]["repaired_by"], v["commits"][2]["commit"]);
+    assert_eq!((v["longest_streak"].as_u64(), v["repaired"].as_u64()), (Some(1), Some(1)));
+    assert!(!text.contains("Zaphod") && !text.contains("author"), "{text}");
+    for wrong in
+        [&["--last", "0"][..], &["--last", "x"], &["--last", "999"], &["--last", "2", "--since", "HEAD"]]
+    {
+        let o = b.start(wrong).output().unwrap();
+        assert_eq!(o.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("--last"));
+    }
+    assert_eq!(b.left(), 0);
+    // Stopped in the middle, it leaves no copy either.
+    let slow = format!("touch {}/tmp/there; sleep 60", b.0.display());
+    b.allow(&slow);
+    let mut c = b
+        .start(&["--last", "3", "--check", &slow])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&b.0.join("tmp/there"));
+    unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
+    assert_eq!((c.wait().unwrap().code(), b.left()), (Some(130), 0));
+}
