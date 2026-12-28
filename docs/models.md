@@ -1,5 +1,11 @@
 # Models and providers
 
+You choose who runs the model: OpenAI, Anthropic, Google, OpenRouter, DeepSeek, Groq, Mistral, xAI, your ChatGPT plan, Ollama or LM Studio on your own computer, any server that speaks the OpenAI format, or TensorFactory.
+
+**TensorFactory is our own service.** It is one choice of several, and Touchdown works without it. Two things need its key: `auto`, `fast`, `balanced` and `best`, which pick a model for you, and [media](#media). With any other provider you choose the model yourself.
+
+**What is tested:** only TensorFactory is tested with the real service so far. All others, the ChatGPT sign-in too, are tested against copies of their formats. If one does not work for you, please [tell us](https://github.com/deepvariance/touchdown/issues).
+
 `touchdown models` lists every model with its price. In the app, `/model` switches at any time and keeps the conversation. While the agent works, the new model takes over with your next message.
 
 | Choice | Use it for |
@@ -16,17 +22,21 @@ Any model id works too: `touchdown -m z-ai/glm-5.3`. Part of the name is enough 
 `touchdown login` shows the list: choose one, paste its key, done. The key is checked before it is saved. Inside the app, `/login` does the same without ending your conversation. To skip the list:
 
 ```sh
-touchdown login tensorfactory
 touchdown login openai
 touchdown login anthropic
 touchdown login ollama
+touchdown login tensorfactory
 touchdown login work --url https://models.example.com/v1
 touchdown -m openai:<model>
 ```
 
 For scripts, pipe the key in (`echo "$KEY" | touchdown login openai`) or read it from a file (`--from .env`). `touchdown login --browser` signs in to TensorFactory without a key. `touchdown logout openai` removes a key.
 
-Use `--format anthropic` for servers that speak Anthropic's format. Keys come from `OPENAI_API_KEY` and similar variables, or are stored in `~/.config/touchdown/keys.toml`, readable only by you. Claude subscriptions cannot be used here; use an API key.
+Use `--format anthropic` for servers that speak Anthropic's format. Keys come from variables such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `OPENROUTER_API_KEY`, or are stored in `~/.config/touchdown/keys.toml`, readable only by you. Claude subscriptions cannot be used here; use an API key.
+
+With a key in such a variable you still choose a model once: `touchdown login openai` shows the list and remembers your choice, and `touchdown run -m openai:<model> "task"` names one for a single run.
+
+If your own server wants a key, `touchdown login` asks for it. If it has no list of models, add it with `--url`, as above, and name the model yourself.
 
 Prices of other providers are unknown to Touchdown, so the spending limit cannot cover them unless you give them: `touchdown login openai --input-price 1.25 --output-price 10` (dollars per million tokens).
 
@@ -52,6 +62,8 @@ OLLAMA_CONTEXT_LENGTH=64000 ollama serve
 More room needs more memory. `ollama ps` shows how much a model got. Touchdown asks Ollama (0.10 or newer) for that number and shortens long conversations in time, because Ollama itself drops the oldest part without telling anyone. Choose [a model that can use tools](https://ollama.com/search?c=tools); others cannot edit files.
 
 ## Media
+
+This needs a TensorFactory key.
 
 ```sh
 touchdown image "a paper boat on a wet street" --size 16:9 -o boat.png

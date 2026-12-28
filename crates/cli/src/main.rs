@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use touchdown_brain::Brain;
 use touchdown_core::bench::{self, Runner};
+use touchdown_core::connect::no_model;
 use touchdown_core::session::Session;
 use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
 use touchdown_core::{
@@ -85,6 +86,86 @@ Options for a task
   -V, --version         show the version
 ";
 
+const HELP_REF: &str = "\
+touchdown ref: run this project's tests and give a verdict, whoever wrote the code.
+It needs no model and no key.
+
+  touchdown ref                     find the tests, run them, and compare with the last commit
+  touchdown ref --check \"npm test\"  run this command instead
+  touchdown ref --since main        compare with this commit
+
+Options
+      --check <cmd>     the command that tests this project
+      --since <commit>  compare with this commit
+  -C <folder>           look at another folder
+      --json            one JSON object per line
+  -q, --quiet           only the answer
+
+Verdicts and exit codes
+  0  TOUCHDOWN          all tests pass
+  2  NO GOOD            it broke
+  3  FAILED BEFORE TOO  the same tests failed before the work
+  4  NO CALL            the tests cannot tell
+  1 is an error, and 130 means that you stopped it.
+";
+
+const HELP_LOGIN: &str = "\
+touchdown login: add a model provider or a web search.
+
+  touchdown login                   choose from the list
+  touchdown login <provider>        tensorfactory, chatgpt, openai, anthropic, google, openrouter,
+                                    deepseek, groq, mistral, xai, ollama or lmstudio
+  touchdown login <name> --url <address>
+                                    your own server that speaks the OpenAI format
+  touchdown login <search>          brave, tavily, exa or searxng (with --url)
+  echo \"$KEY\" | touchdown login openai
+                                    for scripts
+
+Options
+      --url <address>       where the server is, such as https://models.example.com/v1
+      --format <name>       openai (default) or anthropic: what the server speaks
+      --from <file>         read the key from a file such as .env
+      --key                 ask for a key, also when the environment has one
+      --browser             sign in to TensorFactory without pasting a key
+      --context <tokens>    how much the models can take
+      --input-price <usd>   price of a million tokens, so that costs can be counted
+      --output-price <usd>
+
+A key is checked before it is saved. `touchdown logout <provider>` removes it.
+";
+
+const COMMANDS: &[&str] = &[
+    "run",
+    "ref",
+    "resume",
+    "undo",
+    "parallel",
+    "login",
+    "logout",
+    "models",
+    "connect",
+    "disconnect",
+    "image",
+    "video",
+    "speak",
+    "music",
+    "transcribe",
+    "plugin",
+    "plugins",
+    "skills",
+    "mcp",
+    "trust",
+    "untrust",
+    "brain",
+    "check",
+    "stats",
+    "config",
+    "doctor",
+    "bench",
+    "acp",
+    "help",
+];
+
 type Res = Result<ExitCode, String>;
 
 fn main() -> ExitCode {
@@ -110,7 +191,12 @@ fn start(raw: Vec<String>) -> Res {
     }
     if a.has("help") || a.words.first().is_some_and(|w| w == "help") {
         // `| head` closing the pipe is not an error worth a crash.
-        let _ = std::io::stdout().write_all(HELP.as_bytes());
+        let text = match a.words.iter().find(|w| *w != "help").map(String::as_str) {
+            Some("ref") => HELP_REF,
+            Some("login" | "connect") => HELP_LOGIN,
+            _ => HELP,
+        };
+        let _ = std::io::stdout().write_all(text.as_bytes());
         return ok();
     }
     if a.has("version") {
@@ -142,42 +228,13 @@ fn start(raw: Vec<String>) -> Res {
     o.model = a.has("model");
 
     let command = a.words.first().cloned().unwrap_or_default();
-    let known = matches!(
-        command.as_str(),
-        "run"
-            | "ref"
-            | "resume"
-            | "undo"
-            | "parallel"
-            | "login"
-            | "logout"
-            | "models"
-            | "connect"
-            | "disconnect"
-            | "image"
-            | "video"
-            | "speak"
-            | "music"
-            | "transcribe"
-            | "plugin"
-            | "plugins"
-            | "skills"
-            | "mcp"
-            | "trust"
-            | "untrust"
-            | "brain"
-            | "check"
-            | "stats"
-            | "config"
-            | "doctor"
-            | "bench"
-            | "acp"
-    );
-    if !known {
+    if !COMMANDS.contains(&command.as_str()) {
         // One bare word is far more likely a mistyped command than a task.
         if a.words.len() == 1 && !command.contains(char::is_whitespace) {
+            let near = args::nearest(&command, COMMANDS)
+                .map_or(String::new(), |c| format!(" Did you mean `touchdown {c}`?"));
             return Err(format!(
-                "There is no command `{command}`. For a task, use quotes: touchdown \"{command} …\". See touchdown help."
+                "There is no command `{command}`.{near} For a task, use quotes: touchdown \"{command} …\". See touchdown help."
             ));
         }
         let first = (!a.words.is_empty()).then(|| a.words.join(" "));
@@ -413,15 +470,13 @@ fn conversation(brain: &Brain, which: &str) -> Result<String, String> {
     }
 }
 
-const NO_PROVIDER: &str = "No model provider yet. Run `touchdown login`, or set TENSORFACTORY_API_KEY.";
-
 /// The first run: choose a provider and paste a key instead of failing.
 fn signed_in(router: &Router) -> Result<(), String> {
     if router.has_model() {
         return Ok(());
     }
     if !std::io::stdin().is_terminal() {
-        return Err(NO_PROVIDER.into());
+        return Err(no_model(router));
     }
     println!();
     let _ = setup::login(router.home(), &Args::default())?;
@@ -522,7 +577,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
     }
     let as_json = a.has("json");
     if as_json && !router.has_model() {
-        return Err(NO_PROVIDER.into());
+        return Err(no_model(&router));
     }
     signed_in(&router)?;
     if let Some(which) = a.get("session") {

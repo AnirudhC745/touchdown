@@ -4,6 +4,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- A key of OpenAI, Anthropic, Google, OpenRouter and others in your shell is no longer overlooked by `touchdown run`. It says which key it found and how to choose a model. `GEMINI_API_KEY` works like `GOOGLE_API_KEY`
+- Adding your own server: if it wants a key, Touchdown asks for it, where it said "Nothing answers". If no models are found at the address, it says so and lets you correct the address
+- A mistyped command such as `touchdown reff` suggests the right one, and `touchdown ref --help` and `touchdown login --help` show only their own help
+- When you leave after a conversation, the line about `touchdown resume` also comes when the price of the model is not known
+- `Ctrl+D` also leaves from a list or a form when nothing is typed
+
 ## 0.9.1 - 2026-12-28
 
 Please update: this fixes an undo that could reset files it should not touch.

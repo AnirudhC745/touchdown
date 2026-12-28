@@ -6,7 +6,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use touchdown_core::config::{Config, Home, project_root};
-use touchdown_core::connect::{self, Connected, PROVIDERS, key_from_env};
+use touchdown_core::connect::{self, Connected, Field, PROVIDERS, key_from_env};
 use touchdown_core::mcp::ServerConfig;
 use touchdown_core::router::{Level, Router};
 use touchdown_core::{account, sandbox, signin};
@@ -203,8 +203,10 @@ fn search(home: &Home, a: &Args, id: &str) -> Res {
 }
 
 fn other(home: &Home, a: &Args, id: &str) -> Res {
-    let (id, url) = if id == "other" && std::io::stdin().is_terminal() {
-        let url = ask("Address, such as https://models.example.com/v1:", false)?;
+    const ADDRESS: &str = "Address, such as https://models.example.com/v1:";
+    let asks = id == "other" && std::io::stdin().is_terminal();
+    let (id, url) = if asks {
+        let url = ask(ADDRESS, false)?;
         (ask("A short name for it:", false)?.to_lowercase(), Some(url))
     } else {
         (id.to_string(), a.get("url").map(String::from))
@@ -222,9 +224,26 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
     conf.context = number("context")?.map(|n| n as u64).or(conf.context);
     conf.input_price = number("input-price")?.or(conf.input_price);
     conf.output_price = number("output-price")?.or(conf.output_price);
-    let key = if connect::is_local(&conf.base_url) { None } else { Some(read_key(a, &id)?) };
-    let save = key.as_ref().is_some_and(|k| k.1);
-    let c = connect::provider(&router, &id, conf, key.as_ref().map(|k| &k.0), save)?;
+    let mut key = if connect::is_local(&conf.base_url) { None } else { Some(read_key(a, &id)?) };
+    let c = loop {
+        let (k, save) = (key.as_ref().map(|k| &k.0), key.as_ref().is_some_and(|k| k.1));
+        // Whoever gives the address on the command line may know a server without a list.
+        match connect::provider(&router, &id, conf.clone(), k, save, a.get("url").is_some()) {
+            Ok(c) => break c,
+            Err(e) if e.again == [Field::Key] => {
+                eprintln!("{}", clean(&e.words));
+                key = Some(read_key(a, &id)?);
+            }
+            Err(e) if asks && !e.again.is_empty() => {
+                eprintln!("{}", red(&clean(&e.words)));
+                conf.base_url = connect::settings(&router, &id, Some(&ask(ADDRESS, false)?))?.base_url;
+                if key.is_none() && !connect::is_local(&conf.base_url) {
+                    key = Some(read_key(a, &id)?);
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     report(&c);
     first_model(home, &id, &c)
 }

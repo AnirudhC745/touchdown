@@ -135,7 +135,7 @@ A scripted model, median of three runs. Memory is the physical footprint that ma
 
 | | Limit | Measured |
 |---|---|---|
-| Program | 15 MB | 7.4 MB |
+| Program | 15 MB | 8.3 MB (Linux: up to 11.3 MB) |
 | Memory, waiting, as `ps` counts it | | 7 MB |
 | Start until the first screen | | 7 ms |
 | Key press until visible | 10 ms | 0.10 ms (99th percentile 0.18 ms) |
