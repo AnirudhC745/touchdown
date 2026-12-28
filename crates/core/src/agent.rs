@@ -6,6 +6,7 @@ use crate::hooks::{self, Hooks};
 use crate::look::{Look, Looker, Seen, Span};
 use crate::parallel::Place;
 use crate::pictures::is_name;
+use crate::programs::Programs;
 use crate::redact::Redactor;
 use crate::results::Check;
 use crate::router::{Level, Router, Target};
@@ -55,6 +56,8 @@ pub struct Options {
     pub steps: usize,
     /// Set for a helper: what it takes over from the agent that started it.
     pub from: Option<Lead>,
+    /// Holds the programs that stay after their command. Set only where the user sees and can stop them.
+    pub programs: Option<Arc<Programs>>,
 }
 
 /// A helper works by the rules of the agent that started it, although it sees another folder.
@@ -86,6 +89,7 @@ impl Options {
             sandbox: sandbox::available(),
             steps: MAX_STEPS,
             from: None,
+            programs: None,
         }
     }
 }
@@ -191,7 +195,7 @@ struct Looked {
 /// Stands for the user's request in the list of turns when there was none.
 pub(crate) const WENT_ON: &str = "(went on)";
 
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     use std::hash::{BuildHasher, Hasher, RandomState};
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
@@ -232,6 +236,9 @@ fn ran_out(m: &Message) -> String {
         _ => "(Your answer reached the length limit. Continue where you stopped.)".into(),
     }
 }
+
+/// How many answers in a row may call tools without a word.
+const WORDLESS: usize = 5;
 
 const FINISH_UP: &str = "(Automatic, not written by the user.) The spending limit is nearly reached. Start nothing new. Bring what you are working on to a state that works, take back anything half done, and finish with a short answer that says what is done and what is still open.";
 
@@ -404,6 +411,7 @@ impl Agent {
             media,
             hooks,
             rules,
+            programs: o.programs,
         })?;
         let ids: Vec<String> = match o.resume {
             Some(_) => session.known(tools.brain.lock().unwrap().dir()).into_iter().map(|p| p.id).collect(),
@@ -738,6 +746,7 @@ impl Agent {
             text += &prompt::skill_note(&new);
             self.told.extend(new.into_iter().map(|s| s.name));
         }
+        text += &self.news();
         let words = self.tools.redactor.clean(input);
         let id = self.session.turn(&words);
         self.asked.push(words);
@@ -880,6 +889,7 @@ impl Agent {
         let mut circles = Circles::default();
         let mut silent = 0;
         let mut looks = 0;
+        let mut wordless = 0;
         for _ in 0..self.max_steps {
             self.tools.cancel.check()?;
             self.read_inbox();
@@ -1010,7 +1020,15 @@ impl Agent {
             let sees = target.info.sees_images;
             let mut images = vec![];
             let mut stuck = 0;
-            for (call, done) in calls.iter().zip(results) {
+            let mut note = self.news();
+            let said = matches!(&reply.message, Message::Assistant { text, .. } if !text.trim().is_empty());
+            wordless = if said { 0 } else { wordless + 1 };
+            if wordless >= WORDLESS {
+                wordless = 0;
+                note += &format!("{}{}", prompt::NOTE, prompt::SAY_SOMETHING);
+            }
+            let last = calls.len() - 1;
+            for (i, (call, done)) in calls.iter().zip(results).enumerate() {
                 // Tests that pass say the same each time, and that is progress.
                 if !(done.ok && crate::results::read(true, &done.text).passed.is_some()) {
                     circles.saw(&call.name, &done.text);
@@ -1028,6 +1046,10 @@ impl Agent {
                     text += " This model cannot see images.";
                 } else {
                     images.extend(done.images);
+                }
+                // At the end of a new message, so that everything before it stays in the provider's cache.
+                if i == last {
+                    text += &note;
                 }
                 self.push(Message::Tool { id: call.id.clone(), name: call.name.clone(), text });
             }
@@ -1194,18 +1216,28 @@ impl Agent {
         true
     }
 
+    /// What became of programs that stay, as a note for the model.
+    fn news(&self) -> String {
+        let news = self.tools.programs.as_ref().map(|p| p.news()).unwrap_or_default();
+        self.tools.redactor.clean(&news)
+    }
+
     fn read_inbox(&mut self) {
         let typed: Vec<String> = self.inbox.lock().unwrap().drain(..).collect();
         if let Some(l) = self.look.as_mut().filter(|_| !typed.is_empty()) {
             l.more = true;
         }
-        for t in typed {
+        let count = typed.len();
+        for (i, t) in typed.into_iter().enumerate() {
             self.ui().event(Event::Steered(t.clone()));
             *self.tools.request.lock().unwrap() += &format!("\n{t}");
             let words = self.tools.redactor.clean(&t);
             self.session.added(&words);
             self.asked.push(words);
-            let (text, images) = self.attach(&t);
+            let (mut text, images) = self.attach(&t);
+            if i + 1 == count {
+                text += &format!("{}{}", prompt::NOTE, prompt::ANSWER_FIRST);
+            }
             self.push(Message::User { text: self.tools.redactor.clean(&text), images });
         }
     }

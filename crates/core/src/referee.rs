@@ -327,6 +327,7 @@ impl Game {
             base: self.root.clone(),
             boxed: self.boxed,
             outside: false,
+            programs: None,
         })
     }
 

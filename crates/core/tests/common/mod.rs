@@ -204,3 +204,23 @@ pub fn serve_with(
     });
     (url, seen)
 }
+
+/// Whether this program runs. One that ended but was not waited for yet does not.
+pub fn there(pid: &str) -> bool {
+    let o = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
+}
+
+/// Waits until it does not run any more.
+pub fn gone(pid: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while there(pid) {
+        assert!(std::time::Instant::now() < end, "{pid} still runs");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// What the shell tool says about a program that stays.
+pub fn pid_of(result: &str) -> String {
+    result.split("(pid ").nth(1).unwrap().split(')').next().unwrap().to_string()
+}

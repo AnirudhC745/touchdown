@@ -6,6 +6,7 @@ use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
 use crate::edit::{loose_replace, not_found, places};
 use crate::hooks::Hooks;
+use crate::programs::{Programs, Started};
 use crate::redact::{Redactor, is_secret_file, secret_env};
 use crate::referee::no_pytest;
 use crate::results::{Check, Checked};
@@ -48,6 +49,9 @@ struct Wrote {
 
 /// What the model hears when the user refuses without a reason.
 pub const SAID_NO: &str = "The user said no. Do not try this another way.";
+
+/// Where nobody would see a program that goes on.
+const NOTHING_STAYS: &str = "Nothing can stay open here. To try something, start it and test it within one command. If the user wants to use it, name the command that starts it";
 
 pub struct Tools {
     pub root: PathBuf,
@@ -120,6 +124,8 @@ pub struct Tools {
     pub(crate) open_check: Mutex<Option<bool>>,
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
+    /// Where programs can stay after the command. `None` where nobody would see them.
+    pub programs: Option<Arc<Programs>>,
     pub(crate) next_id: AtomicU64,
 }
 
@@ -212,6 +218,7 @@ pub fn specs(
     servers: &[mcp::Server],
     plugins: &[plugins::Plugin],
     helper: bool,
+    keep: bool,
 ) -> Vec<ToolSpec> {
     let tool = |name: &str, description: &str, props: Value, required: &[&str]| ToolSpec {
         name: name.into(),
@@ -277,6 +284,22 @@ pub fn specs(
             &["url"],
         ),
     ];
+    if keep {
+        let shell = v.iter_mut().find(|t| t.name == "shell").unwrap();
+        shell.description += " To start an app or a server that stays open for the user, set `keep`.";
+        shell.schema["properties"]["keep"] = b(
+            "Start a program that goes on after this call, such as an app the user wants to try or a dev server. Give only the command that starts the program itself, without &, nohup or `open`. Returns after a few seconds with its first output, or with the error if it ended",
+        );
+        shell.schema["properties"]["outside"] = b(
+            "Only with keep: run it outside the sandbox, with the internet. The user is asked. For what cannot work inside, such as a desktop app that keeps its data in the user's home folder",
+        );
+        v.push(tool(
+            "stop_program",
+            "Stop a program that was started with keep.",
+            json!({"id": n("Its number")}),
+            &["id"],
+        ));
+    }
     if search {
         v.push(tool(
             "search_web",
@@ -362,6 +385,7 @@ pub struct Setup {
     pub base: PathBuf,
     pub boxed: bool,
     pub outside: bool,
+    pub programs: Option<Arc<Programs>>,
 }
 
 /// Tools whose answers were written by people the user may not know.
@@ -395,6 +419,7 @@ impl Tools {
                 &s.servers,
                 &s.plugins,
                 s.lead.is_some(),
+                s.programs.is_some(),
             ),
             root: s.root,
             brain: Mutex::new(s.brain),
@@ -438,6 +463,7 @@ impl Tools {
             boxed: s.boxed,
             open_check: Default::default(),
             outside: s.outside.into(),
+            programs: s.programs,
             next_id: AtomicU64::new(1),
         })
     }
@@ -492,7 +518,7 @@ impl Tools {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let o = self.execute(id, &line, How { boxed: true, ..How::default() }, 30).ok()?;
+        let o = self.execute(id, &line, How { boxed: true, ..How::default() }, 30, None).ok()?;
         if o.timed_out {
             return None;
         }
@@ -654,7 +680,9 @@ impl Tools {
             "read_file" => format!("Read {}", s("path")),
             "edit_file" => format!("Edit {}", s("path")),
             "write_file" => format!("Write {}", s("path")),
+            "shell" if truthy(a, "keep") => format!("Start {}", one_line(s("command"), 200)),
             "shell" => format!("Run {}", one_line(s("command"), 200)),
+            "stop_program" => format!("Stop program {}", number(a, "id").unwrap_or(0)),
             "search" => format!("Search {}", one_line(s("pattern"), 80)),
             "list_files" => format!(
                 "List {}",
@@ -699,6 +727,7 @@ impl Tools {
             "edit_file" => self.edit(a),
             "write_file" => self.write(a),
             "shell" => self.shell(id, a),
+            "stop_program" => self.stop_program(a),
             "search" => self.search(a),
             "list_files" => self.list(a),
             "find_symbol" => {
@@ -926,7 +955,10 @@ impl Tools {
                     None,
                 )?;
             }
-        } else if !inside && !self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder)) {
+        } else if !inside
+            && !self.skills.read().unwrap().iter().any(|s| full.starts_with(&s.folder))
+            && !self.programs.as_ref().is_some_and(|p| p.wrote(&full))
+        {
             let dir = full.parent().unwrap_or(&full).display().to_string();
             self.judge(
                 &format!("read {}", full.display()),
@@ -1261,6 +1293,14 @@ impl Tools {
 
     fn shell(&self, id: u64, a: &Value) -> Result<Out> {
         let line = text_arg(a, "command")?;
+        let keep = truthy(a, "keep");
+        let outside = keep && truthy(a, "outside");
+        if keep {
+            if self.mode() == Mode::Plan {
+                return Err("Plan mode is on: nothing may be started.".into());
+            }
+            self.programs.as_ref().ok_or(NOTHING_STAYS)?.room()?;
+        }
         let mut verdict = safety::classify(line, &self.root);
         let boxed = self.boxed;
         if verdict == Verdict::Allow && truthy(a, "network") {
@@ -1270,6 +1310,13 @@ impl Tools {
             verdict =
                 Verdict::Check { why: "this computer has no sandbox to run it in".into(), network: true };
         }
+        if outside && !matches!(verdict, Verdict::Deny(_)) {
+            let why = match &verdict {
+                Verdict::Ask(why) | Verdict::Check { why, .. } => format!("{why}; "),
+                _ => String::new(),
+            };
+            verdict = Verdict::Ask(format!("{why}it goes on until you stop it"));
+        }
         if self.mode() == Mode::Plan && (verdict != Verdict::Allow || safety::writes_files(line)) {
             return Err("Plan mode is on: only commands that read are allowed.".into());
         }
@@ -1277,9 +1324,9 @@ impl Tools {
         if let Decision::Block(r) = &rule {
             return Err(format!("The user's rule `{r}` blocks this command. Do not work around it."));
         }
-        // A rule never covers internet access that only the model asked for.
+        // A rule never covers internet access, or leaving the sandbox, that only the model asked for.
         let asked_net = truthy(a, "network") && safety::classify(line, &self.root) == Verdict::Allow;
-        let ruled = rule == Decision::Allow && !asked_net;
+        let ruled = rule == Decision::Allow && !asked_net && !outside;
         // Exactly this command: `curl` to one address says nothing about another.
         let key = line.trim().to_string();
         let git = safety::only_git(line);
@@ -1294,7 +1341,7 @@ impl Tools {
                         None,
                     )?;
                 }
-                How { network: true, keys: true, ..How::default() }
+                How { network: true, keys: !outside, ..How::default() }
             }
             Verdict::Check { network, .. } if ruled => How { boxed, network, git, keys: false },
             Verdict::Check { why, network } => {
@@ -1305,8 +1352,12 @@ impl Tools {
                 How { boxed, network, git, keys: false }
             }
             Verdict::Allow => {
-                if self.mode() == Mode::Ask && safety::writes_files(line) && !ruled {
-                    self.ask("Run this command?", line, "this changes files", Some(key))?;
+                if self.mode() == Mode::Ask && !ruled {
+                    if keep {
+                        self.ask("Run this command?", line, "it goes on until you stop it", None)?;
+                    } else if safety::writes_files(line) {
+                        self.ask("Run this command?", line, "this changes files", Some(key))?;
+                    }
                 }
                 How { boxed: true, git, ..How::default() }
             }
@@ -1314,8 +1365,17 @@ impl Tools {
         if let Decision::Ask(r) = rule {
             self.ask("Run this command?", line, &format!("your rule `{r}` asks for this"), None)?;
         }
+        if keep {
+            return self.start_program(line, how);
+        }
         let secs = number(a, "timeout").unwrap_or(120).clamp(1, 1200);
-        let o = self.execute(id, line, how, secs)?;
+        // In the sandbox on Linux only somebody inside can see what a command leaves behind.
+        let mark = (how.boxed && cfg!(target_os = "linux"))
+            .then(|| format!("touchdown-left-{}", crate::agent::random_name()));
+        let mut o = self.execute(id, line, how, secs, mark.as_deref())?;
+        if let Some(m) = &mark {
+            o.take_report(m);
+        }
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
@@ -1335,7 +1395,7 @@ impl Tools {
         }
         let mut text = shell::plain(&o.text);
         let took = format!("{:.1}s", o.took.as_secs_f64());
-        let summary = match o.code {
+        let mut summary = match o.code {
             Some(0) => took,
             Some(c) => {
                 text += &format!("\n(exit code {c})");
@@ -1360,12 +1420,102 @@ impl Tools {
         if text.trim().is_empty() {
             text = "(no output)".into();
         }
+        let left = shell::names(&o.left, line);
+        if !left.is_empty() {
+            let more = left.len().saturating_sub(5);
+            let mut list = left[..left.len() - more].join("`, `");
+            if more > 0 {
+                list += &format!("` and {more} more, `");
+            }
+            let instead = match self.programs {
+                Some(_) => {
+                    "To start something that stays open for the user, call shell with `keep` set to true and only the command that starts it"
+                }
+                None => NOTHING_STAYS,
+            };
+            // Models take it for a crash otherwise, and look for a mistake that is not there.
+            text += &format!(
+                "\n(Touchdown ended what was still running when the command was over: `{list}`. It did not crash, and it does not run any more. nohup, disown and & do not change that. {instead}.)"
+            );
+            summary += ", ended what it left running";
+        }
         out(middle_cut(&self.redactor.clean(&text), MAX_OUTPUT), summary)
     }
 
-    fn execute(&self, id: u64, line: &str, how: How, secs: u64) -> Result<shell::Output> {
+    /// Starts a program that stays after this call.
+    fn start_program(&self, line: &str, how: How) -> Result<Out> {
+        let programs = self.programs.as_ref().ok_or(NOTHING_STAYS)?;
+        let cmd = self.command(line, how, None)?;
+        let clean = |s: &str| self.redactor.clean(s);
+        let limits = match how {
+            How { boxed: false, .. } => "It runs outside the sandbox.",
+            How { network: true, .. } => {
+                "It runs in the sandbox: it can write only inside the project and temporary folders."
+            }
+            _ if cfg!(target_os = "linux") => {
+                "It runs in the sandbox: it can write only inside the project and temporary folders, and has no internet. Nothing outside can reach its ports either, not even the user's browser; that needs network set to true."
+            }
+            _ => {
+                "It runs in the sandbox: it can write only inside the project and temporary folders, and reaches only this computer, not the internet."
+            }
+        };
+        let limits = match how.boxed {
+            true => format!(
+                "{limits} Tell the user what will not work because of that, such as saved settings of a desktop app. If it needs more, start it with `outside` set to true; the user is then asked."
+            ),
+            false => limits.into(),
+        };
+        match programs.start(cmd, &clean(line), &self.cancel, &self.ui)? {
+            Started::Runs { id, pid, log, said } => out(
+                middle_cut(
+                    &clean(&format!(
+                        "Program {id} runs (pid {pid}) and stays after this call: until it ends by itself, you stop it with stop_program, the user types /stop, or Touchdown is closed. You are told when it ends. All its output goes to {}, which you can read.\n{limits}\nIts first output:\n{said}",
+                        log.display()
+                    )),
+                    MAX_OUTPUT,
+                ),
+                format!("runs as program {id}, /stop ends it"),
+            ),
+            Started::Ended { how, said } => {
+                let mut text = format!("It ended at once ({how}), so nothing is running.");
+                if how == "exit code 0" {
+                    text += " If it only handed over to another program, as `open` does, start that program itself.";
+                }
+                Err(middle_cut(&clean(&format!("{text} {limits}\nIts output:\n{said}")), MAX_OUTPUT))
+            }
+        }
+    }
+
+    fn stop_program(&self, a: &Value) -> Result<Out> {
+        let programs = self.programs.as_ref().ok_or(NOTHING_STAYS)?;
+        let id = number(a, "id").ok_or("`id` is missing")? as usize;
+        if programs.stop(Some(id)).is_empty() {
+            return Err(match programs.list() {
+                l if l.is_empty() => "no program is running".into(),
+                l => format!("there is no program {id}. These are running:\n{}", l.join("\n")),
+            });
+        }
+        out(format!("Program {id} is stopped."), "stopped")
+    }
+
+    fn execute(&self, id: u64, line: &str, how: How, secs: u64, mark: Option<&str>) -> Result<shell::Output> {
+        let cmd = self.command(line, how, mark)?;
+        shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
+            self.ui.event(Event::ToolProgress {
+                id,
+                text: self.redactor.clean(&one_line(&shell::plain(l), 120)),
+            })
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// With a `mark`, the output ends with a report of what the command leaves behind.
+    fn command(&self, line: &str, how: How, mark: Option<&str>) -> Result<Command> {
         let sh = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
-        let argv = [sh.to_string(), "-c".into(), line.to_string()];
+        let mut argv = vec![sh.to_string(), "-c".into(), line.to_string()];
+        if let Some(m) = mark {
+            argv = shell::looking_around(&argv, m);
+        }
         let mut cmd = match how.boxed {
             true => {
                 let mut limits = Limits::project(&self.root, how.network, how.git);
@@ -1421,13 +1571,7 @@ impl Tools {
             // The coverage tool nyc wants to write in the home folder, which is closed.
             cmd.env("SPAWN_WRAP_SHIM_ROOT", "/tmp");
         }
-        shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
-            self.ui.event(Event::ToolProgress {
-                id,
-                text: self.redactor.clean(&one_line(&shell::plain(l), 120)),
-            })
-        })
-        .map_err(|e| e.to_string())
+        Ok(cmd)
     }
 
     /// Reports a finished run of the project's check, and keeps it for the next start.
@@ -1600,7 +1744,7 @@ impl Tools {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
         let run = |line: &str| {
             let how = How { boxed: self.boxed, ..How::default() };
-            self.execute(id, line, how, (minutes * 60.0).ceil() as u64)
+            self.execute(id, line, how, (minutes * 60.0).ceil() as u64, None)
         };
         let mut took = Duration::ZERO;
         let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
