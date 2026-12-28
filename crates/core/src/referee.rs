@@ -303,7 +303,7 @@ impl Game {
     }
 
     fn run(&self, root: &Path, notes: &Path, line: &str) -> Result<Option<Run>> {
-        let mut tools = self.tools(root, notes, line)?;
+        let mut tools = self.tools(root, notes, &in_turn(line))?;
         tools.apart = root != self.root;
         let Some(check) = tools.run_check() else { return Ok(None) };
         let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();
@@ -494,7 +494,7 @@ impl Game {
         let line = to_the_end(&self.line);
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
-        let mut same = self.in_copy(place, &dir, &line)?;
+        let same = self.in_copy(place, &dir, &line)?;
         if same.check.ok {
             return Ok(Before::OnlyHere);
         }
@@ -504,17 +504,12 @@ impl Game {
         {
             let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
             // Test programs that run side by side can write into each other's lines. Then no name is
-            // given, but the count still says whether it is the same.
+            // given, but the count still says whether it is the same. Only the copies are compared.
             let count = |r: &Run| r.counts.broken.filter(|n| *n > 0);
-            if count(now).is_some() && count(now) == count(&same) {
-                if same.check.failed.is_empty() {
-                    same.check.failed = now.check.failed.clone();
-                } else if now.check.failed.is_empty() {
-                    now.check.failed = same.check.failed.clone();
-                }
-            }
+            let nameless = now.check.failed.is_empty() || same.check.failed.is_empty();
+            let alike = nameless && count(now).is_some() && count(now) == count(&same);
             let (here, there) = (set(now), set(&same));
-            if here != there && !(line != self.line && here.is_subset(&there)) {
+            if here != there && !alike && !(line != self.line && here.is_subset(&there)) {
                 return unknown("the tests behave differently in a clean copy of your project");
             }
         }
@@ -546,7 +541,9 @@ impl Game {
         let stops = steps_after(&line, &self.root);
         let known = |f: &String| failed.contains(f);
         let reached = !stops || !old.check.failed.is_empty() && old.check.failed.iter().all(known);
+        let lost = same.counts.lost || old.counts.lost;
         let more = match (same.counts.broken, old.counts.broken) {
+            _ if lost => None,
             (Some(a), Some(b)) if a > b && !old.counts.early && !old.counts.cut && reached => {
                 Some(Before::Worse(format!("only {b} failed")))
             }
@@ -733,6 +730,16 @@ impl Game {
         }
         let r = self.in_copy(place, dir, &line)?;
         Ok(r.check.ok && r.counts.flaky.is_empty() && r.counts.passed == Some(tests.len() as u32))
+    }
+}
+
+/// .NET can test a project for several versions at once, and then they write into each other's lines.
+fn in_turn(line: &str) -> String {
+    static NET: OnceLock<Regex> = OnceLock::new();
+    let net = NET.get_or_init(|| Regex::new(r"(^|[;&|(]\s*)dotnet test( |$)").expect("built-in pattern"));
+    match line.contains("TestTfmsInParallel") {
+        true => line.into(),
+        false => net.replace_all(line, "${1}dotnet test -p:TestTfmsInParallel=false${2}").into_owned(),
     }
 }
 
@@ -1996,6 +2003,18 @@ mod tests {
             ("pip install pytest && make test", "pip install pytest && make test"),
         ] {
             assert_eq!(to_the_end(line), want);
+        }
+    }
+
+    #[test]
+    fn tests_versions_of_dotnet_in_turn() {
+        for (line, want) in [
+            ("dotnet test", "dotnet test -p:TestTfmsInParallel=false"),
+            ("cd a && dotnet test b.csproj", "cd a && dotnet test -p:TestTfmsInParallel=false b.csproj"),
+            ("dotnet test -p:TestTfmsInParallel=true", "dotnet test -p:TestTfmsInParallel=true"),
+            ("dotnet tests.dll", "dotnet tests.dll"),
+        ] {
+            assert_eq!(in_turn(line), want);
         }
     }
 

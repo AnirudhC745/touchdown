@@ -19,7 +19,7 @@ The ref: every wrong "all is well" that we know of is corrected. Please update i
 - The ref can say FAILED BEFORE TOO in Maven, Gradle, .NET and Swift projects: folders that the test command builds again, such as `target`, no longer stand in the way
 - When a Pytest file does not load, pytest runs no other test. The ref now asks it to go on, and where it cannot, it no longer says FAILED BEFORE TOO
 - When no test passes, now or at the commit, the ref says NO CALL: such tests cannot show what changed
-- .NET tests for several versions at once can write into each other's lines. The ref no longer gives up when a name gets lost that way
+- .NET projects that test several versions at once are tested one version after the other, because the versions write into each other's lines. When a name still gets lost, the ref no longer gives up, and accuses nobody because of it
 - If `make test` passes but `CMakeLists.txt` has tests that it may leave out, the ref says NO CALL and how to include them
 - To compare with the commit, Composer's `vendor`, Mix's `deps` and ignored `Gemfile.lock`, `composer.lock`, `mix.lock` and `Package.resolved` come along
 

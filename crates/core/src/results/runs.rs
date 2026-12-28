@@ -261,6 +261,8 @@ fn dotnet(lines: &[&str]) -> Option<Runs> {
     let mut failed = names(re!(r"^  Failed (\S.*) \[[^\[\]]+\]$"), lines);
     // Some tools leave out the class, and then two tests can have the same name.
     failed.retain(|n| n.split('(').next().is_some_and(|n| n.contains('.')));
+    // Two test programs that run at once can write into each other's lines.
+    failed.retain(|n| !n.contains("[xUnit.net ") && !n.contains("[FAIL]"));
     Some(Runs { passed, skipped, broken, failed, places: vec![] })
 }
 
@@ -632,6 +634,11 @@ Failed!  - Failed:     1, Passed:   929, Skipped:     0, Total:   930, Duration:
         let name = "GuardClauses.UnitTests.GuardAgainstNegativeOrZero.ThrowsGivenZeroIntValue";
         reads(text, 1858, 2, 0, &[name, &format!("{name} (time 2)")]);
         all_or_none(text, &format!("  Failed {name} [< 1 ms]\n"));
+        // A line of the other program inside this one is no name.
+        let mixed = text.replacen("  Failed G", "  Failed [xUnit.net 00:00:00.92]     A.B [FAIL]G", 1);
+        let c = read(false, &mixed);
+        assert!(c.failed.is_empty() && c.lost, "{:?}", c.failed);
+        assert!(!read(false, text).lost);
         // Without its class, a name can stand for two tests.
         assert!(
             read(false, &text.replace("GuardClauses.UnitTests.GuardAgainstNegativeOrZero.", ""))

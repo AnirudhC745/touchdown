@@ -1090,13 +1090,25 @@ fn a_name_lost_in_mixed_output_hides_no_new_failure() {
                  if [ -e whole ]; then echo '  Failed A.B.X [1 ms]'; else echo '  Failed [xUnit] A.B.X'; fi\n\
                  echo '  Failed A.B.Y [1 ms]'\n\
                  echo 'Failed!  - Failed: 2, Passed: 1, Skipped: 0, Total: 3, Duration: 1 s'\nexit 1\n";
-    for (whole, names) in [(true, 2), (false, 0)] {
+    for whole in [true, false] {
         let b = bed(&[("check.sh", check), (".gitignore", "whole\n"), ("code", "good\n")]);
         put(&b, "code", "bad\n");
         if whole {
             put(&b, "whole", "");
         }
         let v = judge(&b, "sh check.sh");
-        assert_eq!((v.call, v.passed_before, v.failed.len()), (Call::NoGood, Some(true), names), "{v:?}");
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
     }
+}
+
+#[test]
+fn a_count_from_broken_output_accuses_nobody() {
+    // At the commit the summary of one of two versions got lost, so half of the failures seem to be new.
+    let sum =
+        |n: u32| format!("echo 'Failed!  - Failed: {n}, Passed: 5, Skipped: 0, Total: 9, Duration: 1 s'\n");
+    let names = "echo '  Failed A.B.X [1 ms]'\necho '  Failed A.B.Y [1 ms]'\n";
+    let b = bed(&[("check.sh", &format!("{names}{}exit 1\n", sum(1)))]);
+    put(&b, "check.sh", &format!("{names}{}exit 1\n", sum(2)));
+    let v = judge(&b, "sh check.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
 }

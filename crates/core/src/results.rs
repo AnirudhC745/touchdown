@@ -33,6 +33,9 @@ pub struct Checked {
     /// all: nothing stopped early, and there are as many as the test tool counts.
     #[serde(skip)]
     pub each: Option<Vec<String>>,
+    /// The names do not add up to the count, so a part of the output is broken and the count may be too.
+    #[serde(skip)]
+    pub lost: bool,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
@@ -389,6 +392,7 @@ pub fn read(ok: bool, text: &str) -> Checked {
     };
     let (passed, skipped) = (sum(passed(text), |r| r.passed), sum(skipped(text), |r| r.skipped));
     let (mut names, mut spots, mut count, mut all) = (vec![], vec![], None, None);
+    let lost = runs.iter().any(|r| !r.failed.is_empty() && !r.complete());
     if !ok {
         let others = broken(text);
         count = sum(others, |r| r.broken);
@@ -418,6 +422,7 @@ pub fn read(ok: bool, text: &str) -> Checked {
         places: spots,
         broken: count,
         early: !ok && stopped_early(text),
+        lost: !ok && lost,
         each: all,
         time: crate::session::now(),
         ..Checked::default()
