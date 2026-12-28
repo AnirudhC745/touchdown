@@ -4065,6 +4065,7 @@ mod tests {
         b.app.leave();
         b.app.wait_for_the_end(&b.rx);
         assert!(!lock.exists());
+        std::fs::remove_dir_all(&b.dir).unwrap();
     }
 
     #[test]
