@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Stop works at once in very large projects, and a plain answer no longer waits for the first save
 - "Keep trying" and `/continue` run the check again, so work that still fails is never called done
 - After an undo the panel no longer shows the old test result
+- If Touchdown is killed or the power goes in the middle of the work, the next start offers to take back what it had changed. Changes that may be yours are only shown
+- A conversation that is open in two windows says so, and neither window can drop what the other one said
+- `/model` works while the agent does: the new model takes over with your next message
+- `touchdown run` and `touchdown parallel` clean up when another program asks them to end, as on Ctrl+C
 
 ## 0.8.0 - 2026-12-28
 
