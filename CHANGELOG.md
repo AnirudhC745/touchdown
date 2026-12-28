@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Long conversations: files and output that the model has just asked for are no longer cut before it sees them, unless they do not fit at all. Models with little room write a summary more often for that
+- Your first requests, and what you typed while Touchdown worked, survive when a long conversation is shortened, also after `/resume`
+- After `/rewind` or `/undo`, summaries no longer name changes that were taken back
+- `/model` right after sending a message no longer changes the work that has just begun
+
 ## 0.9.0 - 2026-12-28
 
 Your work is better protected when something goes wrong: a crash, a closed window or a second one in the same project.

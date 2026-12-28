@@ -620,6 +620,13 @@ impl Checkpoints {
         Ok(files)
     }
 
+    /// The files that are not as they were before the first of these turns.
+    pub(crate) fn still_changed(&self, ids: &[String]) -> Vec<String> {
+        let first = self.turns().into_iter().find(|t| !t.id.is_empty() && ids.contains(&t.id));
+        let changed = first.and_then(|t| self.changed(&t.before, &self.save().ok()?).ok());
+        changed.unwrap_or_default().into_iter().map(|c| c.1).collect()
+    }
+
     /// Puts files back to how they were before the first of `turns` (oldest first) that changed them.
     /// All or nothing: one file that somebody else edited in between stops everything.
     fn take_back(&self, turns: &[Turn], now: &str) -> Result<Vec<String>> {

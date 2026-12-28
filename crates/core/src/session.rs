@@ -30,6 +30,12 @@ enum Line {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// What the user added while the agent worked. It is a message too; this keeps the words.
+    Added {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// The conversation was shortened; it now starts with these.
     Reset {
         messages: Vec<Message>,
@@ -78,6 +84,8 @@ struct Replay {
     said: Vec<Said>,
     /// With the window that asked, and how many messages there were.
     points: Vec<(Point, String, usize)>,
+    /// All that the user wrote, in the same way.
+    words: Vec<(String, String, usize)>,
     /// How many messages there were in all, and how many when each window opened the conversation.
     count: usize,
     opened: HashMap<String, usize>,
@@ -111,9 +119,10 @@ impl Replay {
             let mut n = 0;
             left.retain(|l| {
                 let stays = match l {
-                    Line::Message { by: b, .. } | Line::Reset { by: b, .. } | Line::Turn { by: b, .. } => {
-                        b != by && opened.is_none_or(|o| n > o)
-                    }
+                    Line::Message { by: b, .. }
+                    | Line::Reset { by: b, .. }
+                    | Line::Turn { by: b, .. }
+                    | Line::Added { by: b, .. } => b != by && opened.is_none_or(|o| n > o),
                     Line::Also { .. } | Line::Again => true,
                     _ => false,
                 };
@@ -134,8 +143,12 @@ impl Replay {
             Line::Message { message, by } => self.say(message, &self.window(by)),
             Line::Turn { id, text, by } => {
                 let (window, at) = (self.window(by), self.count);
+                if text != WENT_ON {
+                    self.words.push((text.clone(), window.clone(), at));
+                }
                 self.points.push((Point { id: id.clone(), text: text.clone() }, window, at));
             }
+            Line::Added { text, by } => self.words.push((text.clone(), self.window(by), self.count)),
             // What another window said since this one opened is not in its summary, so it stays.
             Line::Reset { messages, by } => {
                 let w = self.window(by);
@@ -284,6 +297,11 @@ impl Session {
         self.by.is_some()
     }
 
+    /// Notes what the user wrote in the middle of a turn.
+    pub(crate) fn added(&mut self, text: &str) {
+        self.write(&Line::Added { text: text.into(), by: self.by.clone() });
+    }
+
     /// Marks where a request begins and returns its id.
     pub fn turn(&mut self, text: &str) -> String {
         let id = new_name();
@@ -314,6 +332,14 @@ impl Session {
         let Ok(r) = text(brain, &self.id).map(|t| Replay::read(&t)) else { return vec![] };
         let me = r.window(&self.by);
         r.points.iter().filter(|(_, w, at)| r.knows(Some(&me), w, *at)).map(|p| p.0.clone()).collect()
+    }
+
+    /// All that the user wrote and this window knows, oldest first.
+    pub(crate) fn words(&self, brain: &Path) -> Vec<String> {
+        let Ok(r) = text(brain, &self.id).map(|t| Replay::read(&t)) else { return vec![] };
+        let me = r.window(&self.by);
+        let known = r.words.iter().filter(|(_, w, at)| r.knows(Some(&me), w, *at));
+        known.map(|p| p.0.clone()).collect()
     }
 
     /// For the same window, which opens the conversation once more.
