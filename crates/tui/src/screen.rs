@@ -298,8 +298,14 @@ impl<W: Write> Screen<W> {
         let _ = self.out.flush();
     }
 
+    /// Sends everything with the next `draw`, whatever the terminal shows now.
+    pub fn again(&mut self) {
+        self.frame.clear();
+    }
+
     /// Leaves the page and writes a last line where the user started.
     pub fn finish(&mut self, last: Option<String>) {
+        self.again();
         if std::mem::take(&mut self.entered) {
             self.send(LEAVE);
         }

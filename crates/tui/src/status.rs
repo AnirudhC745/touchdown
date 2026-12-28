@@ -77,6 +77,14 @@ impl Sign {
         })
     }
 
+    /// While another program has the terminal. The state is told again afterwards.
+    pub fn pause(&mut self) -> &'static str {
+        match self.told.as_mut().and_then(|t| t.take()) {
+            Some(_) => CLEAR,
+            None => "",
+        }
+    }
+
     /// The last code before the app closes. Only a failure stays, for the user to see.
     pub fn end(&mut self, failed: bool) -> Option<String> {
         let code = if failed { self.show(State::Broken) } else { None };
