@@ -13,6 +13,10 @@ And when nothing but such an error or snapshot failed before:
 
 - A test that fails now is NO GOOD. It said NO CALL
 
+Installing:
+
+- Installing with npm or `npx` in the first minutes after a release could end with "Touchdown has no program for" your system. New versions now appear when everything they need can be downloaded, and the message names a command that helps
+
 ## 0.9.2 - 2026-12-28
 
 Please update if you use `touchdown ref` with Python: it could say TOUCHDOWN although the tests of pytest never ran.

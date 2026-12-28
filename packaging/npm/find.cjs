@@ -8,7 +8,7 @@ module.exports = () => {
     return path.join(path.dirname(require.resolve(`${name}-${system}/package.json`)), "touchdown")
   } catch {
     throw new Error(
-      `Touchdown has no program for ${system}, or optional packages were skipped. Reinstall without --omit=optional.`,
+      `Touchdown has no program for ${system}, or npm left it out. Try: npm install -g --include=optional ${name}@latest`,
     )
   }
 }
