@@ -1445,8 +1445,16 @@ impl Tools {
     }
 
     fn results(&self, ok: bool, o: &shell::Output) -> Checked {
-        let mut c = crate::results::read(ok, &shell::plain(o.whole.as_ref().unwrap_or(&o.text)));
+        let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        let mut c = crate::results::read(ok, &text);
         c.cut = o.whole.is_none();
+        if self.apart {
+            let b = crate::results::blocked::read(&text, &c.failed);
+            let clean = |s: &String| self.redactor.clean(s);
+            c.blocked.own = b.own.iter().map(|(n, l)| (clean(n), l.as_ref().map(clean))).collect();
+            c.blocked.loose = b.loose.iter().map(clean).collect();
+            c.blocked.good = b.good.iter().map(clean).collect();
+        }
         for name in c.failed.iter_mut().chain(&mut c.places).chain(c.each.iter_mut().flatten()) {
             *name = self.redactor.clean(name);
         }

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Stop works at once in very large projects, and a plain answer no longer waits for the first save
 - "Keep trying" and `/continue` run the check again, so work that still fails is never called done
 - After an undo the panel no longer shows the old test result
+- `touchdown ref`: with an npm script like `lint && test`, a step that fails no longer hides the next ones. And when a new failure may come only from the sandbox, a note says so
 
 ## 0.8.0 - 2026-12-28
 
