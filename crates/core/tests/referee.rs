@@ -499,7 +499,7 @@ fn many_failures_are_compared_by_their_full_names() {
     // The output is longer than what is kept of it.
     let long = "x".repeat(400);
     let test = format!(
-        "for i in $(seq 60); do echo {long}; echo \"FAILED test_a.py::A::test_$i\"; done; echo '60 failed in 1s'; exit 1\n"
+        "for i in $(seq 60); do echo {long}; echo \"FAILED test_a.py::A::test_$i\"; done; echo '60 failed, 1 passed in 1s'; exit 1\n"
     );
     let b = bed(&[("check.sh", &test)]);
     put(&b, "readme", "more");
@@ -1068,4 +1068,35 @@ fn a_crash_in_the_middle_is_not_called_a_build_error() {
     put(&b, "check.sh", bad);
     let v = judge(&b, "sh check.sh");
     assert!(!v.reason.contains("read or built"), "{v:?}");
+}
+
+#[test]
+fn when_no_test_can_run_nothing_is_said_about_the_change() {
+    let b = pytest("test_a bad\ntest_b bad\n", "");
+    put(&b, "code.txt", "x");
+    let v = judge(&b, PY);
+    assert!(v.call == Call::NoCall && v.reason.contains("no test passes there either"), "{v:?}");
+    // One that passes shows that they do run.
+    let b = pytest("test_a bad\ntest_b bad\ntest_c ok\n", "");
+    put(&b, "code.txt", "x");
+    assert_eq!(judge(&b, PY).call, Call::FailedBefore);
+}
+
+#[test]
+fn a_name_lost_in_mixed_output_hides_no_new_failure() {
+    // `dotnet test` runs the tests for two versions at once, and a line can land inside another one.
+    // The counts are still right.
+    let check = "[ \"$(cat code)\" = good ] && echo 'Passed!  - Failed: 0, Passed: 3, Skipped: 0, Total: 3, Duration: 1 s' && exit\n\
+                 if [ -e whole ]; then echo '  Failed A.B.X [1 ms]'; else echo '  Failed [xUnit] A.B.X'; fi\n\
+                 echo '  Failed A.B.Y [1 ms]'\n\
+                 echo 'Failed!  - Failed: 2, Passed: 1, Skipped: 0, Total: 3, Duration: 1 s'\nexit 1\n";
+    for (whole, names) in [(true, 2), (false, 0)] {
+        let b = bed(&[("check.sh", check), (".gitignore", "whole\n"), ("code", "good\n")]);
+        put(&b, "code", "bad\n");
+        if whole {
+            put(&b, "whole", "");
+        }
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.passed_before, v.failed.len()), (Call::NoGood, Some(true), names), "{v:?}");
+    }
 }

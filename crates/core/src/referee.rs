@@ -494,7 +494,7 @@ impl Game {
         let line = to_the_end(&self.line);
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
-        let same = self.in_copy(place, &dir, &line)?;
+        let mut same = self.in_copy(place, &dir, &line)?;
         if same.check.ok {
             return Ok(Before::OnlyHere);
         }
@@ -503,6 +503,16 @@ impl Game {
         }
         {
             let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
+            // Test programs that run side by side can write into each other's lines. Then no name is
+            // given, but the count still says whether it is the same.
+            let count = |r: &Run| r.counts.broken.filter(|n| *n > 0);
+            if count(now).is_some() && count(now) == count(&same) {
+                if same.check.failed.is_empty() {
+                    same.check.failed = now.check.failed.clone();
+                } else if now.check.failed.is_empty() {
+                    now.check.failed = same.check.failed.clone();
+                }
+            }
             let (here, there) = (set(now), set(&same));
             if here != there && !(line != self.line && here.is_subset(&there)) {
                 return unknown("the tests behave differently in a clean copy of your project");
@@ -618,6 +628,16 @@ impl Game {
             return unknown(
                 "the check stops at the first step that fails, and the steps after it did not run",
             );
+        }
+        static PYTEST: OnceLock<Regex> = OnceLock::new();
+        // A tool that does not fit the project can break every test. Then none of them can show anything.
+        let none = |r: &Run| match r.counts.passed {
+            Some(n) => n == 0,
+            // Pytest leaves out what is zero. Other tools may just not say it.
+            None => finds(&PYTEST, r"(?m)^=* ?\d+ (failed|errors?)\b.* in [\d.]+s", &r.check.text),
+        };
+        if before.len() > 1 && none(same) && none(&old) {
+            return unknown("no test passes there either, so the tests cannot show what changed");
         }
         Ok(Before::Some { old: before, new: vec![], passed: false })
     }
