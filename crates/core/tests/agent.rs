@@ -1,8 +1,10 @@
 mod common;
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use touchdown_core::agent::{breakdown, side_question};
 use touchdown_core::{Agent, Answer, Event, Home, Mode, Outcome, session::Session};
 use touchdown_models::fake::Answer as Reply;
@@ -535,6 +537,113 @@ fn long_conversations_are_shortened() {
     assert!(text.contains("SUMMARY") && text.contains("second"));
     // The request itself is one of the newest messages, so it is still there as well.
     assert_eq!(h.len(), 3);
+}
+
+/// A bed whose model comes from Ollama, which loads it with `room` tokens on the first request.
+fn ollama(room: Option<u64>, most: u64) -> Bed {
+    use touchdown_core::config::ProviderConfig;
+    let native = Arc::<OnceLock<Arc<Mutex<HashMap<String, Value>>>>>::default();
+    let load = native.clone();
+    let b = Bed::new(&[("a.txt", "x")], move |v| {
+        if let Some(n) = room {
+            let ps = json!({"models": [{"name": "qwen3:8b", "context_length": n}]});
+            let mut said = load.get().unwrap().lock().unwrap();
+            if said["ps"]["models"] == json!([]) {
+                said.insert("ps".into(), ps);
+            }
+        }
+        Reply::text(if v.to_string().contains("getting too long") { "SUMMARY" } else { "ok" })
+    });
+    let info = json!({"general.architecture": "qwen3", "qwen3.context_length": most});
+    b.fake.native.lock().unwrap().insert("show".into(), json!({"model_info": info}));
+    if room.is_some() {
+        b.fake.native.lock().unwrap().insert("ps".into(), json!({"models": []}));
+    }
+    assert!(native.set(b.fake.native.clone()).is_ok());
+    let conf = ProviderConfig { base_url: b.fake.url.clone(), ..Default::default() };
+    b.router.config.write().unwrap().providers.insert("ollama".into(), conf);
+    b
+}
+
+fn told_about_room(b: &Bed) -> Vec<String> {
+    let events = b.ui.events.lock().unwrap();
+    let notes = events.iter().filter_map(|e| if let Event::Notice(n) = e { Some(n.clone()) } else { None });
+    notes.filter(|n| n.contains("has room for")).collect()
+}
+
+#[test]
+fn a_model_of_ollama_gets_what_fits() {
+    let asked =
+        |b: &Bed, what: &str| b.fake.seen.lock().unwrap().iter().filter(|s| s.0.ends_with(what)).count();
+    let shortened = |b: &Bed| b.chats().iter().any(|c| c.to_string().contains("getting too long"));
+    let long = "word ".repeat(4_000);
+    let talk = |b: &Bed| {
+        let mut a = b.agent();
+        a.choice = "ollama:qwen3:8b".into();
+        a.status();
+        assert_eq!((asked(b, "/api/ps"), asked(b, "/api/show")), (0, 0), "the start asks nothing");
+        for i in 0..7 {
+            a.turn(&format!("{i} {long}")).unwrap();
+        }
+        a
+    };
+    // The model was made for more, but this is what it was loaded with.
+    let b = ollama(Some(32_768), 262_144);
+    let a = talk(&b);
+    assert!(shortened(&b) && a.status().context_size == 32_768);
+    assert!(told_about_room(&b).is_empty());
+    let most = b.chats().iter().map(|c| c["messages"].to_string().len() / 4).max().unwrap();
+    assert!(most < 32_768, "{most}");
+    assert_eq!(asked(&b, "/api/show"), 1);
+    // An older version does not say it. Then only what the model was made for counts.
+    let b = ollama(None, 262_144);
+    assert!(talk(&b).status().context_size == 128_000 && !shortened(&b));
+    assert_eq!(asked(&b, "/api/ps"), 1);
+    let b = ollama(None, 40_960);
+    assert!(talk(&b).status().context_size == 40_960);
+    // Far too little: said once, and no time is lost with summaries that cannot help.
+    let b = ollama(Some(4096), 262_144);
+    let mut a = talk(&b);
+    assert!(a.status().context_size == 4096 && !shortened(&b));
+    let told = told_about_room(&b);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("4096 tokens") && told[0].contains("OLLAMA_CONTEXT_LENGTH=64000 ollama serve"));
+    // The user gave it more meanwhile.
+    let more = json!({"models": [{"name": "qwen3:8b", "context_length": 65_536}]});
+    b.fake.native.lock().unwrap().insert("ps".into(), more);
+    a.turn("again").unwrap();
+    assert_eq!(a.status().context_size, 65_536);
+    let b = ollama(Some(4096), 4096);
+    talk(&b);
+    assert!(told_about_room(&b)[0].contains("cannot have more"));
+}
+
+/// A long conversation moves to a small model that is loaded already. Nothing may be sent that Ollama cuts.
+#[test]
+fn a_long_conversation_fits_before_ollama_sees_it() {
+    let b = ollama(Some(24_576), 262_144);
+    let ps = json!({"models": [{"name": "qwen3:8b", "context_length": 24_576}]});
+    b.fake.native.lock().unwrap().insert("ps".into(), ps);
+    let mut a = b.agent();
+    for i in 0..10 {
+        a.turn(&format!("{i} {}", "word ".repeat(4_000))).unwrap();
+    }
+    a.choice = "ollama:qwen3:8b".into();
+    a.turn("and now?").unwrap();
+    let sent: Vec<_> = b.chats().into_iter().filter(|c| c["model"] == "qwen3:8b").collect();
+    assert_eq!(sent.len(), 2, "a summary, then the answer");
+    for c in sent {
+        let answer = c["max_tokens"].as_u64().unwrap();
+        let size = c["messages"].to_string().len() as u64 / 4 + answer;
+        assert!(size < 24_576 && answer <= 24_576 / 4, "{size} with {answer}");
+    }
+}
+
+#[test]
+fn only_ollama_is_asked_how_much_fits() {
+    let b = Bed::script(&[("a.txt", "x")], vec![Reply::text("ok")]);
+    b.agent().turn("hi").unwrap();
+    assert!(!b.fake.seen.lock().unwrap().iter().any(|s| s.0.contains("/api/")));
 }
 
 #[test]

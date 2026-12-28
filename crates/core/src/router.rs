@@ -3,10 +3,12 @@
 use crate::config::{Config, Home, ProviderConfig};
 use crate::pictures::Pictures;
 use crate::{Result, account};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use touchdown_models::{
-    Cancel, Catalog, Delta, Error, Kind, Message, ModelInfo, Provider, Reply, Request, Secret, Wire,
+    Cancel, Catalog, Delta, Error, Kind, Message, ModelInfo, Provider, Reply, Request, Secret, Wire, ollama,
 };
 
 /// How hard the work is; `Auto` maps these to models.
@@ -17,6 +19,24 @@ pub enum Level {
     Best,
 }
 
+/// Assumed when nobody says how much a model can take.
+const USUAL: u64 = 128_000;
+
+/// Below this, a model has forgotten the first file before it has read the third.
+const LITTLE: u64 = 32_000;
+
+/// What Ollama said about a model.
+#[derive(Clone, Copy, Default)]
+struct Room {
+    /// What it really has.
+    real: Option<u64>,
+    /// What it could have.
+    most: Option<u64>,
+    /// How often nothing useful came back.
+    misses: u8,
+    asked: bool,
+}
+
 #[derive(Clone)]
 pub struct Target {
     pub provider: Provider,
@@ -25,7 +45,7 @@ pub struct Target {
 
 impl Target {
     pub fn context(&self) -> u64 {
-        self.info.context.unwrap_or(128_000)
+        self.info.context.unwrap_or(USUAL)
     }
     /// The name a user would type to pick it.
     pub fn name(&self) -> String {
@@ -44,6 +64,8 @@ pub struct Router {
     /// Replaces the TensorFactory address in tests.
     test: Option<Provider>,
     spent: Mutex<f64>,
+    rooms: Mutex<HashMap<String, Room>>,
+    told: AtomicBool,
     /// What the user pasted. Every agent can be sent a message with it.
     pub pictures: Pictures,
     /// Held while the user is asked about the spending limit.
@@ -59,6 +81,8 @@ impl Router {
             others: Default::default(),
             test: None,
             spent: Mutex::new(0.0),
+            rooms: Default::default(),
+            told: Default::default(),
             pictures: Pictures::default(),
             limit: Mutex::default(),
         }
@@ -279,7 +303,15 @@ impl Router {
         let provider = self.provider(id)?;
         let conf = self.config.read().unwrap().providers.get(id).cloned().unwrap_or_default();
         let listed = self.other_catalog(id).ok().and_then(|c| c.get(model).cloned());
-        let context = conf.context.or(listed.as_ref().and_then(|m| m.context));
+        let mut context = conf.context.or(listed.as_ref().and_then(|m| m.context));
+        if let Some(room) = self.rooms.lock().unwrap().get(model).filter(|_| id == "ollama") {
+            // The user's own number can only make it less: what does not fit is cut off.
+            context = match (room.real, room.most) {
+                (Some(real), _) => Some(context.map_or(real, |c| c.min(real))),
+                (_, Some(most)) => Some(context.unwrap_or(USUAL).min(most)),
+                _ => context,
+            };
+        }
         let info = ModelInfo {
             id: model.into(),
             kind: Kind::Language,
@@ -355,7 +387,62 @@ impl Router {
         let req = &Request { messages: seen.as_deref().unwrap_or(req.messages), ..*req };
         let reply = t.provider.complete(req, cancel, on)?;
         self.charge(t.info.cost(&reply.usage));
+        // Now it is loaded. Asked each time, because the user may have given it more room.
+        self.measure(t, true);
         Ok(reply)
+    }
+
+    /// Asks Ollama how much room the model has. No other provider is asked, and one that does not know
+    /// changes nothing.
+    pub(crate) fn measure(&self, t: &Target, again: bool) {
+        if t.provider.id != "ollama" {
+            return;
+        }
+        let model = &t.info.id;
+        let mut room = self.rooms.lock().unwrap().get(model).copied().unwrap_or_default();
+        if room.misses >= 3 || room.real.is_some() && !again {
+            return;
+        }
+        let (began, mut silent) = (Instant::now(), false);
+        match ollama::room(&t.provider, model) {
+            Ok(Some(n)) => room.real = Some(n),
+            Ok(None) => {}
+            Err(ollama::No::Unknown) => room.misses = 3,
+            // Refused at once is a server that is off, and may be on later.
+            Err(ollama::No::Silent) => {
+                silent = true;
+                room.misses += u8::from(began.elapsed() > Duration::from_millis(500));
+            }
+        }
+        if !room.asked && !silent {
+            let l = ollama::limits(&t.provider, model);
+            room.asked = l != Err(ollama::No::Silent);
+            let l = l.unwrap_or_default();
+            room.most = l.most;
+            if l.cloud {
+                (room.real, room.misses) = (l.most, 3);
+            }
+            room.real = room.real.or(l.set);
+        }
+        self.rooms.lock().unwrap().insert(model.clone(), room);
+    }
+
+    /// What to tell the user, once, when Ollama gives the model little room.
+    pub(crate) fn little_room(&self, t: &Target) -> Option<String> {
+        let room =
+            self.rooms.lock().unwrap().get(&t.info.id).copied().filter(|_| t.provider.id == "ollama")?;
+        let real = room.real.filter(|n| *n < LITTLE)?;
+        if self.told.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let most = room.most.unwrap_or(64_000).min(64_000);
+        let has = format!("{} has room for {real} tokens, which is little for coding.", t.info.id);
+        Some(match most > real {
+            true => format!(
+                "{has} Raise the context length in Ollama's settings, or start it with `OLLAMA_CONTEXT_LENGTH={most} ollama serve`."
+            ),
+            false => format!("{has} It cannot have more; another model may."),
+        })
     }
 
     pub fn charge(&self, dollars: f64) {
