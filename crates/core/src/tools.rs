@@ -45,6 +45,9 @@ struct Wrote {
     alone: bool,
 }
 
+/// What the model hears when the user refuses without a reason.
+pub const SAID_NO: &str = "The user said no. Do not try this another way.";
+
 pub struct Tools {
     pub root: PathBuf,
     pub brain: Mutex<Brain>,
@@ -764,7 +767,7 @@ impl Tools {
             }
             Answer::No(why) => Err(match why.filter(|w| !w.is_empty()) {
                 Some(w) => format!("The user said no: {w}"),
-                None => "The user said no. Do not try this another way.".into(),
+                None => SAID_NO.into(),
             }),
         }
     }
