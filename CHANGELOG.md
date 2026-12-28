@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+`touchdown ref`, when a test failed before your change too:
+
+- A new unhandled error in Vitest or a new obsolete snapshot in Jest is no longer hidden behind the old failure. It said FAILED BEFORE TOO, and now it says NO GOOD and names the error or the snapshot, or NO CALL if it is not clear that it is new
+- A test that only prints words like "coverage threshold not met" no longer leads to NO GOOD. The answer is NO CALL, because the output looks like a missed limit
+
+And when nothing but such an error or snapshot failed before:
+
+- A test that fails now is NO GOOD. It said NO CALL
+
 ## 0.9.2 - 2026-12-28
 
 Please update if you use `touchdown ref` with Python: it could say TOUCHDOWN although the tests of pytest never ran.

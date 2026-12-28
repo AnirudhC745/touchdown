@@ -8,6 +8,7 @@ use crate::agent::{check_of, redactor};
 use crate::config::{Mode, project_root};
 use crate::hooks::Hooks;
 use crate::redact::is_secret_file;
+use crate::results::extras::{Extras, new};
 use crate::results::{self, Check, Checked, blocked::Blocked};
 use crate::rules::Rules;
 use crate::text::move_paths;
@@ -142,6 +143,12 @@ enum Before {
     /// A limit for coverage is missed that was not missed there. `old` are tests that failed there too.
     Limit {
         line: String,
+        old: Vec<String>,
+        passed: bool,
+    },
+    /// Something outside of the tests fails, and it did not there. `old` are tests that failed there too.
+    Extra {
+        what: String,
         old: Vec<String>,
         passed: bool,
     },
@@ -431,7 +438,7 @@ impl Game {
             Some(self.get_pytest(python))
         } else if let Some(p) = lacks(text) {
             Some(format!("{p}."))
-        } else if all.is_empty() && !says_fail(text) {
+        } else if all.is_empty() && now.counts.extras.is_empty() && !says_fail(text) {
             Some("The check fails, but its output does not say that a test failed.".into())
         } else {
             None
@@ -462,11 +469,21 @@ impl Game {
                     ),
                 )
             },
-            Before::Limit { line, old, passed } => {
-                let then = match passed {
-                    true => "the check passed",
-                    false => "coverage was measured, and this limit was not missed",
+            b @ (Before::Limit { .. } | Before::Extra { .. }) => {
+                let (what, old, passed, better) = match b {
+                    Before::Limit { line, old, passed } => {
+                        let what = format!("A limit for coverage is missed: {line}");
+                        (what, old, passed, "coverage was measured, and this limit was not missed")
+                    }
+                    Before::Extra { what, old, passed } => (
+                        format!("Something outside of the tests fails: {what}"),
+                        old,
+                        passed,
+                        "that was not so",
+                    ),
+                    _ => unreachable!(),
                 };
+                let then = if passed { "the check passed" } else { better };
                 let too = match old.len() {
                     0 => String::new(),
                     1 => " 1 test fails too, as it did there.".into(),
@@ -477,10 +494,7 @@ impl Game {
                     failed: all,
                     failed_before: old,
                     passed_before: passed.then_some(true),
-                    ..Verdict::new(
-                        Call::NoGood,
-                        format!("A limit for coverage is missed: {line}. At {there}, {then}.{too}"),
-                    )
+                    ..Verdict::new(Call::NoGood, format!("{what}. At {there}, {then}.{too}"))
                 }
             }
             Before::Worse(why) => {
@@ -598,6 +612,7 @@ impl Game {
         if !alike(now, &same, line != self.line) {
             return unknown("the tests behave differently in a clean copy of your project");
         }
+        let first = now.counts.extras.clone();
         // It may have run longer, and then it knows more.
         *now = same;
         self.now = Some(now.counts.clone());
@@ -606,7 +621,8 @@ impl Game {
         let old = self.in_copy(place, &dir, &line)?;
         self.then = old.ended().then(|| old.counts.clone());
         let b = self.compare(place, &dir, &line, point, &state, now, &old)?;
-        Ok(self.with_limits(&line, now, &old, b))
+        let b = self.with_limits(&line, now, &old, b);
+        Ok(self.with_extras(&line, Some(&first), now, &old, b))
     }
 
     /// The same for `npm test` with a script like `lint && test`, step by step, because a step that fails
@@ -651,6 +667,7 @@ impl Game {
         let Some(old) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
         let both = tally_steps(&same).zip(tally_steps(&old));
         (self.now, self.then) = both.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+        let seen = |i: usize| (i == first).then_some(&now.counts.extras);
         let fixed = |i: usize| (0..i).any(|k| same[k].check.ok && !old[k].check.ok);
         let mut all = vec![];
         for (i, step) in steps.iter().enumerate().filter(|(i, _)| !same[*i].check.ok) {
@@ -661,7 +678,8 @@ impl Game {
                 true => Err("an earlier step failed there and passes now".into()),
                 false => self
                     .compare(place, &dir, &to_the_end(step), point, &state, now, old)
-                    .map(|b| self.with_limits(step, now, old, b)),
+                    .map(|b| self.with_limits(step, now, old, b))
+                    .map(|b| self.with_extras(step, seen(i), now, old, b)),
             };
             let b = b.unwrap_or_else(Before::Unknown);
             let mut v = self.decide_and_hint(now, b, Some(&old.counts));
@@ -761,7 +779,15 @@ impl Game {
     fn with_limits(&self, line: &str, same: &Run, old: &Run, before: Before) -> Before {
         let (now, then) = (&same.counts.coverage, &old.counts.coverage);
         let known = |l: &&(String, String)| then.missed.iter().any(|t| t.0 == l.0);
-        let Some((_, missed)) = now.missed.iter().find(|l| !known(l)) else { return before };
+        let Some((_, missed)) = now.missed.iter().find(|l| !known(l)) else {
+            let heard = |l: &&(String, String)| known(l) || then.unsure.iter().any(|t| t.0 == l.0);
+            return match (&before, now.unsure.iter().find(|l| !heard(l))) {
+                (Before::Some { new, .. }, Some((_, line))) if new.is_empty() => Before::Unknown(format!(
+                    "the output says that a limit for coverage is missed now ({line}), but a test may have printed that"
+                )),
+                _ => before,
+            };
+        };
         let failed = &same.check.failed;
         let passed = matches!(before, Before::Passed) && failed.is_empty();
         let why = match &before {
@@ -784,6 +810,52 @@ impl Game {
         Before::Unknown(format!(
             "{why}a limit for coverage is missed now ({missed}), but the run there does not show whether it was missed too"
         ))
+    }
+
+    /// The same for what fails outside of the tests: it can be new although every failing test is old. `first`
+    /// is what the run in the user's folder said, if it came that far.
+    fn with_extras(
+        &self,
+        line: &str,
+        first: Option<&Extras>,
+        same: &Run,
+        old: &Run,
+        before: Before,
+    ) -> Before {
+        let (now, then) = (&same.counts.extras, &old.counts.extras);
+        let (snapshots, errors) = (new(&now.obsolete, &then.obsolete), new(&now.errors, &then.errors));
+        // An error that comes only sometimes says little.
+        let once = first.map_or(vec![], |f| new(&f.errors, &now.errors));
+        let once: Vec<&String> = once.into_iter().filter(|e| !then.errors.contains(e)).collect();
+        let again = first.is_none_or(|f| errors.iter().all(|e| f.errors.contains(e)));
+        // With others gone, it can be an old one in other words.
+        let more = !errors.is_empty() && new(&then.errors, &now.errors).is_empty() && again;
+        let what = match (snapshots.first(), errors.first().or(once.first())) {
+            (Some(s), _) => format!("an obsolete snapshot, {s}"),
+            (_, Some(e)) => format!("an unhandled error, {e}"),
+            _ => return before,
+        };
+        let failed = &same.check.failed;
+        let shown = then.summed && !old.counts.cut && !steps_after(line, &self.root);
+        let sure = shown && (more || !snapshots.is_empty());
+        let old = || failed.iter().filter(|t| old.check.failed.contains(t)).cloned().collect();
+        match before {
+            Before::Passed if failed.is_empty() => Before::Extra { what, old: vec![], passed: true },
+            Before::Some { new, .. } if new.is_empty() && sure => {
+                Before::Extra { what, old: old(), passed: false }
+            }
+            Before::Some { new, .. } if new.is_empty() => Before::Unknown(format!(
+                "something outside of the tests fails now, {what}, and it is not clear whether that is new or comes only sometimes"
+            )),
+            Before::Unknown(_) if failed.is_empty() && sure => {
+                Before::Extra { what, old: vec![], passed: false }
+            }
+            Before::Unknown(why) => {
+                Before::Unknown(format!("{why}, and something outside of the tests fails now, {what}"))
+            }
+            // It is NO GOOD already.
+            _ => before,
+        }
     }
 
     /// Compares two runs of `line` in copies: of the files as they are, and of the commit in `dir`.
@@ -835,6 +907,13 @@ impl Game {
                 false => "the code cannot be read or built",
             };
             return Ok(Before::Worse(format!("the tests ran, and now {now}")));
+        }
+        // There every test passed, and only something outside of them failed.
+        let c = &old.counts;
+        let alone = !c.extras.is_empty() && c.extras.summed && !c.cut && !lost && !stops;
+        let all_passed = c.passed > Some(0) && c.broken.unwrap_or(0) == 0 && c.places.is_empty();
+        if alone && all_passed && old.check.failed.is_empty() && !failed.is_empty() {
+            return Ok(Before::Some { old: vec![], new: same.check.failed.clone(), passed: false });
         }
         if failed.is_empty() || old.check.failed.is_empty() {
             return more.map_or_else(
@@ -992,10 +1071,12 @@ impl Game {
         // People read these lines, and the copy will be gone.
         let home = |s: &mut String| *s = move_paths(s, dir, &self.root);
         home(&mut run.check.text);
-        run.counts.coverage.missed.iter_mut().for_each(|(limit, line)| {
+        let cover = &mut run.counts.coverage;
+        cover.missed.iter_mut().chain(&mut cover.unsure).for_each(|(limit, line)| {
             home(limit);
             home(line);
         });
+        run.counts.extras.names().for_each(home);
         let blocked = &mut run.counts.blocked;
         blocked.own.values_mut().flatten().chain(&mut blocked.loose).for_each(home);
         Ok(run)
