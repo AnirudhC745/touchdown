@@ -126,9 +126,14 @@ impl Picker {
             let t = t.to_lowercase();
             words.iter().all(|w| t.contains(w))
         };
-        let mut v: Vec<_> = self.all.iter().filter(|(v, l)| has(&format!("{v} {l}"))).collect();
+        // These have ids that are not on the screen, so nobody can mean them.
+        let hidden = matches!(self.what, Pick::Point | Pick::Session | Pick::Back(..));
+        let mut v: Vec<_> =
+            self.all.iter().filter(|(v, l)| if hidden { has(l) } else { has(&format!("{v} {l}")) }).collect();
         // A match in the name comes before one in the description.
-        v.sort_by_cached_key(|(name, _)| !has(name));
+        if !hidden {
+            v.sort_by_cached_key(|(name, _)| !has(name));
+        }
         v
     }
 }
@@ -1020,9 +1025,13 @@ impl<W: Write> App<W> {
                 self.v.status = r.status.clone();
                 let mut r = r;
                 let (history, shared) = (std::mem::take(&mut r.history), r.shared);
+                let earlier = std::mem::take(&mut r.earlier);
                 self.ready = Some(r);
                 self.v.busy = None;
                 self.new_game();
+                let root = self.opening.root.clone();
+                self.v.files.since(&root, earlier);
+                self.v.playing = !self.v.files.0.is_empty();
                 self.settle();
                 if !history.is_empty() {
                     self.screen.clear();
@@ -4328,6 +4337,61 @@ mod tests {
             b.fake.chats().iter().map(|c| c["model"].as_str().unwrap().to_string()).collect();
         assert_eq!(used, ["t/balanced", "t/balanced", "t/best"]);
         assert_eq!(b.app.v.status.choice, "t/best");
+    }
+
+    #[test]
+    fn a_conversation_that_goes_on_shows_what_it_changed() {
+        let edit = Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y\nz"}));
+        let write = Reply::call("write_file", json!({"path": "b.txt", "content": "1\n2\n"}));
+        let mut b = Bed::new("goeson", vec![edit, write, Reply::text("ok")], Mode::Auto);
+        b.write("go");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let id = b.app.v.status.session.clone();
+        // A picture is not text, so it has no count of lines.
+        let undo = b.app.ready.as_ref().unwrap().tools.undo.clone().unwrap();
+        let before = undo.save().unwrap();
+        std::fs::write(b.dir.join("app/p.png"), [255, 0, 1]).unwrap();
+        let turn = Session::points(&b.dir.join("app/.brain"), &id).remove(0).id;
+        undo.finish(&before, &turn, "go").unwrap();
+        b.app.leave();
+        let mut two = Bed::open(b.dir.clone(), Fake::new(vec![]), Mode::Auto, None, (110, 30));
+        assert!(two.app.v.files.0.is_empty());
+        two.app.send(Job::Resume(id), "Opening");
+        two.until(|a| a.v.busy.is_none());
+        two.app.draw();
+        let s = two.see();
+        let list = two
+            .app
+            .v
+            .files
+            .list(30)
+            .iter()
+            .map(|l| touchdown_core::shell::plain(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let words: Vec<&str> = list.split_whitespace().collect();
+        assert_eq!(words, ["a.txt", "+2", "-1", "b.txt", "+2", "p.png"]);
+        assert!(s.contains("changed") && s.contains("p.png"), "{s}");
+    }
+
+    #[test]
+    fn a_filter_finds_only_what_is_on_the_screen() {
+        let row = |id: &str, l: &str| (id.to_string(), l.to_string());
+        let all = vec![row("1798-55-1", "fix step 7"), row("1798-55-2", "write docs")];
+        let shown = |what: Pick, filter: &str| {
+            let p = Picker { what, all: all.clone(), filter: filter.into(), at: 0 };
+            p.shown().iter().map(|x| x.1.clone()).collect::<Vec<_>>()
+        };
+        let back = || Pick::Back(String::new(), String::new());
+        for what in [|| Pick::Point, || Pick::Session, back as fn() -> Pick] {
+            assert_eq!(shown(what(), "55"), [""; 0]);
+            assert_eq!(shown(what(), "7"), ["fix step 7"]);
+            // The newest stays first.
+            assert_eq!(shown(what(), "")[0], "fix step 7");
+        }
+        // What was asked before is cut in the list, and its end can be found all the same.
+        assert_eq!(shown(Pick::Asked, "55-2"), ["write docs"]);
     }
 
     #[test]

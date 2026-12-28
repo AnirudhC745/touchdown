@@ -937,6 +937,143 @@ fn going_back_leaves_what_was_added_in_another_window() {
 }
 
 #[test]
+fn shortening_does_not_copy_what_the_file_has() {
+    let big = "word ".repeat(400);
+    let b = Bed::new(&[("a.txt", "x")], |v| {
+        Reply::text(if v.to_string().contains("getting too long") { "SUMMARY" } else { "ok" })
+    });
+    let mut a = b.agent();
+    let t = a.target().unwrap();
+    a.turn("first").unwrap();
+    let mut lives = vec![];
+    for i in 0..12 {
+        for n in 0..6 {
+            a.turn(&format!("step {i} {n} {big}")).unwrap();
+        }
+        a.shorten(&t).unwrap();
+        lives.push(a.history().to_vec());
+    }
+    assert!(lives.iter().all(|l| l.len() > 4), "the newest messages were kept");
+    let id = a.session_id().to_string();
+    let points = a.points();
+    drop(a);
+    let file = b.project.join(format!(".brain/sessions/{id}.jsonl"));
+    let text = fs::read_to_string(&file).unwrap();
+    let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let short: Vec<&Value> = lines.iter().filter(|l| l["type"] == "short").collect();
+    assert_eq!(short.len(), 12);
+    // Only the summary is new. The messages after it are in the file already.
+    for l in short {
+        let m = l["messages"].as_array().unwrap();
+        assert!(m[0].is_object() && m[1..].iter().all(Value::is_array), "{l}");
+    }
+    // Nothing is lost: not after opening it again, not after another shortening, and not after going back.
+    let mut a = b.agent_with(|o| o.resume = Some(id.clone()));
+    assert_eq!(a.history(), lives[11]);
+    a.turn("after").unwrap();
+    a.shorten(&t).unwrap();
+    let live = a.history().to_vec();
+    drop(a);
+    let mut a = b.agent_with(|o| o.resume = Some(id.clone()));
+    assert_eq!(a.history(), live);
+    a.rewind(&points[1 + 6 * 8].id, false).unwrap();
+    assert_eq!(a.history()[..lives[7].len()], lives[7]);
+    drop(a);
+    // The end of the last line is missing after a power cut. What came before it still holds.
+    let whole = text.trim_end().rfind('\n').unwrap() + 1;
+    fs::write(&file, &text[..whole + 40]).unwrap();
+    let mut a = b.agent_with(|o| o.resume = Some(id.clone()));
+    assert_eq!(a.history()[..lives[10].len()], lives[10]);
+    a.shorten(&t).unwrap();
+    let live = a.history().to_vec();
+    drop(a);
+    assert_eq!(b.agent_with(|o| o.resume = Some(id)).history(), live);
+}
+
+/// As 0.9.0 and older versions wrote it: each shortening with a copy of what was kept.
+#[test]
+fn conversations_of_older_versions_open() {
+    let b = Bed::new(&[("a.txt", "x")], |v| {
+        Reply::text(if v.to_string().contains("getting too long") { "SUMMARY" } else { "ok" })
+    });
+    let user = |t: &str| json!({"role": "user", "text": t});
+    let said = |t: &str| json!({"type": "message", "message": user(t)});
+    let lines = [
+        json!({"type": "start", "time": 1, "system": "S"}),
+        json!({"type": "turn", "id": "t1", "text": "one"}),
+        said("one"),
+        json!({"type": "turn", "id": "t2", "text": "two"}),
+        said("two \u{e4}\u{1f600}"),
+        json!({"type": "reset", "messages": [user("(Summary) one"), user("two \u{e4}\u{1f600}")]}),
+        json!({"type": "turn", "id": "t3", "text": "three"}),
+        said("three"),
+    ];
+    drop(b.agent());
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(b.project.join(".brain/sessions/5-5.jsonl"), text).unwrap();
+    let open = || b.agent_with(|o| o.resume = Some("5-5".into()));
+    let words = |a: &touchdown_core::agent::Agent| -> Vec<String> {
+        a.history()
+            .iter()
+            .map(|m| if let Message::User { text, .. } = m { text.clone() } else { "-".into() })
+            .collect()
+    };
+    let mut a = open();
+    assert_eq!(words(&a), ["(Summary) one", "two \u{e4}\u{1f600}", "three"]);
+    let t = a.target().unwrap();
+    a.turn("four").unwrap();
+    a.shorten(&t).unwrap();
+    let live = a.history().to_vec();
+    assert!(live.len() > 2, "{live:?}");
+    drop(a);
+    let mut a = open();
+    assert_eq!(a.history(), live);
+    a.rewind("t2", false).unwrap();
+    assert_eq!(words(&a)[0], "one");
+}
+
+#[test]
+fn a_conversation_that_goes_on_knows_what_it_changed() {
+    let sh = |c: &str| Reply::call("shell", json!({"command": c}));
+    let write = |f: &str, t: &str| Reply::call("write_file", json!({"path": f, "content": t}));
+    let b = Bed::script(
+        &[("a.txt", "one\n"), ("b.txt", "stays\n"), ("mine.txt", "m\n")],
+        vec![
+            edit("a.txt", "one", "two"),
+            Reply::text("ok"),
+            write("new \u{e4} file.txt", "n\n"),
+            edit("a.txt", "two", "three"),
+            Reply::text("ok"),
+            Reply::text("nothing to do"),
+            write("undone.txt", "u\n"),
+            Reply::text("ok"),
+            Reply::text("SUMMARY"),
+            sh("true"),
+        ],
+    );
+    let mut a = b.agent();
+    assert!(a.earlier.is_empty());
+    a.turn("first").unwrap();
+    // The user's own work between two turns is not the conversation's.
+    fs::write(b.project.join("mine.txt"), "mine\n").unwrap();
+    for t in ["second", "third", "fourth"] {
+        a.turn(t).unwrap();
+    }
+    a.undo().unwrap();
+    let id = a.session_id().to_string();
+    drop(a);
+    let mut a = b.agent_with(|o| o.resume = Some(id));
+    let new = "new \u{e4} file.txt".to_string();
+    assert_eq!(a.earlier, [("a.txt".to_string(), Some(b"one\n".to_vec())), (new.clone(), None)]);
+    let t = a.target().unwrap();
+    a.shorten(&t).unwrap();
+    let Message::User { text, .. } = &a.history()[0] else { panic!() };
+    assert!(text.contains(&format!("Files changed: a.txt, {new}\n")), "{text}");
+    // Another conversation in the same project did not change them.
+    assert!(b.agent().earlier.is_empty());
+}
+
+#[test]
 fn a_summary_does_not_name_changes_that_were_taken_back() {
     let write = |f: &str, t: &str| Reply::call("write_file", json!({"path": f, "content": t}));
     let b = Bed::script(

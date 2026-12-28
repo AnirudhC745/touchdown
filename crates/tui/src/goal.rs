@@ -142,12 +142,14 @@ impl Files {
         }
     }
 
-    /// Files as they were before work that was cut off.
+    /// Files as they were before work that was cut off, or before a conversation that goes on.
     pub fn since(&mut self, root: &Path, files: Vec<(String, Option<Vec<u8>>)>) {
         for (name, old) in files {
             let path = root.join(&name);
             let text = old.map(String::from_utf8).transpose();
-            let diff = text.is_ok().then(Vec::new);
+            // A new picture is not text either.
+            let is_text = text.is_ok() && (!path.exists() || std::fs::read_to_string(&path).is_ok());
+            let diff = is_text.then(Vec::new);
             self.0.push(File { name, path, old: text.unwrap_or_default(), diff });
         }
         self.look_again();
