@@ -586,6 +586,8 @@ fn command(name: &str, args: &[&str], root: &Path) -> Verdict {
         | "apt-get" => match sub {
             "publish" | "push" => ask("this publishes a package"),
             "list" | "show" | "freeze" | "check" | "run" | "exec" | "" => Verdict::Allow,
+            // The scripts of a project, like `npm test`.
+            "test" | "run-script" if name == "composer" => Verdict::Allow,
             _ if matches!(name, "brew" | "apt" | "apt-get") => ask("this installs software on the computer"),
             _ => online("this downloads packages"),
         },
@@ -853,6 +855,8 @@ mod tests {
             "cargo test -q 2>&1 | tail -20",
             "git status && git diff",
             "npm test",
+            "composer test",
+            "composer run-script test",
             "python3 -m pytest -q",
             "FOO=1 make build",
             "git commit -m 'fix; rm -rf /'",
@@ -926,6 +930,7 @@ mod tests {
             "curl https://example.com",
             "git pull",
             "pip install x",
+            "composer install",
             "cd a && npx foo",
             "bash -c 'curl https://a.b'",
         ] {

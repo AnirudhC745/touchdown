@@ -37,7 +37,7 @@ use touchdown_models::{Cancel, Image, Kind, Message, Request, ToolCall, ToolSpec
 const MAX_OUTPUT: usize = 30_000;
 
 /// Nobody can answer a question or leave a pager here, and colours would only cost tokens.
-const QUIET: [(&str, &str); 8] = [
+const QUIET: [(&str, &str); 9] = [
     ("NO_COLOR", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("PAGER", "cat"),
@@ -47,6 +47,8 @@ const QUIET: [(&str, &str); 8] = [
     ("GIT_CONFIG_COUNT", "1"),
     ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
     ("GIT_CONFIG_VALUE_0", "false"),
+    // Composer ends a script after five minutes otherwise. The limit of the call itself still counts.
+    ("COMPOSER_PROCESS_TIMEOUT", "0"),
 ];
 /// A whole check that is faster than this may run again just to look for flaky tests.
 const QUICK: Duration = Duration::from_secs(20);
