@@ -4,6 +4,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+`touchdown ref`, when a test failed before your change too:
+
+- A new unhandled error in Vitest or a new obsolete snapshot in Jest is no longer hidden behind the old failure. It said FAILED BEFORE TOO, and now it says NO GOOD and names the error or the snapshot, or NO CALL if it is not clear that it is new
+- A test that only prints words like "coverage threshold not met" no longer leads to NO GOOD. The answer is NO CALL, because the output looks like a missed limit
+
+And when nothing but such an error or snapshot failed before:
+
+- A test that fails now is NO GOOD. It said NO CALL
+
+Installing:
+
 - Installing with npm or `npx` in the first minutes after a release could end with "Touchdown has no program for" your system. New versions now appear when everything they need can be downloaded, and the message names a command that helps
 
 ## 0.9.2 - 2026-12-28

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 pub(crate) mod blocked;
 pub(crate) mod coverage;
+pub(crate) mod extras;
 mod runs;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +45,9 @@ pub struct Checked {
     /// Limits for coverage. Read only for the clean copies too.
     #[serde(skip)]
     pub coverage: coverage::Coverage,
+    /// What fails outside of the tests.
+    #[serde(skip)]
+    pub extras: extras::Extras,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.

@@ -1397,6 +1397,126 @@ fn a_coverage_limit_that_is_missed_now_is_no_old_failure() {
     assert_eq!(said(TABLE, &format!("{TABLE}\n"), one).call, Call::FailedBefore);
 }
 
+/// A test that prints the words of a missed limit must not turn an old failure into a new one.
+#[test]
+fn a_test_can_print_the_words_of_a_missed_limit() {
+    let line = missed("lines", "12");
+    for (then, now) in [
+        // In Vitest, and as `console.log` looks in Jest.
+        (TABLE.into(), format!("stdout | a.test.js > ok\n{line}\n Test Files  1 failed (1)\n")),
+        (TABLE.into(), format!("  \u{25cf} Console\n\n    console.log\n      {line}\n")),
+        (String::new(), format!("{line}PASS b.test.js\n")),
+    ] {
+        let b = bed(&[("run.sh", COVER), ("said", &then)]);
+        put(&b, "said", &now);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, v.failed.len()), (Call::NoCall, 1), "{now}: {v:?}");
+        assert!(v.reason.contains("a test may have printed that"), "{v:?}");
+    }
+    // The same words at the commit do not excuse a limit that is really missed now.
+    let b = bed(&[("run.sh", COVER), ("said", &format!("{line}PASS b.test.js\n{TABLE}"))]);
+    put(&b, "said", &format!("{TABLE}{line}"));
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoGood);
+}
+
+/// The errors as Vitest shows them, and its summary with `failed` tests and two that pass.
+fn vitest(failed: &str, errors: &[&str]) -> String {
+    let mut s = String::new();
+    if !failed.is_empty() {
+        s += &format!(" FAIL  a.test.js > {failed}\n\n");
+    }
+    if !errors.is_empty() {
+        s += "\u{23af}\u{23af} Unhandled Errors \u{23af}\u{23af}\n\nVitest caught some during the test run.\n\n";
+        for e in errors {
+            s += &format!(
+                "\u{23af}\u{23af} Uncaught Exception \u{23af}\u{23af}\n{e}\n \u{276f} go a.js:1:9\n\n"
+            );
+            s += "This error originated in \"a.test.js\" test file. It doesn't mean\n";
+        }
+        s += "\u{23af}\u{23af}\u{23af}\u{23af}\n\n";
+    }
+    let (files, tests) = if failed.is_empty() { ("1 passed", "") } else { ("1 failed", "1 failed | ") };
+    s += &format!(" Test Files  {files} (1)\n      Tests  {tests}2 passed (3)\n");
+    match errors.len() {
+        0 => s,
+        n => s + &format!("     Errors  {n} error{}\n", if n == 1 { "" } else { "s" }),
+    }
+}
+
+/// Jest's summary with `failed` tests and obsolete snapshots.
+fn jest(failed: &str, unused: &[&str]) -> String {
+    let mut s = String::new();
+    if !failed.is_empty() {
+        s += &format!("FAIL a.test.js\n  \u{25cf} all \u{203a} {failed}\n\n");
+    }
+    let n = unused.len();
+    if n > 0 {
+        // Below the file, and again in the summary.
+        s += &format!("PASS a.test.js\n \u{203a} {n} snapshot obsolete.\n");
+        unused.iter().for_each(|u| s += &format!("   \u{2022} {u}\n"));
+        s += &format!(
+            "Snapshot Summary\n \u{203a} {n} snapshot obsolete from 1 test suite. To remove it, x.\n"
+        );
+        s += "   \u{21b3} a.test.js\n";
+        unused.iter().for_each(|u| s += &format!("       \u{2022} {u}\n"));
+    }
+    let tests = if failed.is_empty() { "" } else { "1 failed, " };
+    let gone = if n > 0 { format!("{n} obsolete, ") } else { String::new() };
+    s + &format!(
+        "\nTest Suites: 1 total\nTests:       {tests}4 passed, 5 total\nSnapshots:   {gone}1 passed, 1 total\n"
+    )
+}
+
+/// The run fails although no test does, and an old failure must not hide that.
+#[test]
+fn what_fails_outside_of_the_tests_is_seen() {
+    let run = "cat said\n! grep -Eq ' failed|Errors|obsolete' said\n";
+    let said = |then: String, now: String| {
+        let b = bed(&[("run.sh", run), ("said", &then), ("other", "1")]);
+        put(&b, "said", &now);
+        put(&b, "other", "2");
+        judge(&b, "sh run.sh")
+    };
+    for f in [vitest as fn(&str, &[&str]) -> String, jest] {
+        let (one, two) = ("TypeError: boom", "shows the page 1");
+        // New, alone and next to an old failure.
+        let v = said(f("", &[]), f("", &[one]));
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        assert!(v.reason.contains(one), "{v:?}");
+        let v = said(f("old", &[]), f("old", &[one]));
+        assert_eq!((v.call, v.failed.len(), v.failed_before.len()), (Call::NoGood, 0, 1), "{v:?}");
+        assert!(v.reason.contains(one), "{v:?}");
+        // One more, also when no test fails.
+        for old in ["", "old"] {
+            let v = said(f(old, &[one]), f(old, &[one, two]));
+            assert!(v.call == Call::NoGood && v.reason.contains(two), "{v:?}");
+        }
+        // It was there before.
+        assert_eq!(said(f("old", &[one]), f("old", &[one])).call, Call::FailedBefore);
+        assert_eq!(said(f("", &[one]), f("", &[one])).call, Call::NoCall);
+        assert_eq!(said(f("old", &[one]), f("old", &[])).call, Call::FailedBefore);
+        // It does not hide a test that fails now.
+        let v = said(f("", &[one]), f("fresh", &[one]));
+        assert_eq!((v.call, v.failed.len()), (Call::NoGood, 1), "{v:?}");
+    }
+    // Another error can be the old one in other words. The name of a snapshot is exact.
+    let v = said(vitest("old", &["Error: at 12:01"]), vitest("old", &["Error: at 12:02"]));
+    assert!(v.call == Call::NoCall && v.reason.contains("unhandled error"), "{v:?}");
+    assert_eq!(said(jest("old", &["a 1"]), jest("old", &["b 1"])).call, Call::NoGood);
+}
+
+#[test]
+fn an_error_that_comes_only_sometimes_accuses_nobody() {
+    // Only in the user's folder, or only in the copy.
+    for (here, copy) in [("yes", "no"), ("no", "yes")] {
+        let run = format!("case $PWD in *touchdown-ref-*) cat {copy};; *) cat {here};; esac\nexit 1\n");
+        let b = bed(&[("run.sh", &run), ("no", &vitest("old", &[])), ("yes", &vitest("old", &[]))]);
+        put(&b, "yes", &vitest("old", &["Error: x"]));
+        let v = judge(&b, "sh run.sh");
+        assert!(v.call == Call::NoCall && v.reason.contains("only sometimes"), "{here}: {v:?}");
+    }
+}
+
 #[test]
 fn where_tests_cannot_be_compared_coverage_accuses_nobody() {
     // At the commit no test passes, so that run is no measure for anything.
