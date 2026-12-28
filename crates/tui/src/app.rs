@@ -595,12 +595,12 @@ impl<W: Write> App<W> {
             self.settle();
         }
         self.flush_text();
-        let last = (self.v.status.spent > 0.0).then(|| {
-            dim(&format!(
-                "Used {} this session. Continue later with: touchdown resume",
-                dollars(self.v.status.spent)
-            ))
-        });
+        // Of some providers nobody knows the price, but every conversation can go on.
+        let talked = self.saved().is_some_and(|(dir, id)| !Session::points(&dir, &id).is_empty());
+        let spent = self.v.status.spent;
+        let used =
+            if spent > 0.0 { format!("Used {} this session. ", dollars(spent)) } else { String::new() };
+        let last = talked.then(|| dim(&format!("{used}Continue later with: touchdown resume")));
         let code = self.sign.end(self.failed.is_some());
         self.screen.finish(self.failed.take().map(|e| red(&e)).or(last));
         self.screen.send(&code.unwrap_or_default());
@@ -2098,7 +2098,7 @@ impl<W: Write> App<W> {
         let last = self.tried.take();
         let c = match r {
             Ok(c) => c,
-            Err(e) => return self.try_again(last, &here(&e.words), e.unchecked),
+            Err(e) => return self.try_again(last, &here(&e.words), e.unchecked, e.again),
         };
         let detail = c.detail.lines().map(|l| format!("\n{}", dim(&clean(l)))).collect::<String>();
         self.say(&format!("{} {}{detail}", green("✓"), clean(&c.text)));
@@ -2111,9 +2111,18 @@ impl<W: Write> App<W> {
 
     /// Without a model there is nothing else to do here, so a failed sign-in stays where it was.
     /// A key that could not be checked is kept for one more Enter, also when another model is there.
-    fn try_again(&mut self, last: Option<Login>, wrong: &str, unchecked: bool) {
+    fn try_again(&mut self, last: Option<Login>, wrong: &str, unchecked: bool, ask: Vec<Field>) {
         let new = !self.router.has_model();
         match last.filter(|_| !self.cancel.is_stopped()) {
+            // The server wants a key after all, or the address that was just typed is wrong.
+            Some(Login { id, url, key }) if ask == [Field::Key] || !ask.is_empty() && url.is_some() => {
+                let mut input = Input::default();
+                if ask[0] == Field::Address {
+                    input.set(url.as_deref().unwrap_or_default());
+                }
+                let login = Login { id, url, key: None };
+                self.form = Some(Form { login, left: ask, input, wrong: wrong.into(), again: key });
+            }
             Some(Login { id, url, key: Some(key) }) if new || unchecked => {
                 let login = Login { id, url, key: None };
                 let (left, input) = (vec![Field::Key], Input::default());
@@ -2295,6 +2304,16 @@ impl<W: Write> App<W> {
         if !self.asking.is_empty() {
             return self.answer(k);
         }
+        // As in the text box, it leaves only when nothing is typed.
+        let typed = match (&self.picker, &self.form) {
+            (Some(p), _) => Some(p.filter.is_empty()),
+            (_, Some(f)) => Some(f.input.text.is_empty()),
+            _ => None,
+        };
+        if ctrl && k.code == KeyCode::Char('d') && typed == Some(true) {
+            self.quit = true;
+            return;
+        }
         if self.picker.is_some() {
             return self.pick(k);
         }
@@ -2464,7 +2483,7 @@ impl<W: Write> App<W> {
             }
             KeyCode::PageUp => p.at = p.at.saturating_sub(10),
             KeyCode::PageDown => p.at = (p.at + 10).min(n.saturating_sub(1)),
-            KeyCode::Char(c) => {
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
                 p.filter.push(c);
                 p.at = 0;
             }
@@ -2695,7 +2714,7 @@ impl<W: Write> App<W> {
                 f.extend(wrap(&form.wrong, cols - 4).iter().map(|l| format!("  {}", red(l))));
             }
             let hidden = if secret { "the key stays on this computer · " } else { "" };
-            let enter = match form.again.is_some() && form.input.text.is_empty() {
+            let enter = match secret && form.again.is_some() && form.input.text.is_empty() {
                 true => "enter tries the same key again",
                 false => "enter to go on",
             };
@@ -3946,6 +3965,101 @@ mod tests {
         assert!(s.contains("fix the footer") && s.contains("all fixed"), "{s}");
         assert_eq!(b.fake.chats().len(), 1);
         assert_eq!(Config::load(&Home(b.dir.join("home"))).unwrap().model, "mine:t/best");
+    }
+
+    /// A model server that wants a key at `/v1`, and has no models anywhere else.
+    fn locked() -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut asked = [0; 4096];
+                let n = s.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..n]).to_lowercase();
+                let (code, body) = match asked.starts_with("get /v1/") {
+                    true if asked.contains("bearer sesame") => (200, r#"{"data":[{"id":"mine-1"}]}"#),
+                    true => (401, r#"{"error":{"message":"no"}}"#),
+                    false => (200, r#"{"data":[]}"#),
+                };
+                let n = body.len();
+                let _ =
+                    write!(s, "HTTP/1.1 {code} X\r\ncontent-length: {n}\r\nconnection: close\r\n\r\n{body}");
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn an_own_server_may_want_a_key_and_a_wrong_address_can_be_corrected() {
+        let mut b = Bed::new("locked", vec![], Mode::Auto);
+        let enter = |b: &mut Bed, s: &str| {
+            b.write(s);
+            b.key(KeyCode::Enter);
+            b.until(|a| a.v.busy.is_none());
+            b.see()
+        };
+        enter(&mut b, "/login other");
+        let url = locked();
+        enter(&mut b, &url);
+        let s = enter(&mut b, "mine");
+        assert!(s.contains("No models were found at") && s.contains("many end in /v1"), "{s}");
+        assert!(!s.contains("ready") && !s.contains("same key"), "{s}");
+        // The address waits to be corrected, and the name is known.
+        assert_eq!(b.app.form.as_ref().unwrap().input.text, url);
+        let s = enter(&mut b, "/v1");
+        assert!(s.contains("Paste your mine key") && s.contains("asks for a key"), "{s}");
+        assert!(!s.contains("Nothing answers"), "{s}");
+        let saved = |b: &Bed| Config::load(&Home(b.dir.join("home"))).unwrap().providers.len();
+        assert_eq!(saved(&b), 0);
+        let s = enter(&mut b, "sesame");
+        assert!(s.contains("mine is ready: 1 models") && b.app.picker.is_some(), "{s}");
+        assert_eq!(saved(&b), 1);
+        // Nobody is there at all. That is an address to correct as well.
+        b.key(KeyCode::Esc);
+        enter(&mut b, "/login other");
+        enter(&mut b, "http://127.0.0.1:1/v1");
+        let s = enter(&mut b, "off");
+        assert!(s.contains("Nothing answers at") && b.app.form.is_some(), "{s}");
+    }
+
+    #[test]
+    fn ctrl_d_leaves_from_a_list_and_a_form_too() {
+        let mut b = Bed::new("ctrl-d", vec![], Mode::Auto);
+        let d = |b: &mut Bed| {
+            b.app.handle(Msg::Term(Term::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))));
+            std::mem::take(&mut b.app.quit)
+        };
+        b.app.pick_provider();
+        b.write("ope");
+        assert!(!d(&mut b) && b.app.picker.as_ref().unwrap().filter == "ope", "something is typed");
+        b.app.pick_provider();
+        assert!(d(&mut b));
+        b.app.picker = None;
+        b.app.login("other");
+        assert!(d(&mut b));
+        b.write("http");
+        assert!(!d(&mut b) && b.app.form.is_some());
+    }
+
+    #[test]
+    fn the_last_line_says_how_to_go_on() {
+        let last = "Continue later with: touchdown resume";
+        let mut b = Bed::new("last-line", vec![Reply::text("hello")], Mode::Auto);
+        b.write("hi");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        // As with a provider whose prices nobody knows.
+        b.app.v.status.spent = 0.0;
+        b.app.leave();
+        assert!(b.see().contains(last) && !b.see().contains("Used"), "{}", b.see());
+        b.app.v.status.spent = 0.5;
+        b.app.leave();
+        assert!(b.see().contains(&format!("Used $0.50 this session. {last}")), "{}", b.see());
+        // Nothing was said, so there is nothing to go on with.
+        let mut b = Bed::new("last-line-none", vec![], Mode::Auto);
+        b.app.leave();
+        assert!(!b.see().contains("Continue"), "{}", b.see());
     }
 
     #[test]

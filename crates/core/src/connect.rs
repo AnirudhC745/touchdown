@@ -1,7 +1,7 @@
 //! Connecting model providers and search services, for `touchdown login` and for `/login` in the app.
 //! Nothing here asks questions or draws; a key is checked before it is saved.
 
-use crate::config::{Config, Home, ProviderConfig};
+use crate::config::{Config, Home, ProviderConfig, key_vars};
 use crate::router::builtin;
 use crate::{Result, Router, account};
 use std::net::TcpStream;
@@ -63,9 +63,30 @@ pub fn page(id: &str) -> Option<&'static str> {
 }
 
 pub fn key_from_env(id: &str) -> Option<(String, Secret)> {
-    let var = format!("{}_API_KEY", id.to_uppercase().replace('-', "_"));
-    let key = std::env::var(&var).ok().filter(|v| !v.trim().is_empty())?;
-    Some((var, Secret::new(key)))
+    key_vars(id).into_iter().find_map(|var| {
+        let key = std::env::var(&var).ok().filter(|v| !v.trim().is_empty())?;
+        Some((var, Secret::new(key)))
+    })
+}
+
+/// Why nothing can be asked yet, and the command that changes it. For scripts and editors, which cannot choose.
+pub fn no_model(router: &Router) -> String {
+    let ids = router.connected();
+    let ready: Vec<String> = ids
+        .iter()
+        .map(|id| match key_from_env(id) {
+            Some((var, _)) => format!("{} has a key in {var}", name(id)),
+            None => format!("{} is connected", name(id)),
+        })
+        .collect();
+    match &ids[..] {
+        [] => "No model provider yet. Run `touchdown login` in a terminal to choose one, or set the key of one: ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or TENSORFACTORY_API_KEY.".into(),
+        [id, more @ ..] => format!(
+            "{}, but no model is chosen yet. Choose one in a terminal with `touchdown login{}`, or name it: touchdown run -m {id}:<model> \"task\"",
+            ready.join(", "),
+            if more.is_empty() { format!(" {id}") } else { String::new() },
+        ),
+    }
 }
 
 pub fn read_key(text: &str) -> Result<Secret> {
@@ -143,11 +164,13 @@ pub struct Failed {
     pub words: String,
     /// Nobody could say whether the key is right, so the same one is worth another try.
     pub unchecked: bool,
+    /// What to ask for again.
+    pub again: Vec<Field>,
 }
 
 impl From<String> for Failed {
     fn from(words: String) -> Failed {
-        Failed { words, unchecked: false }
+        Failed { words, unchecked: false, again: vec![] }
     }
 }
 
@@ -166,7 +189,7 @@ impl From<Failed> for String {
 fn refused(e: Error, id: &str, typed: bool) -> Failed {
     let unchecked = e.can_retry();
     let words = refusal(e, id, key_from_env(id).map(|k| k.0).filter(|_| !typed));
-    Failed { words, unchecked }
+    Failed { words, unchecked, again: vec![] }
 }
 
 /// `var` is where the key came from, if nobody typed it.
@@ -198,6 +221,16 @@ fn not_running(id: &str, url: &str) -> String {
         "lmstudio" if usual => "Nothing answers: the server of LM Studio is not running. Start it with `lms server start`, then try again.".into(),
         _ => format!("Nothing answers at {url}. Start it, then try again."),
     }
+}
+
+/// The address may be wrong, unless it is the usual one of that provider.
+fn no_models(id: &str, url: &str) -> String {
+    let hint = match (builtin(id).is_some_and(|c| c.base_url == url), url.ends_with("/v1")) {
+        (true, _) => "",
+        (_, true) => " Check the address, and whether a model is loaded there.",
+        _ => " Check the address; many end in /v1.",
+    };
+    format!("No models were found at {url}.{hint}")
 }
 
 fn keep(home: &Home, id: &str, key: Option<&Secret>) -> Result<()> {
@@ -275,18 +308,21 @@ pub fn check_address(url: &str) -> Result<()> {
     Err("The address must start with https://, or your key could be read by others.".into())
 }
 
-/// Any provider except TensorFactory and ChatGPT. The key is saved only when `save` is set.
+/// Any provider except TensorFactory and ChatGPT. The key is saved only when `save` is set. Without
+/// `unlisted`, a server that names no models is not taken.
 pub fn provider(
     router: &Router,
     id: &str,
     conf: ProviderConfig,
     key: Option<&Secret>,
     save: bool,
+    unlisted: bool,
 ) -> Result<Connected, Failed> {
     check_address(&conf.base_url)?;
     let local = is_local(&conf.base_url);
     let wire = if conf.format == "anthropic" { Wire::Anthropic } else { Wire::OpenAi };
     let p = Provider { id: id.into(), wire, base_url: conf.base_url.clone(), key: key.cloned() };
+    let address = || if builtin(id).is_none() { vec![Field::Address, Field::Key] } else { vec![] };
     let models = match Catalog::fetch(&p) {
         Ok(c) => {
             // OpenRouter shows its list to everyone, so the list says nothing about the key.
@@ -295,13 +331,25 @@ pub fn provider(
             }
             c.models
         }
-        Err(_) if local => return Err(not_running(id, &conf.base_url).into()),
-        // Some servers have no list; others are only known to work once a model is used.
+        Err(e) if local && key.is_none() && matches!(e.kind, ErrorKind::Auth | ErrorKind::Refused) => {
+            let words = format!("{} asks for a key.", conf.base_url);
+            return Err(Failed { again: vec![Field::Key], ..words.into() });
+        }
+        Err(e) if local && e.kind == ErrorKind::Network && !is_running(&conf.base_url) => {
+            return Err(Failed { again: address(), ..not_running(id, &conf.base_url).into() });
+        }
+        // Some servers have no list, and at a wrong address there is none either.
         Err(e) if e.kind == ErrorKind::Invalid && builtin(id).is_none() => vec![],
+        // It is something else, such as a website.
+        Err(e) if local && e.kind == ErrorKind::Network => vec![],
         Err(e) => return Err(refused(e, id, save)),
     };
     if id == "ollama" && models.is_empty() {
         return Err("Ollama is running, but it has no models yet. Get one that can use tools with `ollama pull <name>`, then try again.".into());
+    }
+    let none = models.is_empty().then(|| no_models(id, &conf.base_url));
+    if let Some(words) = none.clone().filter(|_| !unlisted) {
+        return Err(Failed { again: address(), ..words.into() });
     }
     let saved = key.filter(|_| save);
     keep(router.home(), id, saved)?;
@@ -310,7 +358,12 @@ pub fn provider(
     config.save(router.home())?;
     router.learn()?;
     Ok(Connected {
-        text: format!("{} is ready: {} models.", name(id), models.len()),
+        text: match none {
+            Some(words) => {
+                format!("{} is saved. {words} If it has no list, name a model yourself.", name(id))
+            }
+            None => format!("{} is ready: {} models.", name(id), models.len()),
+        },
         detail: hidden_by_env(id, saved),
         models: models.into_iter().filter(|m| m.kind == Kind::Language && m.tools).map(|m| m.id).collect(),
     })
@@ -386,7 +439,7 @@ pub fn login(
         "tensorfactory" => tensorfactory(router, key.ok_or("A key is needed.")?, save),
         "chatgpt" => Ok(chatgpt(router, cancel, show)?),
         _ if is_search(id) => Ok(search(router, id, url, key, save)?),
-        _ => provider(router, id, settings(router, id, url)?, key, save),
+        _ => provider(router, id, settings(router, id, url)?, key, save, false),
     }
 }
 
@@ -453,7 +506,7 @@ mod tests {
             format!("Nothing answers at {own}. Start it, then try again.")
         );
         let off = ProviderConfig { base_url: "http://127.0.0.1:1/v1".into(), ..Default::default() };
-        let e = provider(&bed("off", vec![]).0, "ollama", off, None, false).unwrap_err().words;
+        let e = provider(&bed("off", vec![]).0, "ollama", off, None, false, false).unwrap_err().words;
         assert_eq!(e, "Nothing answers at http://127.0.0.1:1/v1. Start it, then try again.");
         // It runs, but nobody has downloaded a model. Then it is not connected.
         let (l, r) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), bed("empty", vec![]).0);
@@ -466,9 +519,35 @@ mod tests {
             write!(s, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
         });
         let conf = ProviderConfig { base_url: url, ..Default::default() };
-        let e = provider(&r, "ollama", conf, None, false).unwrap_err().words;
+        let e = provider(&r, "ollama", conf, None, false, false).unwrap_err().words;
         assert!(e.contains("no models yet") && e.contains("ollama pull"), "{e}");
         assert!(Config::load(r.home()).unwrap().providers.is_empty());
+    }
+
+    #[test]
+    fn a_server_without_a_list_is_taken_only_from_whoever_names_it() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let conf = ProviderConfig {
+            base_url: format!("http://{}/v1", l.local_addr().unwrap()),
+            ..Default::default()
+        };
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = l.accept().unwrap();
+                let _ = s.read(&mut [0; 4096]);
+                let _ = write!(s, "HTTP/1.1 404 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+            }
+        });
+        let (r, _fake) = bed("unlisted", vec![]);
+        let e = provider(&r, "work", conf.clone(), None, false, false).unwrap_err();
+        assert!(e.words.starts_with("No models were found at http://127"), "{e:?}");
+        assert_eq!(e.again, [Field::Address, Field::Key]);
+        assert!(Config::load(r.home()).unwrap().providers.is_empty());
+        let c = provider(&r, "work", conf.clone(), None, false, true).unwrap();
+        assert!(c.text.contains("work is saved. No models were found"), "{c:?}");
+        assert_eq!(Config::load(r.home()).unwrap().providers.len(), 1);
+        std::fs::remove_dir_all(&r.home().0).unwrap();
     }
 
     #[test]
