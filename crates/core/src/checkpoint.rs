@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use touchdown_models::Cancel;
 
 const SKIP: &str = ".env\n.env.*\n.brain\nnode_modules\ntarget/\n.venv\nvenv/\n__pycache__/\ndist/\nbuild/\n.next/\n.gradle/\n*.pem\n*.key\n.DS_Store\n";
 
@@ -16,6 +19,15 @@ pub struct Checkpoints {
     store: PathBuf,
     /// Git allows one save at a time.
     saving: Mutex<()>,
+    /// Names this window, because another one may be open in the same project.
+    me: String,
+    opened: u64,
+}
+
+/// Held while the store changes. Other windows wait. It ends by itself, also after a crash.
+struct Hold<'a> {
+    _here: MutexGuard<'a, ()>,
+    everywhere: fs::File,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,12 +38,44 @@ pub struct Turn {
     pub before: String,
     pub after: String,
     pub title: String,
+    /// The window it happened in, and when it ended, in milliseconds.
+    #[serde(default)]
+    pub by: String,
+    #[serde(default)]
+    pub at: u64,
+    /// Files that changed meanwhile, but in another window.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub others: BTreeSet<String>,
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn claimed(file: &Path) -> BTreeSet<String> {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
+}
+
+/// Whether the program with this number is still there. If nobody can say, it is.
+fn runs(pid: &str) -> bool {
+    #[cfg(unix)]
+    if let Ok(p) = pid.parse::<i32>() {
+        let gone = unsafe { libc::kill(p, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        return !gone;
+    }
+    let _ = pid;
+    true
 }
 
 impl Checkpoints {
     /// `None` when git is missing.
     pub fn open(root: &Path, folder: &Path) -> Option<Checkpoints> {
-        let c = Checkpoints { root: root.into(), store: folder.join("undo.git"), saving: Mutex::new(()) };
+        static N: AtomicU64 = AtomicU64::new(0);
+        let me = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+        let (store, opened) = (folder.join("undo.git"), now());
+        let c = Checkpoints { root: root.into(), store, saving: Mutex::new(()), me, opened };
         if !c.store.join("HEAD").exists() {
             fs::create_dir_all(&c.store).ok()?;
             c.git(&["init", "-q"]).ok()?;
@@ -45,8 +89,7 @@ impl Checkpoints {
         self.git_on(None, args)
     }
 
-    /// With its own `index`, git leaves the one for undo alone.
-    fn git_on(&self, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
+    fn command(&self, index: Option<&Path>, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
         cmd.args(["-c", "core.autocrlf=false", "-c", "core.quotepath=false", "-c", "gc.auto=0"])
             .args(args)
@@ -59,7 +102,12 @@ impl Checkpoints {
         if let Some(i) = index {
             cmd.env("GIT_INDEX_FILE", i);
         }
-        let o = cmd.output().map_err(|e| format!("git: {e}"))?;
+        cmd
+    }
+
+    /// With its own `index`, git leaves the one for undo alone.
+    fn git_on(&self, index: Option<&Path>, args: &[&str]) -> Result<Vec<u8>> {
+        let o = self.command(index, args).output().map_err(|e| format!("git: {e}"))?;
         if o.status.success() {
             Ok(o.stdout)
         } else {
@@ -71,24 +119,134 @@ impl Checkpoints {
         Ok(String::from_utf8_lossy(&self.git(args)?).trim().to_string())
     }
 
+    fn hold(&self, cancel: &Cancel) -> Result<Hold<'_>> {
+        let here = self.saving.lock().unwrap();
+        let file = fs::File::create(self.store.join("window.lock")).map_err(|e| format!("undo: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+                    return Err(format!("undo: {e}"));
+                }
+                cancel.sleep(Duration::from_millis(20)).map_err(|e| e.message)?;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = cancel;
+        // Nobody else is at work, so this is from a git that was stopped. Git would refuse to go on.
+        let _ = fs::remove_file(self.store.join("index.lock"));
+        Ok(Hold { _here: here, everywhere: file })
+    }
+
     /// Saves the project as it is now and returns its id.
     pub fn save(&self) -> Result<String> {
-        let _one = self.saving.lock().unwrap();
+        self.save_unless(&Cancel::default())
+    }
+
+    /// As `save`, but gives up at once when the user stops. The next save then starts anew.
+    pub fn save_unless(&self, cancel: &Cancel) -> Result<String> {
+        let hold = self.hold(cancel)?;
+        self.take(&hold, cancel)
+    }
+
+    /// Waits a moment for a save that was told to stop, so that no git goes on after the program.
+    pub fn settle(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while self.saving.try_lock().is_err() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn take(&self, hold: &Hold, cancel: &Cancel) -> Result<String> {
         // The first save takes in every file of the project. A "big" file goes straight into one pack,
         // and that is many times faster than one small file for each. Later saves are small, and each
         // would leave a pack of its own.
-        let packed = !self.store.join("index").exists()
-            && self.git(&["-c", "core.bigFileThreshold=1", "add", "-A", "--ignore-errors", "."]).is_ok();
-        let added = if packed { Ok(vec![]) } else { self.git(&["add", "-A", "--ignore-errors", "."]) };
+        let first = !self.store.join("index").exists();
+        let packed = first && self.add(hold, &["-c", "core.bigFileThreshold=1"], cancel).is_ok();
+        let added = if packed { Ok(()) } else { self.add(hold, &[], cancel) };
+        if cancel.is_stopped() && added.is_err() {
+            self.sweep();
+            return Err("stopped".into());
+        }
         added.or_else(|e| {
             // One unreadable file should not turn undo off.
-            if e.contains("adding files failed") || e.contains("Permission denied") {
-                Ok(vec![])
-            } else {
-                Err(e)
-            }
+            if e.contains("adding files failed") || e.contains("Permission denied") { Ok(()) } else { Err(e) }
         })?;
         self.text(&["write-tree"])
+    }
+
+    fn add(&self, hold: &Hold, how: &[&str], cancel: &Cancel) -> Result<()> {
+        cancel.check().map_err(|e| e.message)?;
+        let args = [how, &["add", "-A", "--ignore-errors", "."]].concat();
+        let long = Duration::from_secs(24 * 3600);
+        let mut cmd = self.command(None, &args);
+        #[cfg(unix)]
+        {
+            use std::os::{fd::AsRawFd, unix::process::CommandExt};
+            let fd = hold.everywhere.as_raw_fd();
+            // Git keeps the lock as well. If this program ends first, others wait until git is done.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                })
+            };
+        }
+        #[cfg(not(unix))]
+        let _ = hold;
+        let o = crate::shell::run(cmd, None, long, cancel, &mut |_| {}).map_err(|e| format!("git: {e}"))?;
+        if o.code == Some(0) { Ok(()) } else { Err(o.text.trim().to_string()) }
+    }
+
+    /// Half of a pack is of no use to anybody, and it can be as large as the project.
+    fn sweep(&self) {
+        let _ = fs::remove_file(self.store.join("index.lock"));
+        for e in fs::read_dir(self.store.join("objects/pack")).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with("tmp_") {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+
+    fn claims(&self, who: &str) -> PathBuf {
+        self.store.join(format!("window-{who}.txt"))
+    }
+
+    /// Says that this window changed the file, so that no other takes it for its own.
+    pub(crate) fn claim(&self, path: &str) {
+        use std::io::Write;
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(self.claims(&self.me)) {
+            let _ = f.write_all(format!("{path}\0").as_bytes());
+        }
+    }
+
+    /// Files that other windows changed since `then`, in work that has ended or still goes on.
+    fn others(&self, turns: &[Turn], then: u64) -> BTreeSet<String> {
+        let mut all = BTreeSet::new();
+        for t in turns.iter().filter(|t| t.by != self.me && t.at >= then) {
+            let theirs = self.changed(&t.before, &t.after).unwrap_or_default();
+            all.extend(theirs.into_iter().map(|c| c.1).filter(|p| !t.others.contains(p)));
+        }
+        for e in fs::read_dir(&self.store).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(who) = name.strip_prefix("window-").and_then(|n| n.strip_suffix(".txt")) else {
+                continue;
+            };
+            if who == self.me {
+                continue;
+            }
+            if runs(who.split('-').next().unwrap_or("")) {
+                all.extend(claimed(&e.path()));
+            } else {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        all
     }
 
     fn turns(&self) -> Vec<Turn> {
@@ -103,15 +261,36 @@ impl Checkpoints {
 
     /// Records a finished turn. Returns the changed files.
     pub fn finish(&self, before: &str, id: &str, title: &str) -> Result<Vec<String>> {
-        let after = self.save()?;
+        self.finish_since(before, id, title, u64::MAX)
+    }
+
+    /// As `finish`, for a turn that began at `then`. What another window changed since is not part of it,
+    /// unless this one claimed it as well.
+    pub(crate) fn finish_since(&self, before: &str, id: &str, title: &str, then: u64) -> Result<Vec<String>> {
+        let hold = self.hold(&Cancel::default())?;
+        let files = self.record(&hold, before, id, title, then);
+        let _ = fs::remove_file(self.claims(&self.me));
+        files
+    }
+
+    fn record(&self, hold: &Hold, before: &str, id: &str, title: &str, then: u64) -> Result<Vec<String>> {
+        let after = self.take(hold, &Cancel::default())?;
         if after == before {
             return Ok(vec![]);
         }
         let mut turns = self.turns();
-        turns.push(Turn { id: id.into(), before: before.into(), after: after.clone(), title: title.into() });
+        let (others, mine) = (self.others(&turns, then), claimed(&self.claims(&self.me)));
+        let changed = self.changed(before, &after)?.into_iter().map(|c| c.1);
+        let (others, files): (BTreeSet<String>, BTreeSet<String>) =
+            changed.partition(|p| others.contains(p) && !mine.contains(p));
+        if files.is_empty() {
+            return Ok(vec![]);
+        }
+        let (id, before, title, by) = (id.into(), before.into(), title.into(), self.me.clone());
+        turns.push(Turn { id, before, after, title, by, at: now(), others });
         let extra = turns.len().saturating_sub(1000);
         self.write_turns(&turns[extra..])?;
-        Ok(self.changed(before, &after)?.into_iter().map(|c| c.1).collect())
+        Ok(files.into_iter().collect())
     }
 
     /// Turns `dir`, a copy of the project as it is `now`, into the project as it was `before`. Git does
@@ -162,7 +341,8 @@ impl Checkpoints {
     /// Puts the project back to how it was at `then`, if every difference is `ours`. Otherwise nothing
     /// is touched: half of it would be neither the one state nor the other. Returns the files.
     pub(crate) fn put_back(&self, then: &str, ours: impl Fn(&str) -> bool) -> Result<Vec<String>> {
-        let now = self.save()?;
+        let hold = self.hold(&Cancel::default())?;
+        let now = self.take(&hold, &Cancel::default())?;
         let mut done = vec![];
         let list = self.changed(then, &now)?;
         if !list.iter().all(|c| ours(&c.1)) {
@@ -192,27 +372,34 @@ impl Checkpoints {
 
     /// Takes back the last turn. Files the user edited since then are never overwritten.
     pub fn undo(&self) -> Result<(String, Vec<String>)> {
-        let turn = self.turns().pop().ok_or("There is nothing to undo.")?;
-        let now = self.save()?;
-        let files = self.take_back(std::slice::from_ref(&turn), &now)?;
+        let hold = self.hold(&Cancel::default())?;
         let mut turns = self.turns();
-        turns.pop();
+        // What another window did since this one opened is not what the user sees here.
+        let at = turns.iter().rposition(|t| t.by == self.me || t.at < self.opened);
+        let at = at.ok_or(match turns.is_empty() {
+            true => "There is nothing to undo.",
+            false => "There is nothing to undo here. The last change was made in another window.",
+        })?;
+        let turn = turns.remove(at);
+        let now = self.take(&hold, &Cancel::default())?;
+        let files = self.take_back(std::slice::from_ref(&turn), &now)?;
         self.write_turns(&turns)?;
         Ok((turn.title, files))
     }
 
     /// Takes back all of these turns together. `undo` brings the files forward again.
     pub fn rewind(&self, ids: &[String]) -> Result<Vec<String>> {
+        let hold = self.hold(&Cancel::default())?;
         let (mut back, kept): (Vec<Turn>, Vec<Turn>) =
             self.turns().into_iter().partition(|t| !t.id.is_empty() && ids.contains(&t.id));
         if back.is_empty() {
             return Ok(vec![]);
         }
-        let now = self.save()?;
+        let now = self.take(&hold, &Cancel::default())?;
         let files = self.take_back(&back, &now)?;
         self.write_turns(&kept)?;
         let title = format!("going back before \"{}\"", back.remove(0).title);
-        self.finish(&now, "", &title)?;
+        self.record(&hold, &now, "", &title, u64::MAX)?;
         Ok(files)
     }
 
@@ -223,6 +410,9 @@ impl Checkpoints {
         let mut clash = BTreeSet::new();
         for (i, t) in turns.iter().enumerate() {
             for (kind, path) in self.changed(&t.before, &t.after)? {
+                if t.others.contains(&path) {
+                    continue;
+                }
                 first.entry(path).or_insert((kind, t.before.clone()));
             }
             let next = turns.get(i + 1).map_or(now, |n| n.before.as_str());
@@ -312,6 +502,95 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "");
         assert!(!root.join("new.txt").exists());
         assert_eq!(c.save().unwrap(), before);
+    }
+
+    #[test]
+    fn a_stopped_first_save_leaves_a_good_store() {
+        let t = Temp::new("stopped");
+        let root = t.0.join("project");
+        for i in 0..8 {
+            let f = fs::File::create(root.join(format!("{i}.bin"))).unwrap();
+            f.set_len(100_000_000 + i).unwrap();
+        }
+        let c = Checkpoints::open(&root, &t.0).unwrap();
+        let cancel = Cancel::default();
+        let took = std::thread::scope(|s| {
+            let job = s.spawn(|| c.save_unless(&cancel));
+            while !c.store.join("index.lock").exists() {
+                assert!(!job.is_finished());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let since = std::time::Instant::now();
+            cancel.stop();
+            assert!(job.join().unwrap().is_err());
+            since.elapsed()
+        });
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        let left = fs::read_dir(c.store.join("objects/pack")).unwrap().count();
+        assert!(left == 0 && !c.store.join("index.lock").exists());
+        for i in 0..8 {
+            fs::write(root.join(format!("{i}.bin")), "small").unwrap();
+        }
+        // Also when the computer went off, and nobody could tidy up.
+        fs::write(c.store.join("index.lock"), "").unwrap();
+        let before = c.save().unwrap();
+        fs::write(root.join("1.bin"), "new").unwrap();
+        assert_eq!(c.finish(&before, "", "turn").unwrap(), ["1.bin"]);
+        c.undo().unwrap();
+        assert_eq!(fs::read_to_string(root.join("1.bin")).unwrap(), "small");
+    }
+
+    #[test]
+    fn two_windows_undo_only_their_own() {
+        let t = Temp::new("windows");
+        let root = t.0.join("project");
+        let write = |f: &str, text: &str| fs::write(root.join(f), text).unwrap();
+        let read = |f: &str| fs::read_to_string(root.join(f)).unwrap();
+        for f in ["a", "b", "c"] {
+            write(f, "old");
+        }
+        let one = Checkpoints::open(&root, &t.0).unwrap();
+        let two = Checkpoints::open(&root, &t.0).unwrap();
+        let (began, before) = (now(), one.save().unwrap());
+        // The other window works meanwhile: one turn ends, the next is still going on.
+        write("b", "two");
+        two.claim("b");
+        assert_eq!(two.finish_since(&before, "", "two", began).unwrap(), ["b"]);
+        write("c", "two");
+        two.claim("c");
+        // This one only answered a question.
+        assert!(one.finish_since(&before, "", "one", began).unwrap().is_empty());
+        assert!(one.undo().unwrap_err().contains("another window"));
+        write("a", "one");
+        one.claim("a");
+        assert_eq!(one.finish_since(&before, "", "one", began).unwrap(), ["a"]);
+        assert_eq!(two.undo().unwrap(), ("two".into(), vec!["b".into()]));
+        assert_eq!((read("a"), read("b"), read("c")), ("one".into(), "old".into(), "two".into()));
+        assert_eq!(one.undo().unwrap(), ("one".into(), vec!["a".into()]));
+        assert_eq!((read("a"), read("c")), ("old".into(), "two".into()));
+        // The next day everything from before can be undone, in any window.
+        let before = two.save().unwrap();
+        write("c", "three");
+        two.finish(&before, "", "late").unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(Checkpoints::open(&root, &t.0).unwrap().undo().unwrap().0, "late");
+        // Both changed the same file: then it belongs to both.
+        let (began, before) = (now(), one.save().unwrap());
+        write("b", "both");
+        two.claim("b");
+        one.claim("b");
+        assert_eq!(one.finish_since(&before, "", "one", began).unwrap(), ["b"]);
+        assert_eq!(two.finish_since(&before, "", "two", began).unwrap(), ["b"]);
+        fs::remove_file(two.store.join("turns.jsonl")).unwrap();
+        // A window that crashed holds nothing back.
+        write("a", "one");
+        fs::write(one.claims("999999999-0"), "a\0").unwrap();
+        let before = one.turns();
+        assert!(before.is_empty());
+        let last = one.text(&["rev-parse", &two.save().unwrap()]).unwrap();
+        write("a", "again");
+        assert_eq!(one.finish_since(&last, "", "one", began).unwrap(), ["a"]);
+        assert!(!one.claims("999999999-0").exists());
     }
 
     #[cfg(unix)]

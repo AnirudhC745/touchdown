@@ -1027,6 +1027,9 @@ impl Tools {
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
         self.touched.lock().unwrap().insert(self.shown(full));
+        if let Some(u) = &self.undo {
+            u.claim(&self.shown(full));
+        }
         let (old, now) = (old.map(hash), hash(text.as_bytes()));
         let mut wrote = self.wrote.lock().unwrap();
         let w = wrote.entry(self.shown(full)).or_insert(Wrote { first: old, last: now, alone: true });

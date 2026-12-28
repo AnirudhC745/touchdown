@@ -2029,3 +2029,87 @@ fn keys_are_not_lost_when_their_file_has_a_mistake() {
     }
     fs::remove_dir_all(&home.0).unwrap();
 }
+
+/// Another window saves for a long time.
+#[cfg(unix)]
+fn busy_store(b: &Bed) -> fs::File {
+    use std::os::fd::AsRawFd;
+    let store = fs::read_dir(b.home.path("undo")).unwrap().flatten().next().unwrap().path().join("undo.git");
+    let f = fs::File::create(store.join("window.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_and_plain_answers_do_not_wait_for_the_save() {
+    let edit = Reply::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}));
+    let b = Bed::script(&[("a.txt", "x")], vec![Reply::text("An answer."), edit]);
+    let mut a = b.agent();
+    let busy = busy_store(&b);
+    let since = std::time::Instant::now();
+    assert_eq!(a.turn("what is this?").unwrap(), Outcome::Finished);
+    assert!(since.elapsed() < std::time::Duration::from_secs(5));
+    let stop = a.tools.cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        stop.stop();
+    });
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Stopped);
+    assert!(since.elapsed() < std::time::Duration::from_secs(10));
+    // Changed now, it could not be undone.
+    assert_eq!(fs::read_to_string(b.project.join("a.txt")).unwrap(), "x");
+    let notes = b.ui.events.lock().unwrap().iter().filter(|e| matches!(e, Event::Notice(_))).count();
+    assert_eq!(notes, 0);
+    drop(busy);
+}
+
+#[test]
+fn a_conversation_goes_on_with_its_model() {
+    let b = Bed::script(&[("a.txt", "x")], vec![]);
+    let mut a = b.agent();
+    a.turn("first").unwrap();
+    let first = a.points()[0].id.clone();
+    a.choice = "t/best".into();
+    a.turn("second").unwrap();
+    let id = a.session_id().to_string();
+    let open = |named: bool| {
+        b.agent_with(|o| {
+            o.resume = Some(id.clone());
+            o.model = named;
+        })
+    };
+    assert_eq!(open(false).choice, "t/best");
+    assert_eq!(open(true).choice, "auto", "a model given for this start wins");
+    b.router.config.write().unwrap().model = "t/balanced".into();
+    assert_eq!(open(false).choice, "t/best");
+    // Going back to before the choice, and then the same choice again.
+    a.rewind(&first, false).unwrap();
+    assert_eq!(open(false).choice, "t/balanced");
+    a.turn("other").unwrap();
+    assert_eq!(open(false).choice, "t/best");
+    // Not there any more: the usual one.
+    a.choice = "gone:model".into();
+    let _ = a.turn("third");
+    assert_eq!(open(false).choice, "t/balanced");
+}
+
+#[test]
+fn the_conversation_used_last_comes_first() {
+    let b = Bed::script(&[("a.txt", "x")], vec![]);
+    let ids: Vec<String> = ["old", "new"]
+        .map(|t| {
+            let mut a = b.agent();
+            a.turn(t).unwrap();
+            a.session_id().to_string()
+        })
+        .into();
+    let dir = b.project.join(".brain");
+    let used = |id: &str, ago: u64| {
+        let f = fs::File::options().append(true).open(dir.join(format!("sessions/{id}.jsonl"))).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(ago)).unwrap();
+    };
+    used(&ids[0], 200);
+    used(&ids[1], 100);
+    assert_eq!(Session::list(&dir).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), ids);
+}

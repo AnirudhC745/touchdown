@@ -36,6 +36,8 @@ pub struct Options {
     /// Overrides the check command found in the project. `Some("")` turns checks off.
     pub check: Option<String>,
     pub resume: Option<String>,
+    /// The user named a model for this start, so an old conversation does not go on with its own.
+    pub model: bool,
     /// Keep the conversation on disk.
     pub save: bool,
     /// Give the model the project summary (off only to measure its effect).
@@ -73,6 +75,7 @@ impl Options {
             mode: Mode::Auto,
             check: None,
             resume: None,
+            model: false,
             save: true,
             brief: true,
             servers: vec![],
@@ -117,6 +120,8 @@ impl Outcome {
 pub struct Agent {
     pub tools: Arc<Tools>,
     pub choice: String,
+    /// The choice was given for this start.
+    named: bool,
     pub usage: Usage,
     /// Dollars for `usage`.
     pub cost: f64,
@@ -396,12 +401,19 @@ impl Agent {
         tools.unchecked.store(history.iter().any(changed), Ordering::Relaxed);
         let choice = match o.from {
             Some(l) => l.choice,
-            None => router.config.read().unwrap().model.clone(),
+            None => {
+                let usual = router.config.read().unwrap().model.clone();
+                // The conversation goes on with the model it had, if that can still be used.
+                let had =
+                    session.model.clone().filter(|m| !o.model && router.target(m, Level::Balanced).is_ok());
+                had.unwrap_or(usual)
+            }
         };
         Ok(Agent {
             undo: tools.undo.clone(),
             tools: Arc::new(tools),
             choice,
+            named: o.model,
             usage: Usage::default(),
             cost: 0.0,
             steps: 0,
@@ -505,6 +517,8 @@ impl Agent {
 
     pub fn undo(&mut self) -> Result<String> {
         let (title, files) = self.undo.as_ref().ok_or("Undo needs git, which is not installed.")?.undo()?;
+        // It was about files that are different now.
+        *self.tools.last_check.lock().unwrap() = None;
         let list = files.join(", ");
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
@@ -644,13 +658,21 @@ impl Agent {
             added = format!("\n\n(Added by the user's hooks.)\n{added}");
         }
         close_open_calls(&mut self.history);
+        let usual = !self.named && self.tools.router.config.read().unwrap().model == self.choice;
+        self.session.uses((!usual).then_some(&self.choice));
         let id = match new {
             Some(_) => self.ask_for(input, &added),
             None => {
                 let id = self.session.turn(WENT_ON);
                 // An answer of the model comes last, so it needs a word to speak again.
                 if matches!(self.history.last(), Some(Message::Assistant { .. })) {
-                    self.push(Message::user("(Go on where you stopped.)"));
+                    let fails = self.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| !c.ok);
+                    // Only the check can say whether it is right this time.
+                    self.tools.unchecked.fetch_or(fails, Ordering::Relaxed);
+                    self.push(Message::user(match fails {
+                        true => "(The check still fails. Find out why and fix it.)",
+                        false => "(Go on where you stopped.)",
+                    }));
                 }
                 id
             }
@@ -689,13 +711,17 @@ impl Agent {
     ) -> Result<Outcome> {
         // Saving the "before" state takes a moment in big projects, so it runs while the model thinks.
         let undo = self.undo.clone();
-        let mut saving = undo.map(|u| std::thread::spawn(move || u.save()));
+        let (then, cancel) = (crate::checkpoint::now(), self.tools.cancel.clone());
+        let mut saving = undo.map(|u| std::thread::spawn(move || u.save_unless(&cancel)));
         let before: Arc<Mutex<Option<String>>> = Default::default();
         self.before = before.clone();
+        let stop = self.tools.cancel.clone();
         let mut wait_for_save = |ui: &dyn Ui| {
             if let Some(job) = saving.take() {
                 match job.join() {
                     Ok(Ok(id)) => *before.lock().unwrap() = Some(id),
+                    // Nothing was changed yet: the tools wait for this.
+                    Ok(Err(_)) if stop.is_stopped() => {}
                     Ok(Err(e)) => {
                         ui.event(Event::Notice(format!("Undo is off for this turn: {}", one_line(&e, 200))))
                     }
@@ -703,11 +729,12 @@ impl Agent {
                 }
             }
         };
+        // Only a tool that changes something waits for it. Without one there is nothing to undo, and the
+        // save goes on by itself: the first one in a large project takes a while.
         let result = self.work(&mut wait_for_save);
-        wait_for_save(&*self.tools.ui);
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
-            match u.finish(&b, id, &one_line(input, 60)) {
+            match u.finish_since(&b, id, &one_line(input, 60), then) {
                 Ok(files) => {
                     self.tools.touched.lock().unwrap().extend(files.iter().cloned());
                     self.changed = files;
@@ -1010,7 +1037,7 @@ impl Agent {
         // A helper's changes are looked at when everything is combined.
         let Ok(now) = undo.save() else { return };
         let mut old = undo.altered(before, &now).unwrap_or_default();
-        old.retain(|f| crate::results::is_test(f));
+        old.retain(|f| crate::results::is_test(f) && self.changed.contains(f));
         if !old.is_empty() {
             self.notice(format!("Existing tests were changed: {}. Look at these yourself.", some(&old)));
         }
