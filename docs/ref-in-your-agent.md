@@ -1,6 +1,6 @@
 # The ref in your coding agent
 
-`touchdown ref` runs your project's tests and says whether the last changes broke them or they failed before. [How it decides](guide.md#the-ref). It needs no model, no key and no account. With these recipes your agent runs it by itself.
+`touchdown ref` runs your project's tests and says whether the last changes broke them or they failed before. When it cannot tell, it says so. [How it decides](guide.md#the-ref). It needs no model, no key and no account. With these recipes your agent runs it by itself.
 
 You need macOS or Linux, git, and Node.js with `npx`. The first run downloads Touchdown from npm.
 
@@ -49,7 +49,7 @@ It brings the skill and a hook, so you do not need the skill from above as well.
 | Verdict | What happens |
 |---|---|
 | `NO GOOD` | Claude gets the names of the broken tests and goes on working. This happens once for each of your messages. If a test is still broken after that, you get one line, and Claude may stop |
-| `TOUCHDOWN`, `FAILED BEFORE TOO`, `NO CALL` | You get one line. Claude does not |
+| `TOUCHDOWN`, `FAILED BEFORE TOO`, `NO CALL` | You get one line, with the tests that fail if it is `NO CALL`. Claude gets nothing |
 
 - It does nothing when no file changed since your message, or when git does not know the project.
 - It stops after 5 minutes, and says so. To wait less, set `TOUCHDOWN_REF_SECONDS` before you start Claude Code, for example to `60`. If your tests need longer than 5 minutes, use only the skill.

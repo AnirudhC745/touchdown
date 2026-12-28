@@ -97,12 +97,19 @@ test("the other verdicts are one line for the user", () => {
   }
 })
 
-test("it says when nobody knows since when a test fails", () => {
+test("no call names what fails", () => {
+  const p = project(verdict({ verdict: "no_call", reason: "Nobody can tell.", failed: ["a", "b", "c", "d", "e", "f"] }))
+  p.start()
+  p.write("2\n")
+  assert.deepEqual(p.stop(), { systemMessage: "Touchdown ref: NO CALL. Nobody can tell. Failing: a, b, c, d, e, …." })
+})
+
+test("it says when nobody knows whether a test passed before", () => {
   const p = project(verdict({ ...broken, passed_before: null, failed: [], output: ["boom\u001b[2J"] }))
   p.start()
   p.write("2\n")
   const { reason } = p.stop()
-  assert.match(reason, /Output:\n- boom \[2J\n[^]*Nobody knows since when/)
+  assert.match(reason, /Output:\n- boom \[2J\n[^]*It is not known whether this passed before/)
   assert.ok(!reason.includes("\u001b"))
 })
 

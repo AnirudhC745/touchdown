@@ -20,9 +20,9 @@ You do not need it when you changed no file, or when a Touchdown hook already ga
 | Verdict | Exit code | What to do |
 |---|---|---|
 | `TOUCHDOWN` | 0 | The tests pass. Say that. It does not prove that the work is right |
-| `NO GOOD` | 2 | Tests fail. If they passed at the earlier commit, your changes are the likely reason: correct them and run the ref again. If it says that nobody knows since when they fail, look whether your changes did it |
+| `NO GOOD` | 2 | Something broke since the earlier commit, so your changes are the likely reason: correct them and run the ref again. If it says that there is no earlier commit to compare with, look whether your changes did it |
 | `FAILED BEFORE TOO` | 3 | The same tests failed before the changes. Do not blame anyone and do not repair them, unless the user asked for that. Name them in one line |
-| `NO CALL` | 4 | The tests cannot tell. Say that in these words, with the reason it gives. Never report it as passed |
+| `NO CALL` | 4 | The tests cannot tell. Say that in these words, with the reason it gives and the tests that it names. Some may be broken by your changes, so look at them. Never report it as passed |
 
 Any other exit code is no verdict. Say that the ref could not run, and why.
 
