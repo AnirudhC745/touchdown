@@ -17,6 +17,8 @@ pub enum Act {
     Resume(String),
     Diff,
     Undo,
+    /// Say this and show what changed.
+    Show(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,0 +1,148 @@
+//! `touchdown run` and `parallel` when somebody ends them.
+#![cfg(unix)]
+
+use serde_json::json;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use touchdown_models::fake::{Answer, Fake};
+
+struct Bed(PathBuf, Fake);
+
+impl Bed {
+    fn new(name: &str, answers: Vec<Answer>) -> Bed {
+        let dir = std::env::temp_dir().join(format!("td-run-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("app")).unwrap();
+        let b = Bed(dir.canonicalize().unwrap(), Fake::new(answers));
+        fs::write(b.0.join("app/a.txt"), "x").unwrap();
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "first"]] {
+            let o = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
+                .args(args)
+                .current_dir(b.0.join("app"))
+                .status();
+            assert!(o.unwrap().success());
+        }
+        b
+    }
+
+    fn start(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
+        c.args(args).current_dir(self.0.join("app")).stdin(Stdio::null());
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.env("HOME", &self.0).env("TOUCHDOWN_HOME", self.0.join("home"));
+        c.env("TENSORFACTORY_BASE_URL", self.1.provider().base_url);
+        c.env("TENSORFACTORY_API_KEY", "tf_test_key_1234567890");
+        c
+    }
+
+    fn text(&self) -> String {
+        fs::read_to_string(self.0.join("app/a.txt")).unwrap()
+    }
+
+    /// Runs `touchdown undo`. Returns what it said.
+    fn undo(&self) -> String {
+        let o = self.start(&["undo"]).output().unwrap();
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+    }
+
+    /// Lets it work until the model was asked `n` times and the last answer is being carried out.
+    fn at_work(&self, c: &mut Child, n: usize) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.1.chats().len() < n {
+            assert!(c.try_wait().unwrap().is_none() && Instant::now() < end, "{:?}", self.1.chats().len());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+impl Drop for Bed {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Nobody is there to say yes, so without a sandbox no command runs that somebody could end.
+fn no_sandbox() -> bool {
+    let no = !touchdown_core::sandbox::available();
+    if no {
+        eprintln!("no sandbox here; skipped");
+    }
+    no
+}
+
+fn edit() -> Answer {
+    Answer::call("edit_file", json!({"path": "a.txt", "old": "x", "new": "y"}))
+}
+
+/// Writes its file only if nobody stops it.
+fn slow() -> Answer {
+    Answer::call("shell", json!({"command": "sleep 3; echo late > late.txt"}))
+}
+
+#[test]
+fn asked_to_end_it_cleans_up() {
+    if no_sandbox() {
+        return;
+    }
+    let b = Bed::new("term", vec![edit(), slow()]);
+    let mut c = b.start(&["run", "fix it"]).spawn().unwrap();
+    b.at_work(&mut c, 2);
+    unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+    assert_eq!(c.wait().unwrap().code(), Some(130));
+    assert_eq!(b.text(), "y");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!b.0.join("app/late.txt").exists());
+    assert!(b.undo().contains("Undid \"fix it\""));
+    assert_eq!(b.text(), "x");
+}
+
+#[test]
+fn parallel_work_that_is_asked_to_end_leaves_no_copies() {
+    if no_sandbox() {
+        return;
+    }
+    let slow = || Answer::call("shell", json!({"command": "sleep 20"}));
+    let b = Bed::new("copies", vec![slow(), slow()]);
+    let mut c = b.start(&["parallel", "one", "two"]).spawn().unwrap();
+    b.at_work(&mut c, 2);
+    let copies = || fs::read_dir(b.0.join(".cache/touchdown/parallel")).map_or(0, |d| d.count());
+    assert_eq!(copies(), 1);
+    unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+    c.wait().unwrap();
+    assert_eq!(copies(), 0);
+}
+
+#[test]
+fn killed_work_can_be_taken_back() {
+    if no_sandbox() {
+        return;
+    }
+    for own in [false, true] {
+        let more = Answer::call("edit_file", json!({"path": "a.txt", "old": "y", "new": "z"}));
+        let b = Bed::new("kill", vec![edit(), slow(), more]);
+        let mut c = b.start(&["run", "fix it"]).spawn().unwrap();
+        b.at_work(&mut c, 2);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert_eq!(b.text(), "y");
+        if own {
+            fs::write(b.0.join("app/a.txt"), "y, and mine").unwrap();
+            let said = b.undo();
+            assert!(said.contains("Nothing was undone") && said.contains("a.txt"), "{said}");
+            assert_eq!(b.text(), "y, and mine");
+            assert!(b.undo().contains("There is nothing to undo."));
+        } else {
+            // The next run notes it before it changes anything itself.
+            assert!(b.start(&["run", "hello"]).output().unwrap().status.success());
+            assert_eq!(b.text(), "z");
+            assert!(b.undo().contains("Undid \"hello\""));
+            let said = b.undo();
+            assert!(said.contains("Undid \"fix it\": a.txt"), "{said}");
+            assert_eq!(b.text(), "x");
+        }
+    }
+}

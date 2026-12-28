@@ -30,6 +30,9 @@ const MAX_STEPS: usize = 250;
 /// Seconds that an outage may last before the work stops.
 const PATIENCE: u64 = 300;
 
+/// Said when a conversation is opened that another window has open too.
+pub const SHARED: &str = "This conversation is also open in another window. Each window goes on by itself and does not see what the other one says. Nothing is lost: next time you find both here.";
+
 pub struct Options {
     pub dir: PathBuf,
     pub mode: Mode,
@@ -367,6 +370,9 @@ impl Agent {
         if matches!(undo, Some(None)) {
             ui.event(Event::Notice("Undo is off, because git is not installed.".into()));
         }
+        if session.is_shared() {
+            ui.event(Event::Notice(SHARED.into()));
+        }
         let outside = history.iter().any(|m| matches!(m, Message::Tool { name, .. } if from_outside(name)));
         let tools = Tools::new(Setup {
             undo: undo.flatten(),
@@ -489,7 +495,17 @@ impl Agent {
 
     /// The user's earlier requests, oldest first.
     pub fn points(&self) -> Vec<Point> {
-        Session::points(self.tools.brain.lock().unwrap().dir(), &self.session.id)
+        self.session.known(self.tools.brain.lock().unwrap().dir())
+    }
+
+    /// Whether the conversation was open in another window already.
+    pub fn is_shared(&self) -> bool {
+        self.session.is_shared()
+    }
+
+    /// Before the same conversation is opened once more in this window.
+    pub fn let_go(&self) {
+        self.session.let_go();
     }
 
     /// Goes back to just before that request: the conversation, and with `files` also the project.
@@ -712,14 +728,28 @@ impl Agent {
         // Saving the "before" state takes a moment in big projects, so it runs while the model thinks.
         let undo = self.undo.clone();
         let (then, cancel) = (crate::checkpoint::now(), self.tools.cancel.clone());
-        let mut saving = undo.map(|u| std::thread::spawn(move || u.save_unless(&cancel)));
+        let mut saving = undo.map(|u| {
+            std::thread::spawn(move || {
+                // Before the files change again, so that an earlier turn that was cut off can still be undone.
+                for cut in u.cut() {
+                    let _ = u.look_at(cut, true, &cancel);
+                }
+                u.save_unless(&cancel)
+            })
+        });
         let before: Arc<Mutex<Option<String>>> = Default::default();
         self.before = before.clone();
         let stop = self.tools.cancel.clone();
+        let undo = self.undo.clone();
         let mut wait_for_save = |ui: &dyn Ui| {
             if let Some(job) = saving.take() {
                 match job.join() {
-                    Ok(Ok(id)) => *before.lock().unwrap() = Some(id),
+                    Ok(Ok(tree)) => {
+                        if let Some(u) = &undo {
+                            u.begin(&tree, id, &one_line(input, 60), then);
+                        }
+                        *before.lock().unwrap() = Some(tree);
+                    }
                     // Nothing was changed yet: the tools wait for this.
                     Ok(Err(_)) if stop.is_stopped() => {}
                     Ok(Err(e)) => {
