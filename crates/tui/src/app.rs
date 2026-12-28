@@ -384,6 +384,11 @@ impl<W: Write> App<W> {
         }
     }
 
+    /// The conversation on the screen works, or belongs to a helper that is about to start.
+    fn works(&self) -> bool {
+        self.v.busy.is_some() || self.now > 0 && self.crew[self.now - 1].end.is_none()
+    }
+
     /// The helpers work now, or their work is being combined.
     fn crew_works(&self) -> bool {
         !self.crew.is_empty() && self.view(0).running.iter().any(|r| r.name == "start_agents")
@@ -2350,7 +2355,7 @@ impl<W: Write> App<W> {
                 self.go((self.now + step) % n);
             }
             KeyCode::BackTab => self.set_mode(worker::next_mode(self.mode)),
-            KeyCode::Esc if self.v.busy.is_some() => self.stop(),
+            KeyCode::Esc if self.works() => self.stop(),
             KeyCode::Esc if !self.input.text.is_empty() => self.input.set(""),
             KeyCode::Esc if self.now > 0 => self.go(0),
             KeyCode::Esc if self.ready.is_some() => match self.back.take() {
@@ -2384,7 +2389,7 @@ impl<W: Write> App<W> {
             let _ = a.reply.send(Answer::No(None));
             self.stop();
         } else if self.picker.take().is_some() || self.form.take().is_some() {
-        } else if self.v.busy.is_some() {
+        } else if self.works() {
             self.stop();
         } else if !self.input.text.is_empty() {
             self.input.set("");
@@ -3568,6 +3573,36 @@ mod tests {
                 b.app.draw();
             });
         }
+    }
+
+    #[test]
+    fn a_helper_that_has_not_started_can_be_stopped() {
+        let mut b = Bed::new("early", vec![], Mode::Auto);
+        let who = |name: &str| touchdown_core::ui::Member {
+            name: name.into(),
+            task: name.into(),
+            root: b.dir.to_path_buf(),
+            inbox: Default::default(),
+            cancel: Cancel::default(),
+        };
+        let (one, two, three) = (who("one"), who("two"), who("three"));
+        let stopped = (one.cancel.clone(), two.cancel.clone());
+        let third = three.cancel.clone();
+        b.app.handle(Msg::Agent(Event::Crew(vec![one, two, three])));
+        b.app.handle(Msg::Agent(Event::MemberEnd(0, true, "finished".into())));
+        // Nothing was heard of the other two yet.
+        b.key(KeyCode::Left);
+        b.app.handle(Msg::Term(Term::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))));
+        assert!(b.app.now == 3 && third.is_stopped() && b.app.leaving.is_none());
+        b.key(KeyCode::Left);
+        assert_eq!((b.app.now, b.app.v.busy), (2, None));
+        b.key(KeyCode::Esc);
+        assert!(stopped.1.is_stopped() && !stopped.0.is_stopped());
+        assert_eq!(b.app.now, 2);
+        // One that ended has nothing to stop, so Esc leaves it.
+        b.key(KeyCode::Left);
+        b.key(KeyCode::Esc);
+        assert!(b.app.now == 0 && !stopped.0.is_stopped());
     }
 
     /// Every line must fit: the terminal does not wrap, so what is too long is lost or lands elsewhere.
