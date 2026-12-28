@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 pub(crate) mod blocked;
+pub(crate) mod coverage;
 mod runs;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,6 +41,9 @@ pub struct Checked {
     /// What was not allowed, and in which test. Read only for the clean copies of `touchdown ref`.
     #[serde(skip)]
     pub blocked: blocked::Blocked,
+    /// Limits for coverage. Read only for the clean copies too.
+    #[serde(skip)]
+    pub coverage: coverage::Coverage,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.

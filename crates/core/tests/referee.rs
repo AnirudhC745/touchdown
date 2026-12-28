@@ -950,7 +950,7 @@ fn a_step_that_did_not_run_is_not_called_good() {
     put(&b, "two", "new\n");
     let v = judge(&b, check);
     assert_eq!((v.call, &v.failed[..]), (Call::NoCall, &["a.py::old".to_string()][..]), "{v:?}");
-    assert!(v.reason.contains("the steps after it did not run"), "{}", v.reason);
+    assert!(v.reason.contains("some tests may not have run"), "{}", v.reason);
     // Both stop at the same step, so what is new there is new.
     put(&b, "one", "old\nnew\n");
     let v = judge(&b, check);
@@ -962,6 +962,11 @@ fn a_step_that_did_not_run_is_not_called_good() {
     // A step without tests hides none.
     put(&b, "one", "old\n");
     assert_eq!(judge(&b, "echo eslint && sh step.sh one").call, Call::FailedBefore);
+    let date = "date && sh step.sh one";
+    assert_eq!(judge(&b, date).call, Call::FailedBefore);
+    put(&b, "one", "old\nnew\n");
+    let v = judge(&b, date);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::new".to_string()][..]), "{v:?}");
 }
 
 #[test]
@@ -1229,7 +1234,7 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     let Some(b) = steps_of(script, &[("one", "old\n"), ("two", "")]) else { return };
     put(&b, "two", "new\n");
     let v = judge(&b, "npm test");
-    assert!(v.call == Call::NoCall && v.reason.contains("the steps after it did not run"), "{v:?}");
+    assert!(v.call == Call::NoCall && v.reason.contains("some tests may not have run"), "{v:?}");
     // Another script than at the commit has other steps.
     let Some(b) = steps_of("sh step.sh one && sh step.sh two", &[("one", "old\n"), ("two", "")]) else {
         return;
@@ -1238,4 +1243,66 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     put(&b, "package.json", other);
     put(&b, "two", "new\n");
     assert_eq!(judge(&b, "npm test").call, Call::NoCall);
+}
+
+/// Prints what Jest does: one old failure, then what the file `said` holds.
+const COVER: &str = "echo 'FAIL a.test.js'\necho '  \u{25cf} all \u{203a} old'\ncat said\n\
+    echo 'Tests:       1 failed, 4 passed, 5 total'\nexit 1\n";
+const TABLE: &str = "All files |  99.95 |  100 |  100 |  99.95 |\n";
+
+fn missed(what: &str, now: &str) -> String {
+    format!("Jest: \"global\" coverage threshold for {what} (100%) not met: {now}%\n")
+}
+
+#[test]
+fn a_coverage_limit_that_is_missed_now_is_no_old_failure() {
+    let said = |then: &str, now: &str, check: &str| {
+        let b = bed(&[("run.sh", COVER), ("said", then), ("ok.sh", "echo '1 passed in 0.01s'\n")]);
+        put(&b, "said", now);
+        judge(&b, check)
+    };
+    let one = "sh run.sh";
+    let line = missed("lines", "99.95");
+    // Coverage was measured there, and nothing was missed.
+    let v = said(TABLE, &format!("{TABLE}{line}"), one);
+    assert_eq!((v.call, v.failed.len(), v.failed_before.len()), (Call::NoGood, 0, 1), "{v:?}");
+    assert!(v.reason.contains("coverage") && v.reason.contains(line.trim()), "{v:?}");
+    // Nobody can see whether it was measured there.
+    let v = said("", &line, one);
+    assert_eq!((v.call, v.failed.len()), (Call::NoCall, 1), "{v:?}");
+    assert!(v.reason.contains("coverage"), "{v:?}");
+    // It was missed there too, so it is as old as the test.
+    let v = said(&missed("lines", "98"), &line, one);
+    assert_eq!((v.call, v.failed_before.len()), (Call::FailedBefore, 1), "{v:?}");
+    // But not when another limit is missed now.
+    let v = said(&line, &format!("{line}{}", missed("functions", "99")), one);
+    assert!(v.call == Call::NoGood && v.reason.contains("functions"), "{v:?}");
+    // With several steps nobody knows which of them measured.
+    let v = said(TABLE, &format!("{TABLE}{line}"), "sh ok.sh && sh run.sh");
+    assert!(v.call == Call::NoCall && v.reason.contains("coverage"), "{v:?}");
+    assert_eq!(said(TABLE, &format!("{TABLE}\n"), one).call, Call::FailedBefore);
+}
+
+#[test]
+fn where_tests_cannot_be_compared_coverage_accuses_nobody() {
+    // At the commit no test passes, so that run is no measure for anything.
+    let run = "echo 'FAILED a.py::x'\necho 'FAILED a.py::y'\ncat said\necho '2 failed in 0.10s'\nexit 1\n";
+    let good = "Required test coverage of 95% reached. Total coverage: 97.00%\n";
+    let b = bed(&[("run.sh", run), ("said", good)]);
+    put(&b, "other", "x");
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoCall);
+    put(&b, "said", "FAIL Required test coverage of 95% not reached. Total coverage: 90.00%\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains(", and a limit for coverage is missed now (FAIL Required"), "{v:?}");
+}
+
+#[test]
+fn a_check_that_fails_only_for_coverage_says_so() {
+    let run = "echo 'Tests:       5 passed, 5 total'\ncat said\n! grep -q 'not met' said\n";
+    let b = bed(&[("run.sh", run), ("said", TABLE)]);
+    put(&b, "said", &missed("lines", "99.95"));
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert!(v.reason.contains("coverage threshold for lines"), "{v:?}");
 }

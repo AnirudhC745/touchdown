@@ -117,8 +117,13 @@ fn parts(text: &str) -> (Vec<Part<'_>>, Vec<&str>) {
             Tool::Cargo => *l == "failures:" || l.starts_with("test result: "),
             Tool::Pytest => re!(r"^={3,}.*={3,}$").is_match(l),
             Tool::Unittest => l.starts_with("=====") || l.starts_with("Ran "),
-            // What it says stands further in than its name.
-            Tool::Go => !l.is_empty() && deep(l) <= p.deep,
+            // What it says stands further in than its name. When a test panics, Go names it last of all and
+            // then says why, in older versions twice. Without `[recovered` something else panicked, and nobody
+            // knows for which test.
+            Tool::Go => {
+                let why = l.starts_with("panic: ") && l.contains(" [recovered") || l.starts_with("\tpanic: ");
+                !l.is_empty() && deep(l) <= p.deep && !why
+            }
             Tool::Jest => {
                 l.starts_with("  ● ") || re!(r"^(?: ?(?:PASS|FAIL) |Test Suites: |Tests: )").is_match(l)
             }
@@ -257,6 +262,25 @@ mod tests {
             "closed",
             "plain bad",
         );
+    }
+
+    #[test]
+    fn a_panic_in_go_belongs_to_the_test_that_go_names_last() {
+        let (wrong, trace) =
+            ("--- FAIL: TestWrong (0.00s)\n    a_test.go:14: got 1\n", "\ngoroutine 7 [running]:\n");
+        let panic = "panic: open /home/runner/aim.txt: read-only file system";
+        for end in [" [recovered, repanicked]\n", " [recovered]\n\tpanic: open: read-only file system\n"] {
+            let text = format!("{wrong}--- FAIL: TestHome (0.00s)\n{panic}{end}{trace}FAIL\tx\t0.1s\n");
+            apart(&text, "TestHome", "TestWrong");
+            let text = format!(
+                "--- FAIL: TestAll (0.00s)\n    --- FAIL: TestAll/wrong (0.00s)\n        a_test.go:14: got 1\n\
+                 \u{20}   --- FAIL: TestAll/home (0.00s)\n{panic}{end}{trace}"
+            );
+            apart(&text, "TestAll/home", "TestAll/wrong");
+        }
+        // Here a goroutine panicked, and the test above it only failed earlier.
+        let b = read(&format!("{wrong}{panic}\n{trace}"), &["TestWrong".into()]);
+        assert!(b.own["TestWrong"].is_none() && b.loose.len() == 1, "{b:?}");
     }
 
     #[test]

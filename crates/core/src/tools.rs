@@ -1453,6 +1453,10 @@ impl Tools {
             let clean = |s: &String| self.redactor.clean(s);
             c.blocked.own = b.own.iter().map(|(n, l)| (clean(n), l.as_ref().map(clean))).collect();
             c.blocked.loose = b.loose.iter().map(clean).collect();
+            c.coverage = crate::results::coverage::read(&text);
+            for (limit, line) in &mut c.coverage.missed {
+                (*limit, *line) = (clean(limit), clean(line));
+            }
         }
         for name in c.failed.iter_mut().chain(&mut c.places).chain(c.each.iter_mut().flatten()) {
             *name = self.redactor.clean(name);
