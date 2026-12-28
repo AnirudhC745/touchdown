@@ -137,8 +137,17 @@ enum Before {
         new: Vec<String>,
         passed: bool,
     },
-    /// The check fails there too, and more is broken now. Says how we know.
-    Worse(String),
+    /// The check fails there too, and more is broken now. Says how we know. If not `sure`, new tests can be
+    /// the reason.
+    Worse {
+        why: String,
+        sure: bool,
+    },
+    /// Nothing of it is known to have passed there, and the output says that something was not allowed.
+    Closed {
+        tests: Vec<String>,
+        old: Vec<String>,
+    },
     /// The same files pass in a clean copy, so the code alone is not the reason.
     OnlyHere,
     Unknown(String),
@@ -365,9 +374,12 @@ impl Game {
             (Ok(p), Some(eyes)) => {
                 let what = fails(&now.check.failed);
                 self.ui.event(Event::Notice(format!("{what} Comparing with {}.", p.words)));
-                self.before(place, &mut now, eyes, &p).unwrap_or_else(Before::Unknown)
+                if let Some(v) = self.by_steps(place, &now, eyes, &p).transpose() {
+                    return Ok(v.unwrap_or_else(|e| self.decide(&now, (Before::Unknown(e), vec![]))));
+                }
+                self.before(place, &mut now, eyes, &p).unwrap_or_else(|e| (Before::Unknown(e), vec![]))
             }
-            (p, _) => Before::Unknown(p.as_ref().err().cloned().unwrap_or_default()),
+            (p, _) => (Before::Unknown(p.as_ref().err().cloned().unwrap_or_default()), vec![]),
         };
         let mut v = self.decide(&now, before);
         v.passed = now.counts.passed;
@@ -377,8 +389,22 @@ impl Game {
         Ok(v)
     }
 
-    fn decide(&self, now: &Run, before: Before) -> Verdict {
-        let (text, all) = (&now.check.text, now.check.failed.clone());
+    /// `closed` are failures that may only show what the sandbox does not allow. Nobody is blamed for them.
+    fn decide(&self, now: &Run, (before, closed): (Before, Vec<String>)) -> Verdict {
+        let mut v = self.decide_on(now, before, &closed);
+        if v.call == Call::NoGood && !closed.is_empty() {
+            let it = if closed.len() == 1 { "it" } else { "they" };
+            v.notes.push(format!(
+                "Not counted: {}. Something was not allowed there, and nobody knows whether {it} passed before.",
+                crate::text::some(&closed),
+            ));
+        }
+        v
+    }
+
+    fn decide_on(&self, now: &Run, before: Before, closed: &[String]) -> Verdict {
+        let (text, mut all) = (&now.check.text, now.check.failed.clone());
+        all.retain(|n| !closed.contains(n));
         let what = fails(&all);
         let there = self.point.as_ref().map_or("", |p| &p.words);
         // Why nobody can blame the code, unless the last commit shows that it did better.
@@ -425,8 +451,42 @@ impl Game {
                     ),
                 )
             },
-            Before::Worse(why) => {
+            Before::Worse { why, .. } => {
                 Verdict { failed: all, ..Verdict::new(Call::NoGood, format!("{what} At {there}, {why}.")) }
+            }
+            Before::Closed { tests, old } => {
+                let b = &now.counts.blocked;
+                let own = |t: &String| b.own.get(t).filter(|l| !l.is_empty());
+                let mut output: Vec<String> = tests.iter().filter_map(own).flatten().cloned().collect();
+                let (tied, some) = (tests.iter().all(|t| own(t).is_some()), !tests.is_empty());
+                if !tied || !some {
+                    output.extend(b.loose.iter().map(|l| crate::text::one_line(l, 200)));
+                }
+                let why = output.iter().find_map(|l| outside(l)).unwrap_or(NOT_ALLOWED);
+                let mut seen = BTreeSet::new();
+                output.retain(|l| seen.insert(l.clone()));
+                output.truncate(4);
+                let mut reason = match tests.len() {
+                    0 => what,
+                    1 => format!("1 test fails that may be new: nobody knows whether it passed at {there}."),
+                    n => format!(
+                        "{n} tests fail that may be new: nobody knows whether they passed at {there}."
+                    ),
+                };
+                reason += &format!(" {why}, so that says nothing about the code.");
+                if some && !tied {
+                    reason += " The output does not say which test it was.";
+                }
+                if !old.is_empty() {
+                    reason += &format!(" {} more failed there too.", old.len());
+                }
+                if self.boxed && why == NOT_ALLOWED {
+                    reason += &format!(
+                        " The sandbox closes files called `.env`, for example. To know, run it yourself: {}",
+                        self.line
+                    );
+                }
+                Verdict { failed: tests, failed_before: old, output, ..Verdict::new(Call::NoCall, reason) }
             }
             Before::Some { old, new, passed } => {
                 if !new.is_empty() {
@@ -487,8 +547,14 @@ impl Game {
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
     /// trusted at all, then of the commit to compare with. Both copies differ only in what git tracks or would.
-    fn before(&mut self, place: &mut Place, now: &mut Run, eyes: &Eyes, point: &Point) -> Result<Before> {
-        let unknown = |s: &str| Ok(Before::Unknown(s.into()));
+    fn before(
+        &mut self,
+        place: &mut Place,
+        now: &mut Run,
+        eyes: &Eyes,
+        point: &Point,
+    ) -> Result<(Before, Vec<String>)> {
+        let unknown = |s: &str| Err(s.to_string());
         let state = State::read(eyes, point)?;
         // Some tools stop at the first failure, and that can be an old one in front of a new one.
         let line = to_the_end(&self.line);
@@ -496,37 +562,232 @@ impl Game {
         state.bring(&self.root, &dir)?;
         let same = self.in_copy(place, &dir, &line)?;
         if same.check.ok {
-            return Ok(Before::OnlyHere);
+            return Ok((Before::OnlyHere, vec![]));
         }
         if !same.ended() {
             return unknown("the tests did not run to their end in a clean copy of your project");
         }
-        {
-            let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
-            // Test programs that run side by side can write into each other's lines. Then no name is
-            // given, but the count still says whether it is the same. Only the copies are compared.
-            let count = |r: &Run| r.counts.broken.filter(|n| *n > 0);
-            let nameless = now.check.failed.is_empty() || same.check.failed.is_empty();
-            let alike = nameless && count(now).is_some() && count(now) == count(&same);
-            let (here, there) = (set(now), set(&same));
-            if here != there && !alike && !(line != self.line && here.is_subset(&there)) {
-                return unknown("the tests behave differently in a clean copy of your project");
-            }
+        if !alike(now, &same, line != self.line) {
+            return unknown("the tests behave differently in a clean copy of your project");
         }
         // It may have run longer, and then it knows more.
         *now = same;
         self.now = Some(now.counts.clone());
-        let same = now;
-        let failed: BTreeSet<&String> = same.check.failed.iter().collect();
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
         let old = self.in_copy(place, &dir, &line)?;
         self.then = old.ended().then(|| old.counts.clone());
+        let b = self.compare(place, &dir, &line, point, &state, now, &old)?;
+        Ok(self.spare(place, &dir, (eyes, point), now, &old, b))
+    }
+
+    /// The same for `npm test` with a script like `lint && test`, step by step, because a step that fails
+    /// hides the ones after it. `None` when the script cannot be taken apart safely.
+    fn by_steps(
+        &mut self,
+        place: &mut Place,
+        now: &Run,
+        eyes: &Eyes,
+        point: &Point,
+    ) -> Result<Option<Verdict>> {
+        // Later steps run although one failed, and that can be `npm publish`. The sandbox holds it back.
+        let name = script_of(&self.line).filter(|_| self.boxed && cfg!(unix));
+        let read = |text: &str| name.and_then(|n| chain(text, n));
+        let Some((script, steps)) =
+            fs::read_to_string(self.root.join("package.json")).ok().and_then(|t| read(&t))
+        else {
+            return Ok(None);
+        };
+        // At the commit the script has to be the same, or the steps cannot be compared.
+        let old = eyes.ask(&["show", &format!("{}:package.json", point.commit)]).ok().and_then(|t| read(&t));
+        let shell = fs::read_to_string(self.root.join(".npmrc")).unwrap_or_default();
+        if old.is_none_or(|o| o.0 != script) || shell.contains("script-shell") {
+            return Ok(None);
+        }
+        let state = State::read(eyes, point)?;
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+        state.bring(&self.root, &dir)?;
+        let Some(same) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
+        let Some(first) = same.iter().position(|r| !r.check.ok) else {
+            return Ok(Some(self.decide(now, (Before::OnlyHere, vec![]))));
+        };
+        if !same.iter().all(Run::ended) {
+            return Err("the tests did not run to their end in a clean copy of your project".into());
+        }
+        // In the user's folder everything stopped at the first step that failed.
+        if !alike(now, &same[first], to_the_end(&steps[first]) != steps[first]) {
+            return Err("the tests behave differently in a clean copy of your project".into());
+        }
+        let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
+        state.bring_kept(&self.root, &dir)?;
+        let Some(old) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
+        let both = tally_steps(&same).zip(tally_steps(&old));
+        (self.now, self.then) = both.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+        let fixed = |i: usize| (0..i).any(|k| same[k].check.ok && !old[k].check.ok);
+        let mut all = vec![];
+        for (i, step) in steps.iter().enumerate().filter(|(i, _)| !same[*i].check.ok) {
+            let (now, old) = (&same[i], &old[i]);
+            // What an earlier step did not prepare there can be the reason for other failures.
+            let helped = !old.check.ok && fixed(i);
+            let b = match helped {
+                true => Err("an earlier step failed there and passes now".into()),
+                false => self.compare(place, &dir, &to_the_end(step), point, &state, now, old),
+            };
+            let b = b.map_or_else(
+                |e| (Before::Unknown(e), vec![]),
+                |b| self.spare(place, &dir, (eyes, point), now, old, b),
+            );
+            let mut v = self.decide(now, b);
+            if v.output.is_empty() && now.check.failed.is_empty() {
+                v.output = end_of(&now.check.text);
+            }
+            all.push((redactor(&self.router, &self.root).clean(&crate::text::one_line(step, 60)), v));
+        }
+        let mut v = together(all);
+        v.passed = same.iter().filter_map(|r| r.counts.passed).reduce(u32::saturating_add);
+        Ok(Some(v))
+    }
+
+    /// Runs each step of the script in `dir`, also after one that fails. Npm itself starts them, so that they
+    /// find the same programs and the same environment as always.
+    fn each_step(
+        &self,
+        place: &Place,
+        dir: &Path,
+        script: &str,
+        steps: &[String],
+    ) -> Result<Option<Vec<Run>>> {
+        let mut out = vec![];
+        for (i, step) in steps.iter().enumerate() {
+            let file = format!("step-{}", i + 1);
+            // Npm gives it `-c` and the script. Anything else is something that we do not know.
+            let text = format!(
+                "#!/bin/sh\n[ \"$1\" = -c ] && [ \"$2\" = {} ] && [ $# = 2 ] || {{ echo '{NOT_SPLIT}'; exit 1; }}\n\
+                 unset npm_config_script_shell\nexec sh -c {}\n",
+                crate::text::quote(script),
+                crate::text::quote(&to_the_end(step)),
+            );
+            let path = place.base.join(&file);
+            fs::write(&path, text).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+            // The copy is two folders further in.
+            let line = self.line.replacen("npm ", &format!("npm --script-shell=../../{file} "), 1);
+            let run = self.in_copy(place, dir, &line)?;
+            if run.check.text.contains(NOT_SPLIT) {
+                return Ok(None);
+            }
+            out.push(run);
+        }
+        Ok(Some(out))
+    }
+
+    /// Finds the failures that nobody can be blamed for: the output of the test itself says that something
+    /// was not allowed, and the test is not known to have passed at the commit. Both copies run in the same
+    /// sandbox, so a test that passed there needs nothing that is closed, and it is never excused.
+    fn spare(
+        &self,
+        place: &Place,
+        dir: &Path,
+        (eyes, point): (&Eyes, &Point),
+        same: &Run,
+        old: &Run,
+        before: Before,
+    ) -> (Before, Vec<String>) {
+        let failed = &same.check.failed;
+        let there = |n: &&String| old.check.failed.contains(n);
+        let (mine, too): (Vec<String>, Vec<String>) = match &before {
+            Before::Passed => (failed.clone(), vec![]),
+            Before::Worse { sure: false, .. } => (
+                failed.iter().filter(|n| !there(n)).cloned().collect(),
+                failed.iter().filter(there).cloned().collect(),
+            ),
+            Before::Some { old, new, passed: false } if !new.is_empty() => (new.clone(), old.clone()),
+            _ => return (before, vec![]),
+        };
+        // No test changed, so the change in the code did it.
+        if self.same_tests {
+            return (before, vec![]);
+        }
+        let (b, c) = (&same.counts.blocked, &old.counts.blocked);
+        // What was printed there as well is no reason for a new failure.
+        let loose = b.loose.len() > c.loose.len();
+        if mine.is_empty() {
+            return match loose && !broken_code(&same.check.text) {
+                true => (Before::Closed { tests: vec![], old: too }, vec![]),
+                false => (before, vec![]),
+            };
+        }
+        let says = |t: &&String| b.own.get(*t).map_or(loose, |l| !l.is_empty());
+        let mut closed: Vec<String> = mine.iter().filter(says).cloned().collect();
+        if closed.is_empty() {
+            return (before, vec![]);
+        }
+        let good = self.good_there(place, dir, old, &closed);
+        // Where the tool cannot be asked about one test, git says whether it was there. All failures there
+        // have names, so a test that was there and is not among them did not fail.
+        let asked = results::only(&self.line, &closed).is_some();
+        closed.retain(|t| !good.contains(t) && (asked || !eyes.had_test(&point.commit, t)));
+        if closed.len() == mine.len() {
+            return (Before::Closed { tests: closed, old: too }, vec![]);
+        }
+        match before {
+            Before::Some { old, mut new, passed } => {
+                new.retain(|t| !closed.contains(t));
+                (Before::Some { old, new, passed }, closed)
+            }
+            b => (b, closed),
+        }
+    }
+
+    /// Which of these tests passed at the commit, as far as that can be found out.
+    fn good_there(&self, place: &Place, dir: &Path, old: &Run, tests: &[String]) -> BTreeSet<String> {
+        // Jest and others name a test without its file here.
+        let short = |t: &String| t.rsplit(" › ").next().unwrap_or(t).to_string();
+        let mut good = old.counts.blocked.good.clone();
+        if let Some(line) = results::only(&self.line, tests) {
+            if line.starts_with("cargo ") || line.starts_with("go ") {
+                // These run what they know of a list, and say it when they are not asked to be quiet.
+                let (head, names) = line.split_once(" -- ").unwrap_or((&line, ""));
+                let head: Vec<&str> = head.split(' ').filter(|w| !matches!(*w, "-q" | "--quiet")).collect();
+                let line = match names {
+                    "" => format!("{line} -v"),
+                    n => format!("{} -- {n}", to_the_end(&head.join(" "))),
+                };
+                good.extend(
+                    self.in_copy(place, dir, &line).map_or(BTreeSet::new(), |r| r.counts.blocked.good),
+                );
+            } else {
+                // Pytest runs nothing at all when it does not know one of them.
+                let one =
+                    |t: &&String| self.passed_there(place, dir, std::slice::from_ref(t)).unwrap_or(false);
+                good.extend(tests.iter().filter(one).cloned());
+            }
+        }
+        tests.iter().filter(|t| good.contains(*t) || good.contains(&short(t))).cloned().collect()
+    }
+
+    /// Compares two runs of `line` in copies: of the files as they are, and of the commit in `dir`.
+    #[allow(clippy::too_many_arguments)]
+    fn compare(
+        &self,
+        place: &Place,
+        dir: &Path,
+        line: &str,
+        point: &Point,
+        state: &State,
+        same: &Run,
+        old: &Run,
+    ) -> Result<Before> {
+        let unknown = |s: &str| Ok(Before::Unknown(s.into()));
+        let worse = |why: String, sure: bool| Before::Worse { why, sure };
+        let failed: BTreeSet<&String> = same.check.failed.iter().collect();
         if old.check.ok {
             return Ok(match () {
                 _ if !old.counts.flaky.is_empty() => Before::Unknown("the tests are flaky there".into()),
                 _ if no_tests(&old.check.text, old.counts.passed) => {
-                    Before::Worse("there were no tests".into())
+                    worse("there were no tests".into(), false)
                 }
                 _ => Before::Passed,
             });
@@ -535,28 +796,28 @@ impl Game {
             return unknown("the tests did not run to their end there");
         }
         if no_tests(&old.check.text, old.counts.passed) {
-            return Ok(Before::Worse("no tests ran".into()));
+            return Ok(worse("no tests ran".into(), false));
         }
         // Where a step that failed hides the next one, both have to stop at the same step.
-        let stops = steps_after(&line, &self.root);
+        let stops = steps_after(line, &self.root);
         let known = |f: &String| failed.contains(f);
         let reached = !stops || !old.check.failed.is_empty() && old.check.failed.iter().all(known);
         let lost = same.counts.lost || old.counts.lost;
         let more = match (same.counts.broken, old.counts.broken) {
             _ if lost => None,
             (Some(a), Some(b)) if a > b && !old.counts.early && !old.counts.cut && reached => {
-                Some(Before::Worse(format!("only {b} failed")))
+                Some(worse(format!("only {b} failed"), self.same_tests))
             }
             _ => None,
         };
         let ran = |r: &Run| r.counts.passed.unwrap_or(0) > 0 || !r.check.failed.is_empty();
-        if ran(&old) && !ran(same) && broken_code(&same.check.text) {
+        if ran(old) && !ran(same) && broken_code(&same.check.text) {
             // XCTest says when it starts, and by then it is built.
             let now = match same.check.text.contains("Test Suite '") {
                 true => "they stop in the middle",
                 false => "the code cannot be read or built",
             };
-            return Ok(Before::Worse(format!("the tests ran, and now {now}")));
+            return Ok(worse(format!("the tests ran, and now {now}"), true));
         }
         if failed.is_empty() || old.check.failed.is_empty() {
             return more.map_or_else(
@@ -566,7 +827,7 @@ impl Game {
         }
         // Several tests can share a name, so each failure there explains one here.
         let whole = |r: &Run| r.counts.each.clone().filter(|_| !r.counts.cut);
-        let all = whole(same).zip(whole(&old));
+        let all = whole(same).zip(whole(old));
         let mut new: Vec<String> = match &all {
             Some((now, then)) => {
                 let mut left = then.clone();
@@ -589,8 +850,8 @@ impl Game {
             && tally(a) == tally(b)
             && b.broken == Some(old.check.failed.len() as u32);
         if !new.is_empty() {
-            let passed = all_ran || self.passed_there(place, &dir, &new)?;
-            if !passed && !(whole(&old).is_some() && reached) {
+            let passed = all_ran || self.passed_there(place, dir, &new)?;
+            if !passed && !(whole(old).is_some() && reached) {
                 return more
                     .map_or_else(|| unknown("other tests failed there, and these may not have run"), Ok);
             }
@@ -614,7 +875,7 @@ impl Game {
         let elsewhere = |p: &String| !old.counts.places.contains(p);
         if !full && same.counts.places.iter().any(elsewhere) {
             if all.is_some() && !stops {
-                return Ok(Before::Worse("tests with the same names failed, but in other places".into()));
+                return Ok(worse("tests with the same names failed, but in other places".into(), false));
             }
             return unknown("tests with the same names failed there, but perhaps others");
         }
@@ -633,7 +894,7 @@ impl Game {
             // Pytest leaves out what is zero. Other tools may just not say it.
             None => finds(&PYTEST, r"(?m)^=* ?\d+ (failed|errors?)\b.* in [\d.]+s", &r.check.text),
         };
-        if before.len() > 1 && none(same) && none(&old) {
+        if before.len() > 1 && none(same) && none(old) {
             return unknown("no test passes there either, so the tests cannot show what changed");
         }
         Ok(Before::Some { old: before, new: vec![], passed: false })
@@ -731,6 +992,115 @@ impl Game {
         let r = self.in_copy(place, dir, &line)?;
         Ok(r.check.ok && r.counts.flaky.is_empty() && r.counts.passed == Some(tests.len() as u32))
     }
+}
+
+/// Whether a run in a copy shows the same failures as the one in the user's folder. `longer`: it was asked to
+/// go on after a failure, so it can show more.
+fn alike(now: &Run, same: &Run, longer: bool) -> bool {
+    let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
+    // Test programs that run side by side can write into each other's lines. Then no name is given, but the
+    // count still says whether it is the same. Only the copies are compared.
+    let count = |r: &Run| r.counts.broken.filter(|n| *n > 0);
+    let nameless = now.check.failed.is_empty() || same.check.failed.is_empty();
+    let (here, there) = (set(now), set(same));
+    here == there
+        || nameless && count(now).is_some() && count(now) == count(same)
+        || longer && here.is_subset(&there)
+}
+
+/// The name of the script that this command starts, if it does nothing else.
+fn script_of(line: &str) -> Option<&str> {
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        ["npm", "test" | "t"] => Some("test"),
+        ["npm", "run" | "run-script", name] if !name.starts_with('-') => Some(name),
+        _ => None,
+    }
+}
+
+/// What the shell for one step prints when npm does not start it as we expect.
+const NOT_SPLIT: &str = "touchdown ref: the steps could not be taken apart";
+
+/// A script of package.json and its steps, if it is a plain chain like `lint && test`.
+fn chain(package: &str, name: &str) -> Option<(String, Vec<String>)> {
+    let v: serde_json::Value = serde_json::from_str(package).ok()?;
+    let get = |n: &str| v["scripts"][n].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if get(&format!("pre{name}")).is_some() || get(&format!("post{name}")).is_some() {
+        return None;
+    }
+    let script = get(name)?;
+    let steps = plain_steps(script)?;
+    // Npm hands over the script as it stands there.
+    (v["scripts"][name].as_str() == Some(script)).then(|| (script.to_string(), steps))
+}
+
+/// Takes `a && b` apart. `None` for everything where a step alone could mean something else.
+fn plain_steps(script: &str) -> Option<Vec<String>> {
+    /// These change the shell itself, and the next step would not know.
+    const SHELL: &[&str] = &[
+        "cd", "pushd", "popd", "export", "set", "unset", "source", ".", "alias", "exit", "exec", "eval",
+        "umask", "ulimit", "trap", "wait", "read", "shift", "return", "readonly", "local", "if", "for",
+        "while", "until", "case", "function", "{", "!",
+    ];
+    let (mut steps, mut step, mut quote) = (vec![], String::new(), None);
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (_, '$' | '`' | '\\' | '\n') => return None,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '&') if chars.next_if_eq(&'&').is_some() => {
+                steps.push(std::mem::take(&mut step));
+                continue;
+            }
+            (None, '&' | '|' | ';' | '<' | '>' | '(' | ')' | '#') => return None,
+            _ => {}
+        }
+        step.push(c);
+    }
+    steps.push(step);
+    let steps: Vec<String> = steps.iter().map(|s| s.trim().to_string()).collect();
+    let plain = |s: &String| {
+        let first = s.split_whitespace().find(|w| !w.contains('=') || w.starts_with(['"', '\'']));
+        first.is_some_and(|w| !SHELL.contains(&w))
+    };
+    (quote.is_none() && (2..=20).contains(&steps.len()) && steps.iter().all(plain)).then_some(steps)
+}
+
+/// The counts of all steps that have any.
+fn tally_steps(runs: &[Run]) -> Option<Checked> {
+    let all: Vec<(u32, u32)> = runs.iter().filter_map(|r| tally(&r.counts)).collect();
+    // A step that failed without a count may have run tests or not.
+    if all.is_empty() || runs.iter().any(|r| !r.check.ok && tally(&r.counts).is_none()) {
+        return None;
+    }
+    let sum = |f: fn(&(u32, u32)) -> u32| all.iter().map(f).fold(0, u32::saturating_add);
+    Some(Checked { ok: true, passed: Some(sum(|t| t.0)), skipped: Some(sum(|t| t.1)), ..Checked::default() })
+}
+
+/// One verdict from those of the steps that failed. What is surely new decides, then what nobody knows.
+fn together(mut all: Vec<(String, Verdict)>) -> Verdict {
+    let rank = |v: &Verdict| match v.call {
+        Call::NoGood => 0,
+        Call::FailedBefore => 2,
+        _ => 1,
+    };
+    let at = (0..all.len()).min_by_key(|i| rank(&all[*i].1)).unwrap_or(0);
+    let (step, mut v) = all.remove(at);
+    v.reason = format!("In `{step}`: {}", v.reason);
+    for (step, o) in all {
+        // Only what counts as much as the first may stand next to it.
+        if rank(&o) == rank(&v) {
+            v.failed.extend(o.failed);
+        }
+        v.failed_before.extend(o.failed_before);
+        if o.passed_before != v.passed_before {
+            v.passed_before = None;
+        }
+        v.notes.push(format!("In `{step}`: {}", o.reason));
+        v.notes.extend(o.notes);
+    }
+    v
 }
 
 /// .NET can test a project for several versions at once, and then they write into each other's lines.
@@ -1036,7 +1406,7 @@ fn says_fail(text: &str) -> bool {
 const NOT_ALLOWED: &str = "Tests seem to need something that the sandbox or this computer does not allow";
 
 /// Signs that the tests want something from outside the sandbox.
-fn outside(text: &str) -> Option<&'static str> {
+pub(crate) fn outside(text: &str) -> Option<&'static str> {
     let t = text.to_lowercase();
     let has = |all: &[&str]| all.iter().any(|s| t.contains(s));
     // Whole words in capitals: `ModuleNotFoundError` has the letters of `ENOTFOUND` in it.
@@ -1089,7 +1459,7 @@ fn outside(text: &str) -> Option<&'static str> {
 }
 
 /// The lines that `outside` goes by, so that the user can see what is missing.
-fn signs(text: &str) -> Vec<String> {
+pub(crate) fn signs(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut last = "";
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -1408,6 +1778,23 @@ impl Eyes {
             });
         }
         Some(Looked { files, can_leave_out, same })
+    }
+
+    /// Whether the code of that commit has a test of this name.
+    fn had_test(&self, commit: &str, name: &str) -> bool {
+        let last = [" › ", " > ", "::"].iter().fold(name, |n, s| n.rsplit(s).next().unwrap_or(n));
+        let word = last.split(['[', '/']).next().unwrap_or(last);
+        let mut args = vec!["grep".to_string(), "-q".into(), "-F".into()];
+        let forms = match !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            true => ["def", "fn", "func"].map(|f| format!("{f} {word}(")),
+            false => Default::default(),
+        };
+        let titles = ['\'', '"', '`'].map(|q| format!("{q}{last}{q}"));
+        for f in forms.into_iter().chain(titles).filter(|f| !f.is_empty()) {
+            args.extend(["-e".into(), f]);
+        }
+        args.extend([commit.into(), "--".into()]);
+        self.ask(&args.iter().map(String::as_str).collect::<Vec<_>>()).is_ok()
     }
 
     fn point(&self, commit: &str, ago: Option<u64>, note: String, sure: bool) -> Point {
@@ -2016,6 +2403,34 @@ mod tests {
         ] {
             assert_eq!(in_turn(line), want);
         }
+    }
+
+    #[test]
+    fn takes_only_plain_chains_apart() {
+        let steps = |s: &str| plain_steps(s).unwrap_or_default();
+        assert_eq!(steps("eslint . && CI=1 jest 'a && b' && tsc"), ["eslint .", "CI=1 jest 'a && b'", "tsc"]);
+        for other in [
+            "jest",
+            "cd a && jest",
+            "A=1 && jest",
+            "export A=1 && jest",
+            "lint || true && jest",
+            "lint; jest && tsc",
+            "(lint && jest) && tsc",
+            "jest > out && tsc",
+            "server & jest && tsc",
+            "lint && jest $FILES",
+            "lint && jest \"$FILES\"",
+            "lint && && jest",
+            "lint && 'jest",
+            "! lint && jest",
+        ] {
+            assert_eq!(plain_steps(other), None, "{other}");
+        }
+        let package = |more: &str| format!("{{\"scripts\":{{\"test\":\"a && b\"{more}}}}}");
+        assert!(chain(&package(""), "test").is_some());
+        assert!(chain(&package(",\"pretest\":\"c\""), "test").is_none());
+        assert_eq!((script_of("npm run unit"), script_of("npm test -- x")), (Some("unit"), None));
     }
 
     #[test]

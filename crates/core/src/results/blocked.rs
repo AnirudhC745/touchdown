@@ -1,0 +1,254 @@
+//! What the output says about something that the sandbox or this computer does not give, and which test
+//! says it. A test must never be excused by what another one prints.
+
+use crate::referee::{outside, signs};
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+
+macro_rules! re {
+    ($pattern:expr) => {{
+        static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| Regex::new($pattern).expect("built-in pattern"))
+    }};
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Blocked {
+    /// Failed tests that have a part of the output of their own, and the lines there that say it. If a name
+    /// has several parts, each of them has to say it, or else there are no lines.
+    pub own: BTreeMap<String, Vec<String>>,
+    /// Such lines outside all of these parts. Nobody knows which test they belong to.
+    pub loose: Vec<String>,
+    /// Tests that the output says passed.
+    pub good: BTreeSet<String>,
+}
+
+/// The tools whose output has a part for each failure.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Cargo,
+    Pytest,
+    Unittest,
+    Go,
+    Jest,
+    Tap,
+    Node,
+}
+
+struct Part<'a> {
+    tool: Tool,
+    /// The test, as the tool writes it there.
+    name: String,
+    /// How far in its first line stands.
+    deep: usize,
+    lines: Vec<&'a str>,
+}
+
+impl Part<'_> {
+    /// Whether this failed test is the one that this part is about.
+    fn is(&self, failed: &str) -> bool {
+        match self.tool {
+            // `a.py::Class::test` has the heading `Class.test`.
+            Tool::Pytest => failed.split_once("::").is_some_and(|(_, n)| n.replace("::", ".") == self.name),
+            _ => failed == self.name,
+        }
+    }
+
+    /// Some tools show the code around a failure too. What a test looks for is not what happened to it.
+    fn said(&self) -> String {
+        let mut captured = false;
+        let keep = |l: &&&str| match self.tool {
+            Tool::Pytest => {
+                captured |= re!(r"^-+ Captured .* -+$").is_match(l);
+                captured || l.starts_with("E  ")
+            }
+            Tool::Unittest => !l.starts_with("  "),
+            Tool::Jest => !re!(r"^\s*>?\s*\d* \|").is_match(l),
+            _ => true,
+        };
+        self.lines.iter().filter(keep).copied().collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The parts, and all other lines.
+fn parts(text: &str) -> (Vec<Part<'_>>, Vec<&str>) {
+    let deep = |l: &str| l.len() - l.trim_start().len();
+    let (mut done, mut rest) = (vec![], vec![]);
+    let mut open: Option<Part> = None;
+    // The heading of Jest above a test names the file, and Node lists its failures at the end.
+    let (mut file, mut list) = (String::new(), false);
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        list |= *l == "✖ failing tests:";
+        if let Some(c) = re!(r"^ ?FAIL +(\S.*?)(?: \([\d.]+ ?m?s[^()]*\))?$").captures(l) {
+            file = c[1].to_string();
+        }
+        let start = |tool, name: &str| Some(Part { tool, name: name.into(), deep: deep(l), lines: vec![] });
+        let after = lines.get(i + 1).copied().unwrap_or("");
+        let new = if let Some(c) = re!(r"^---- (\S.*?)(?: - should panic)? stdout ----$").captures(l) {
+            start(Tool::Cargo, &c[1])
+        } else if let Some(c) = re!(r"^_{2,} (?:ERROR at (?:setup|teardown) of )?(\S.*?) _{2,}$").captures(l)
+        {
+            start(Tool::Pytest, &c[1])
+        } else if let Some(c) =
+            re!(r"^(?:FAIL|ERROR): (\S+) \(.*\)").captures(l).filter(|_| after.starts_with("-----"))
+        {
+            start(Tool::Unittest, &c[1])
+        } else if let Some(c) = re!(r"^\s*--- FAIL: (\S+) \(").captures(l) {
+            start(Tool::Go, &c[1])
+        } else if let Some(c) = re!(r"^  ● (\S.*?) *$").captures(l) {
+            // Its own headings, such as `● Console`, are about no single test.
+            (!file.is_empty() && c[1].contains(" › "))
+                .then(|| start(Tool::Jest, &format!("{file} › {}", &c[1])))
+                .flatten()
+        } else if let Some(c) = re!(r"^\s*not ok \d+ - (.+?)(?: # .*)?$").captures(l) {
+            start(Tool::Tap, &c[1])
+        } else if let Some(c) = re!(r"^✖ (.+?) \(\d[\d.]*ms\)$").captures(l).filter(|_| list) {
+            start(Tool::Node, &c[1])
+        } else {
+            None
+        };
+        let ends = |p: &Part| match p.tool {
+            Tool::Cargo => *l == "failures:" || l.starts_with("test result: "),
+            Tool::Pytest => re!(r"^={3,}.*={3,}$").is_match(l),
+            Tool::Unittest => l.starts_with("=====") || l.starts_with("Ran "),
+            // What it says stands further in than its name.
+            Tool::Go => !l.is_empty() && deep(l) <= p.deep,
+            Tool::Jest => {
+                l.starts_with("  ● ") || re!(r"^(?: ?(?:PASS|FAIL) |Test Suites: |Tests: )").is_match(l)
+            }
+            Tool::Tap => l.trim() == "..." || !l.is_empty() && deep(l) <= p.deep,
+            Tool::Node => l.starts_with("test at "),
+        };
+        if new.is_some() || open.as_ref().is_some_and(ends) {
+            done.extend(open.take());
+        }
+        match (new, &mut open) {
+            (Some(p), _) => open = Some(p),
+            (None, Some(p)) => p.lines.push(l),
+            _ => rest.push(*l),
+        }
+    }
+    done.extend(open);
+    (done, rest)
+}
+
+/// `failed` are the names of the tests that failed.
+pub(crate) fn read(text: &str, failed: &[String]) -> Blocked {
+    let (parts, rest) = parts(text);
+    let mut own = BTreeMap::new();
+    for name in failed {
+        let said: Vec<Vec<String>> = parts.iter().filter(|p| p.is(name)).map(|p| signs(&p.said())).collect();
+        if !said.is_empty() {
+            let all = said.iter().all(|s| !s.is_empty());
+            own.insert(name.clone(), if all { said.concat() } else { vec![] });
+        }
+    }
+    let good = re!(concat!(
+        r"^\s*(?:test (?P<cargo>\S.*?) (?:- should panic )?\.\.\. ok|--- PASS: (?P<go>\S+) \(.*",
+        r"|(?P<unittest>\S+) \([\w.]+\) \.\.\. ok|[✓√] (?P<jest>.+?)(?: \([\d.]+ ?m?s\))?",
+        r"|✔ (?P<node>.+?) \([\d.]+ms\)|ok \d+ - (?P<tap>[^#]+))$"
+    ));
+    let names = text.lines().filter_map(|l| good.captures(l));
+    Blocked {
+        own,
+        loose: rest.into_iter().filter(|l| outside(l).is_some()).map(String::from).collect(),
+        good: names.filter_map(|c| Some(c.iter().skip(1).flatten().next()?.as_str().trim().into())).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    /// The first test was not allowed to do something, the second is simply wrong.
+    #[track_caller]
+    fn apart(text: &str, closed: &str, wrong: &str) {
+        let b = read(text, &[closed.into(), wrong.into()]);
+        assert!(!b.own[closed].is_empty(), "{b:?}");
+        assert!(b.own[wrong].is_empty(), "{b:?}");
+        assert!(b.loose.is_empty(), "{b:?}");
+    }
+
+    #[test]
+    fn knows_which_test_was_not_allowed() {
+        apart(
+            "failures:\n\n---- a::closed stdout ----\n\nthread 'a::closed' (1) panicked at a.rs:18:60:\n\
+             Err value: Os { code: 1, kind: PermissionDenied, message: \"Operation not permitted\" }\n\n\
+             ---- wrong stdout ----\n\nthread 'wrong' (2) panicked at a.rs:20:5:\nassertion failed: false\n\n\n\
+             failures:\n    a::closed\n    wrong\n",
+            "a::closed",
+            "wrong",
+        );
+        apart(
+            "=================================== FAILURES ===================================\n\
+             _________________________________ T.test_closed _________________________________\n\n\
+             >       open('.env')\nE       PermissionError: [Errno 1] Operation not permitted: '.env'\n\n\
+             a.py:4: PermissionError\n\
+             __________________________________ test_wrong ___________________________________\n\n\
+             >       assert 'permission denied' in say()\nE       AssertionError: assert False\n\n\
+             =========================== short test summary info ============================\n",
+            "a.py::T::test_closed",
+            "a.py::test_wrong",
+        );
+        apart(
+            "======================================================================\n\
+             ERROR: test_a (test_u.T)\n\
+             ----------------------------------------------------------------------\n\
+             Traceback (most recent call last):\n  File \"test_u.py\", line 3, in test_a\n\
+             PermissionError: [Errno 1] Operation not permitted\n\n\
+             ======================================================================\n\
+             FAIL: test_b (test_u.T)\n\
+             ----------------------------------------------------------------------\n\
+             Traceback (most recent call last):\n    self.assertIn('permission denied', say())\n\
+             AssertionError: 1 != 2\n\n\
+             ----------------------------------------------------------------------\nRan 2 tests in 0.000s\n",
+            "test_a",
+            "test_b",
+        );
+        apart(
+            "--- FAIL: TestClosed (0.00s)\n    a_test.go:9: open .env: operation not permitted\n\
+             --- FAIL: TestWrong (0.00s)\n    a_test.go:14: got 1\nFAIL\nFAIL\tx\t0.1s\n",
+            "TestClosed",
+            "TestWrong",
+        );
+        apart(
+            "FAIL ./a.test.js\n  ● all › closed\n\n    EPERM: operation not permitted, open '.env'\n\n\
+             \u{20}   > 3 |   fs.writeFileSync('.env', '')\n\n  ● all › wrong\n\n    expect(received).toBe(expected)\n\n\
+             \u{20}   > 7 |   expect(say()).toBe('permission denied')\n\nTests:       2 failed, 2 total\n",
+            "./a.test.js › all › closed",
+            "./a.test.js › all › wrong",
+        );
+        apart(
+            "    not ok 1 - closed\n      ---\n      error: \"EPERM: operation not permitted, open 'x'\"\n      ...\n\
+             not ok 2 - plain bad\n  ---\n  error: 'no'\n  ...\n1..2\n",
+            "closed",
+            "plain bad",
+        );
+        apart(
+            "✖ failing tests:\n\ntest at a.mjs:2:36\n✖ closed (0.2ms)\n  [Error: EPERM: operation not permitted]\n\n\
+             test at a.mjs:3:1\n✖ plain bad (0.2ms)\n  Error: no\n",
+            "closed",
+            "plain bad",
+        );
+    }
+
+    #[test]
+    fn one_part_that_says_nothing_speaks_against_the_name() {
+        let part = |s: &str| format!("---- same stdout ----\n{s}\n\nfailures:\n    same\n");
+        let closed = part("Operation not permitted");
+        assert!(!read(&closed, &["same".into()]).own["same"].is_empty());
+        assert!(read(&(closed + &part("assertion failed")), &["same".into()]).own["same"].is_empty());
+    }
+
+    #[test]
+    fn what_belongs_to_no_test_is_loose() {
+        let b = read("connect ECONNREFUSED 127.0.0.1:5432\n  1) login\n", &["login".into()]);
+        assert!(b.own.is_empty() && b.loose.len() == 1, "{b:?}");
+        // Who printed this is not known either.
+        let b = read("  ● Console\n\n    EPERM: operation not permitted\n", &[]);
+        assert_eq!(b.loose.len(), 1, "{b:?}");
+        let b = read("test a::b ... ok\ntest c ... FAILED\n--- PASS: TestA/x (0.00s)\n", &[]);
+        assert_eq!(b.good.into_iter().collect::<Vec<_>>(), ["TestA/x", "a::b"]);
+    }
+}

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::OnceLock;
 
+pub(crate) mod blocked;
 mod runs;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -36,6 +37,9 @@ pub struct Checked {
     /// The names do not add up to the count, so a part of the output is broken and the count may be too.
     #[serde(skip)]
     pub lost: bool,
+    /// What was not allowed, and in which test. Read only for the clean copies of `touchdown ref`.
+    #[serde(skip)]
+    pub blocked: blocked::Blocked,
     /// Seconds since 1970.
     pub time: u64,
     /// Failed once and passed when the same code was tested again.
