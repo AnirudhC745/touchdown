@@ -1096,8 +1096,21 @@ fn lacks(text: &str) -> Option<String> {
 /// Installed packages. Git ignores them, but nothing runs without them.
 const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
 
-const LOCKS: &[&str] =
-    &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock", "poetry.lock"];
+/// Common words, so these are packages only next to the file that asks for them.
+const PACKAGES_OF: &[(&str, &str)] = &[("vendor", "composer.json"), ("deps", "mix.exs")];
+
+const LOCKS: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "uv.lock",
+    "poetry.lock",
+    "Gemfile.lock",
+    "composer.lock",
+    "mix.lock",
+];
 
 /// Leftovers that change no test.
 const LEFTOVERS: &[&str] = &[
@@ -1113,6 +1126,8 @@ const LEFTOVERS: &[&str] = &[
     "coverage",
     ".coverage",
     ".nyc_output",
+    ".phpunit.cache",
+    ".phpunit.result.cache",
 ];
 
 /// Files that say which packages belong to the code.
@@ -1130,6 +1145,12 @@ const WANTS: &[&str] = &[
     "Pipfile.lock",
     "setup.py",
     "setup.cfg",
+    "Gemfile",
+    "Gemfile.lock",
+    "composer.json",
+    "composer.lock",
+    "mix.exs",
+    "mix.lock",
 ];
 
 /// Files that decide which tests run.
@@ -1437,6 +1458,16 @@ fn package(path: &str) -> Option<String> {
     parts.iter().position(|c| PACKAGES.contains(c)).map(|i| parts[..=i].join("/"))
 }
 
+/// The same for a folder that has to have a certain file next to it. Only when git ignores all of it:
+/// otherwise it is the project's own, and the commit has its part.
+fn package_of(root: &Path, path: &str) -> Option<String> {
+    let path = path.strip_suffix('/')?;
+    let folder = root.join(path);
+    let name = folder.file_name()?;
+    let (_, file) = PACKAGES_OF.iter().find(|(dir, _)| name == *dir)?;
+    folder.with_file_name(file).is_file().then(|| path.to_string())
+}
+
 /// How the project differs from its last commit.
 struct State {
     commit: String,
@@ -1510,12 +1541,15 @@ impl State {
         let mut locks = vec![];
         let time = eyes.time(&commit).ok_or("that commit has no date")?;
         for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
-            if let Some(folder) = package(p) {
+            let own = || package_of(root, p).filter(|_| !is_new);
+            if let Some(folder) = package(p).or_else(own) {
                 packages.insert(folder);
             } else if leftover(p, cargo) || cmake && p == "build/" {
                 // Made again when it is needed.
             } else if !is_new && LOCKS.contains(&p.rsplit('/').next().unwrap_or(p)) {
                 locks.push(p.to_string());
+            } else if !is_new && p.ends_with("_build/") && root.join(p).with_file_name("mix.exs").is_file() {
+                // Elixir makes it again from the code and the packages.
             } else if !is_new || is_secret_file(Path::new(p)) {
                 doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
             } else if p.ends_with('/') {
@@ -1748,9 +1782,11 @@ fn files_of_packages(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
     ignore::WalkBuilder::new(dir).standard_filters(false).max_depth(Some(5)).build().flatten()
 }
 
-/// How Python notes a package that is installed "editable".
+/// How Python notes a package that is installed "editable", and where PHP's Composer notes the folders of
+/// all classes.
 fn is_note(name: &str) -> bool {
-    name.ends_with(".pth") || name.ends_with(".egg-link") || name.starts_with("__editable__")
+    let php = name.starts_with("autoload") && name.ends_with(".php") || name == "installed.php";
+    php || name.ends_with(".pth") || name.ends_with(".egg-link") || name.starts_with("__editable__")
 }
 
 /// Changes the user's folder to the copy in such notes, and in the programs of a Python environment,

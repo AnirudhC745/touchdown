@@ -253,6 +253,87 @@ fn installed_packages_come_along() {
     assert!(v.reason.contains("point to your working files"), "{}", v.reason);
 }
 
+#[test]
+fn packages_of_php_and_elixir_come_along() {
+    for (folder, file, lock, made) in [
+        ("vendor", "composer.json", "composer.lock", ".phpunit.result.cache"),
+        ("deps", "mix.exs", "mix.lock", "_build/test/a"),
+    ] {
+        let check =
+            format!("test -f {folder}/dep/code && test -f app/{folder}/dep/code && test -f {lock} && {PY}");
+        let ignore = format!("{folder}\n{lock}\n{}\n", made.split('/').next().unwrap());
+        let b = bed(&[
+            ("pytest.py", PYTEST),
+            ("tests", "one add\ntwo bad\n"),
+            ("code.txt", "add\n"),
+            (".gitignore", &ignore),
+            (file, "1"),
+            (&format!("app/{file}"), "1"),
+        ]);
+        for p in [&format!("{folder}/dep/code"), &format!("app/{folder}/dep/code"), lock, made] {
+            put(&b, p, "1");
+        }
+        put(&b, "code.txt", "add more\n");
+        let v = judge(&b, &check);
+        assert_eq!(v.call, Call::FailedBefore, "{folder}: {v:?}");
+        // Another version of a package can be the reason too.
+        put(&b, file, "2");
+        let v = judge(&b, &check);
+        assert!(v.call == Call::NoCall && v.reason.contains("the packages that the project needs"), "{v:?}");
+        put(&b, file, "1");
+        // Packages that lead back to the user's files would test the new code twice.
+        std::os::unix::fs::symlink(&b.project, b.project.join(folder).join("app")).unwrap();
+        let v = judge(&b, &check);
+        assert!(v.call == Call::NoCall && v.reason.contains("point to your working files"), "{v:?}");
+        fs::remove_file(b.project.join(folder).join("app")).unwrap();
+        // Without that file next to it, nobody knows what the folder is.
+        git(&b.project, &["rm", "-q", "--cached", file]);
+        fs::remove_file(b.project.join(file)).unwrap();
+        let _ = fs::remove_dir_all(b.project.join("_build"));
+        git(&b.project, &["commit", "-qm", "gone"]);
+        let v = judge(&b, PY);
+        assert_eq!(v.call, Call::NoCall, "{v:?}");
+        assert!(v.reason.contains(&format!("the tests may need `{folder}/`")), "{}", v.reason);
+    }
+}
+
+#[test]
+fn a_vendor_folder_that_is_partly_in_git_is_the_projects_own() {
+    let b = pytest("one add\ntwo bad\n", "add\n");
+    put(&b, "composer.json", "1");
+    put(&b, ".gitignore", "vendor/local\n");
+    put(&b, "vendor/ours/code", "1");
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "vendor"]);
+    put(&b, "code.txt", "add more\n");
+    assert_eq!(judge(&b, PY).call, Call::FailedBefore);
+    put(&b, "vendor/local/code", "1");
+    let v = judge(&b, PY);
+    assert!(v.reason.contains("the tests may need `vendor/local/`"), "{v:?}");
+}
+
+/// Composer notes where all classes are. With a full address in there, the copy would test the user's files.
+#[test]
+fn the_notes_of_composer_lead_to_the_copy() {
+    let b = bed(&[(".gitignore", "vendor\n"), ("composer.json", "{}"), ("src/code.sh", "echo good\n")]);
+    let root = b.project.to_str().unwrap();
+    // Stands for PHP: it finds the code only through the note.
+    put(&b, "vendor/composer/autoload_psr4.php", &format!("{root}/src\n"));
+    let tool = "[ \"$(sh $(cat vendor/composer/autoload_psr4.php)/code.sh)\" = good ] || \
+                { echo 'FAILED test_a.py::test_code'; exit 1; }\necho '1 passed in 0.01s'\n";
+    put(&b, "vendor/bin/check", tool);
+    put(&b, "src/code.sh", "echo bad\n");
+    let check = "sh vendor/bin/check";
+    b.ui.answers.lock().unwrap().push(touchdown_core::Answer::Yes);
+    let v = judge_with(&b, |o| (o.check, o.sandbox) = (Some(check.into()), false));
+    assert!(v.call == Call::NoCall && v.reason.contains("point to your working files"), "{v:?}");
+    b.ui.answers.lock().unwrap().clear();
+    let v = judge(&b, check);
+    if v.boxed {
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    }
+}
+
 /// As `pip install -e .` leaves it: the program names its Python with the full address, and a note in the
 /// environment leads to the user's folder.
 #[test]
@@ -650,8 +731,12 @@ fn a_new_failure_next_to_an_old_one_is_told_apart() {
     let b = bed(&[("run.sh", run), ("code.js", "good\n"), ("data.json", "1")]);
     put(&b, "code.js", "bad\n");
     let v = judge(&b, "sh run.sh");
-    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["all \u{203a} new".to_string()][..]), "{v:?}");
-    assert_eq!(v.failed_before, ["all \u{203a} old"], "{v:?}");
+    assert_eq!(
+        (v.call, &v.failed[..]),
+        (Call::NoGood, &["a.test.js \u{203a} all \u{203a} new".to_string()][..]),
+        "{v:?}"
+    );
+    assert_eq!(v.failed_before, ["a.test.js \u{203a} all \u{203a} old"], "{v:?}");
     // Tests can be made from data, and then nobody knows whether the same ones ran.
     put(&b, "data.json", "2");
     let v = judge(&b, "sh run.sh");
@@ -681,18 +766,23 @@ fn submodules_come_along_while_they_stay_the_same() {
 
 #[test]
 fn a_lock_file_that_git_ignores_belongs_to_the_packages() {
-    // Libraries in Rust often do not commit it, and without internet cargo cannot make a new one.
-    let check = "test -f Cargo.lock || exit 1\n[ \"$(cat code)\" = good ] && echo '1 passed in 0.01s' && exit\n\
-                 echo 'FAILED test_a.py::test_code'\necho '1 failed in 0.01s'\nexit 1\n";
-    let b = bed(&[(".gitignore", "Cargo.lock\n"), ("readme", ""), ("check.sh", check), ("code", "good\n")]);
-    put(&b, "Cargo.lock", "1");
-    put(&b, "code", "bad\n");
-    let v = judge(&b, "sh check.sh");
-    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
-    git(&b.project, &["commit", "-qam", "bad"]);
-    put(&b, "readme", "more");
-    let v = judge(&b, "sh check.sh");
-    assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    // Libraries often do not commit it, and without internet nobody can make a new one.
+    for lock in ["Cargo.lock", "Gemfile.lock"] {
+        let check = format!(
+            "test -f {lock} || exit 1\n[ \"$(cat code)\" = good ] && echo '1 passed in 0.01s' && exit\n\
+             echo 'FAILED test_a.py::test_code'\necho '1 failed in 0.01s'\nexit 1\n"
+        );
+        let ignore = format!("{lock}\n");
+        let b = bed(&[(".gitignore", &ignore), ("readme", ""), ("check.sh", &check), ("code", "good\n")]);
+        put(&b, lock, "1");
+        put(&b, "code", "bad\n");
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        git(&b.project, &["commit", "-qam", "bad"]);
+        put(&b, "readme", "more");
+        let v = judge(&b, "sh check.sh");
+        assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+    }
 }
 
 #[test]

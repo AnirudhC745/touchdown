@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
+- `touchdown ref` no longer says TOUCHDOWN when a test broke in another package of a Cargo workspace: it tests all packages, or those in `default-members` with a note. Touchdown's own check does the same
+- With a configured CMake `build` folder, `ctest` is the check, also next to a Makefile
+- The ref no longer says FAILED BEFORE TOO when an old failure may hide a new one. After a failure it asks cargo, Gradle and Maven to go on to the end
+- NO GOOD now means that something broke since the commit. When tests failed there too and old and new cannot be told apart, the verdict is NO CALL, with the names
+- A line about the network no longer hides a test that broke
+- The names of failed tests are read from Mocha, Maven, Gradle, minitest, XCTest, Swift Testing, AVA, `dotnet test` and ExUnit too, and from Vitest when pnpm runs it. If they do not add up to the tool's own count, none is given
+- Jest tests are named with their file, also outside a `describe`, and so are Pytest files that do not load. A Vitest test such as `foo == /foo` is no longer left out
+- To compare with the commit, Composer's `vendor`, Mix's `deps` and ignored `Gemfile.lock`, `composer.lock` and `mix.lock` come along
 
 ## 0.7.1 - 2026-12-27
 

@@ -1,0 +1,757 @@
+//! Test tools that say in several lines what failed. Each reader looks for the tool's own count, and the
+//! names it finds have to add up to that count. If they do not, a name is missing or wrong, and one wrong
+//! name is worse than none: then a new failure would pass for an old one.
+
+use regex::Regex;
+use std::borrow::Cow;
+
+macro_rules! re {
+    ($pattern:expr) => {{
+        static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| Regex::new($pattern).expect("built-in pattern"))
+    }};
+}
+
+/// What one tool says about all its runs in this output.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Runs {
+    pub passed: u32,
+    pub skipped: u32,
+    pub broken: u32,
+    /// As the tool writes them, once for each failure.
+    pub failed: Vec<String>,
+    /// Files, where the name alone does not say which test it is.
+    pub places: Vec<String>,
+}
+
+impl Runs {
+    pub fn complete(&self) -> bool {
+        self.failed.len() == self.broken as usize
+    }
+}
+
+pub(super) fn read(text: &str) -> Vec<Runs> {
+    let lines: Vec<&str> = text.lines().collect();
+    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit];
+    tools.iter().filter_map(|t| t(&lines)).collect()
+}
+
+/// The same name more than once: in other classes that the tool does not tell, or run again with other
+/// settings. Each one stays, so that one failure more does not look like an old one.
+pub(super) fn once(names: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashMap::new();
+    let mut nth = |n: String| {
+        let times = seen.entry(n.clone()).and_modify(|t| *t += 1).or_insert(1);
+        if *times == 1 { n } else { format!("{n} (time {times})") }
+    };
+    names.into_iter().map(&mut nth).collect()
+}
+
+/// pnpm runs several scripts at once and puts `folder script: ` before each line. This puts the lines of
+/// each script together again, without that.
+pub(super) fn unmixed(text: &str) -> Cow<'_, str> {
+    let started = re!(r"(?m)^(\S+ [\w:.-]+)\$ ");
+    let mut scripts: Vec<String> = started.captures_iter(text).map(|c| format!("{}:", &c[1])).collect();
+    scripts.sort();
+    scripts.dedup();
+    if scripts.is_empty() {
+        return text.into();
+    }
+    let mut parts = vec![String::new(); scripts.len() + 1];
+    for l in text.lines() {
+        let own = |s: &String| l.strip_prefix(s.as_str()).filter(|r| r.is_empty() || r.starts_with(' '));
+        let found = scripts.iter().enumerate().find_map(|(i, s)| Some((i + 1, own(s)?)));
+        let (i, l) = found.map_or((0, l), |(i, l)| (i, l.strip_prefix(' ').unwrap_or(l)));
+        parts[i] += l;
+        parts[i].push('\n');
+    }
+    parts.concat().into()
+}
+
+/// The numbers in a line, 0 where the tool leaves one out.
+fn numbers<const N: usize>(re: &Regex, line: &str) -> Option<[u32; N]> {
+    let c = re.captures(line)?;
+    let mut out = [0; N];
+    for (i, n) in out.iter_mut().enumerate() {
+        *n = c.get(i + 1).map_or(Some(0), |m| m.as_str().parse().ok())?;
+    }
+    Some(out)
+}
+
+/// The numbers of all lines like this, added up.
+fn total<const N: usize>(re: &Regex, lines: &[&str]) -> Option<[u32; N]> {
+    let add = |a: [u32; N], b: [u32; N]| std::array::from_fn(|i| a[i].saturating_add(b[i]));
+    lines.iter().filter_map(|l| numbers(re, l)).reduce(add)
+}
+
+fn names(re: &Regex, lines: &[&str]) -> Vec<String> {
+    lines.iter().filter_map(|l| Some(re.captures(l)?[1].to_string())).collect()
+}
+
+/// ```text
+///   2 passing (2s)
+///   1 failing
+///
+///   1) login
+///        when the password is wrong
+///          says so:
+/// ```
+fn mocha(lines: &[&str]) -> Option<Runs> {
+    let count = |i: usize, re: &Regex| numbers::<1>(re, lines.get(i)?).map(|n| n[0]);
+    let mut out = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(passed) = count(i, re!(r"^  (\d+) passing(?: \(\S+\))?$")) else {
+            i += 1;
+            continue;
+        };
+        i += 1;
+        let run = out.get_or_insert(Runs::default());
+        run.passed += passed;
+        if let Some(n) = count(i, re!(r"^  (\d+) pending$")) {
+            run.skipped += n;
+            i += 1;
+        }
+        let Some(broken) = count(i, re!(r"^  (\d+) failing$")) else { continue };
+        run.broken += broken;
+        for n in 1..=broken {
+            let head = format!("  {n}) ");
+            let Some(at) = lines[i..].iter().position(|l| l.starts_with(&head)) else { break };
+            i += at;
+            let mut title = vec![&lines[i][head.len()..]];
+            i += 1;
+            // Each part of the title stands two further in than the one before. What went wrong does not.
+            while let Some(l) = lines.get(i) {
+                let part = l.trim_start_matches(' ');
+                if part.is_empty() || l.len() - part.len() != 5 + 2 * title.len() {
+                    break;
+                }
+                title.push(part);
+                i += 1;
+            }
+            if let Some(name) = title.join(" › ").strip_suffix(':') {
+                run.failed.push(name.into());
+            }
+        }
+    }
+    out
+}
+
+fn maven(lines: &[&str]) -> Option<Runs> {
+    // The lines of each class say how long it took, too.
+    let sum = re!(r"^(?:\[\w+\] )?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$");
+    let [ran, failures, errors, skipped] = total(sum, lines)?;
+    let new = re!(r"^\[ERROR\] ([\w$.]+\S.*?) -- Time elapsed: [\d.,]+ s <<< (?:ERROR|FAILURE)!$");
+    let broken = failures + errors;
+    let passed = ran.checked_sub(broken + skipped)?;
+    Some(Runs { passed, skipped, broken, failed: names(new, lines), places: vec![] })
+}
+
+fn gradle(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(r"^(\d+) tests? completed, (\d+) failed(?:, (\d+) skipped)?$");
+    let [ran, broken, skipped] = total(sum, lines)?;
+    let failed = names(re!(r"^([^\s>].* > .+) FAILED$"), lines);
+    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, places: vec![] })
+}
+
+fn minitest(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(r"^(\d+) runs, \d+ assertions, (\d+) failures, (\d+) errors, (\d+) skips$");
+    let [ran, failures, errors, skipped] = total(sum, lines)?;
+    let head = re!(r"^ +\d+\) (?:Failure|Error):$");
+    let name = re!(r"^(\S.*?#.+?)(?: \[[^\[\]]+:\d+\])?:$");
+    let mut failed = vec![];
+    for (i, _) in lines.iter().enumerate().filter(|(_, l)| head.is_match(l)) {
+        let Some(c) = lines.get(i + 1).and_then(|l| name.captures(l)) else { continue };
+        // The number moves when somebody adds a test before this one.
+        failed.push(re!(r"#test_\d{4}_").replace(&c[1], "#").into_owned());
+    }
+    let broken = failures + errors;
+    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, places: vec![] })
+}
+
+/// It counts what went wrong and not the tests that failed, so the lines of the tests are counted here.
+fn xctest(lines: &[&str]) -> Option<Runs> {
+    let all = re!(r"^Test Suite '(?:All|Selected) tests' (?:passed|failed) at ");
+    let sum = re!(r"^\s*Executed (\d+) tests?, with ");
+    let ran = |i: usize| Some(numbers::<1>(sum, lines.get(i + 1)?)?[0]);
+    let ran = (0..lines.len()).filter(|i| all.is_match(lines[*i])).filter_map(ran).reduce(|a, b| a + b)?;
+    let (mut passed, mut skipped, mut failed) = (0, 0, vec![]);
+    let case = re!(r"Test Case '(?:-\[(.+)\]|(.+))' (passed|failed|skipped) \([\d.]+ seconds\)\.?$");
+    for c in lines.iter().filter_map(|l| case.captures(l)) {
+        match &c[3] {
+            "passed" => passed += 1,
+            "skipped" => skipped += 1,
+            // `-[Tests.Login testMail]` on a Mac is `Login.testMail` on Linux.
+            _ => failed.push(match (c.get(1), c.get(2)) {
+                (Some(mac), _) => mac.as_str().replace(' ', "."),
+                (_, linux) => linux.map_or("", |m| m.as_str()).into(),
+            }),
+        }
+    }
+    let broken = ran.checked_sub(passed + skipped)?;
+    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+}
+
+fn swift_testing(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(r"^\S+ +Test run with (\d+) tests?(?: in \d+ suites?)? (?:passed|failed) after ");
+    // It speaks up in packages that have only XCTest, too.
+    let [ran] = total(sum, lines).filter(|n| n[0] > 0)?;
+    let skipped =
+        lines.iter().filter(|l| re!(r"^\S+ +Test \S.* skipped(?:\.|: .*)$").is_match(l)).count() as u32;
+    let passed = re!(r"^\S+ +Test (\S.*?)(?: with \d+ test cases?)? passed after [\d.]+ seconds");
+    let mut good = names(passed, lines);
+    good.retain(|n| !n.starts_with("run with "));
+    let passed = good.len() as u32;
+    let failed =
+        re!(r"^\S+ +Test (\S.*?)(?: with \d+ test cases?)? failed after [\d.]+ seconds with \d+ issues?");
+    let mut failed = names(failed, lines);
+    failed.retain(|n| !n.starts_with("run with "));
+    // It does not say the suite. Where one of two tests with the same name passed, nobody can tell which.
+    if failed.iter().any(|n| good.contains(n)) {
+        failed.clear();
+    }
+    let places = re!(r"^\S+ +Test \S.* recorded an issue(?: with .+)? at ([^\s:]+\.swift):\d+:\d+: ");
+    let broken = ran.checked_sub(passed + skipped)?;
+    let mut places = names(places, lines);
+    places.dedup();
+    Some(Runs { passed, skipped, broken, failed, places })
+}
+
+fn ava(lines: &[&str]) -> Option<Runs> {
+    let sum = |what: &Regex| total::<1>(what, lines).map(|n| n[0]);
+    let broken = sum(re!(r"^  (\d+) tests? failed$"));
+    let passed = sum(re!(r"^  (\d+) tests? passed$"));
+    let list = re!(r"^  ✘ \[fail\]: (.+?)$");
+    let known = re!(r"^  ✔ \[expected fail\] ");
+    let good = |l: &&&str| l.starts_with("  ✔ ") && !known.is_match(l);
+    // Others say `3 tests failed` too. When some failed, it leaves out how many passed.
+    let listed = lines.iter().filter(good).count() as u32;
+    // What went wrong outside the tests has no name, so then the names do not add up.
+    let outside =
+        re!(r"^  (\d+) (?:uncaught exceptions?|unhandled rejections?|lifecycle functions? failed)$");
+    let broken = broken.into_iter().chain(sum(outside)).reduce(|a, b| a + b);
+    if broken.is_none() && (passed.is_none() || passed != Some(listed)) {
+        return None;
+    }
+    let left =
+        [re!(r"^  (\d+) tests? skipped$"), re!(r"^  (\d+) tests? todo$"), re!(r"^  (\d+) known failures?$")];
+    let mut out = Runs {
+        passed: listed,
+        skipped: left.iter().filter_map(|r| sum(r)).sum(),
+        broken: broken.unwrap_or(0),
+        ..Runs::default()
+    };
+    // In the list the message follows the name. Below, the name has a line of its own.
+    let below = lines.iter().position(|l| *l == "  ─").map_or(&[][..], |i| &lines[i..]);
+    let alone =
+        |w: &[&str]| w[0].is_empty() && w[2].is_empty() && w[1].starts_with("  ") && !w[1].starts_with("   ");
+    let titles: Vec<&str> = below.windows(3).filter(|w| alone(w)).map(|w| w[1].trim()).collect();
+    for l in names(list, lines) {
+        let is = |t: &&&str| l.trim_end() == **t || l.strip_prefix(**t).is_some_and(|r| r.starts_with(' '));
+        out.failed.extend(titles.iter().filter(is).max_by_key(|t| t.len()).map(|t| t.to_string()));
+    }
+    Some(out)
+}
+
+/// `dotnet test`, with xUnit and others.
+fn dotnet(lines: &[&str]) -> Option<Runs> {
+    let sum =
+        re!(r"^(?:Failed|Passed|Skipped)! +- Failed: +(\d+), Passed: +(\d+), Skipped: +(\d+), Total: +\d+,");
+    let [broken, passed, skipped] = total(sum, lines)?;
+    let mut failed = names(re!(r"^  Failed (\S.*) \[[^\[\]]+\]$"), lines);
+    // Some tools leave out the class, and then two tests can have the same name.
+    failed.retain(|n| n.split('(').next().is_some_and(|n| n.contains('.')));
+    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+}
+
+fn exunit(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(r"^((?:\d+ (?:doctests?|properties|property|tests?), )+)(\d+) failures?((?:, \d+ \w+)*)$");
+    let number = re!(r"\d+");
+    let add = |s: &str| number.find_iter(s).filter_map(|n| n.as_str().parse::<u32>().ok()).sum::<u32>();
+    let mut out: Option<Runs> = None;
+    for c in lines.iter().filter_map(|l| sum.captures(l)) {
+        let run = out.get_or_insert(Runs::default());
+        let (ran, broken) = (add(&c[1]), add(&c[2]));
+        // Tests whose setup failed. They have no names, so the names will not add up.
+        let invalid = re!(r"(\d+) invalid").captures(&c[3]).map_or(0, |c| add(&c[1]));
+        let skipped = add(&c[3]) - invalid;
+        run.passed += ran.checked_sub(broken + invalid + skipped)?;
+        run.skipped += skipped;
+        run.broken += broken + invalid;
+    }
+    let mut out = out?;
+    let name = re!(r"^ +\d+\) (\S.* \([\w.]+\))$");
+    let place = re!(r"^     \S+\.exs?:\d+$");
+    let failed = lines.windows(2).filter(|w| place.is_match(w[1])).filter_map(|w| name.captures(w[0]));
+    out.failed = failed.map(|c| c[1].to_string()).collect();
+    Some(out)
+}
+
+/// Jest writes a test outside every `describe` like its own headings, such as `● Console`. `None` when
+/// this is not Jest's output, and no names when they do not add up to what it counts.
+pub(super) fn jest(text: &str) -> Option<Vec<String>> {
+    let sum = re!(r"^Tests: +(?:(\d+) failed, )?(?:\d+ \w+, )*\d+ total$");
+    // Only that `● ` with two spaces before it is a heading. Hints use another sign.
+    let head = re!(r"^  ● (\S.*?) *$");
+    let file = re!(r"^ ?FAIL +(\S.*?)(?: \([\d.]+ ?m?s[^()]*\))?$");
+    let (mut out, mut here, mut at) = (vec![], Vec::<String>::new(), None);
+    let (mut seen, mut whole) = (false, true);
+    for l in text.lines() {
+        if let Some([n]) = numbers::<1>(sum, l) {
+            seen = true;
+            whole &= here.len() == n as usize;
+            out.append(&mut here);
+            at = None;
+        } else if let Some(c) = file.captures(l) {
+            at = Some(c[1].to_string());
+        } else if let Some(c) = head.captures(l) {
+            let own = ["Console", "Test suite failed to run", "Cannot log after tests are done."];
+            if own.iter().any(|o| c[1].starts_with(o)) {
+                continue;
+            }
+            let name = at.as_ref().map_or(c[1].to_string(), |f| format!("{f} › {}", &c[1]));
+            // With many files it lists all failures again at the end.
+            if !here.contains(&name) {
+                here.push(name);
+            }
+        }
+    }
+    seen.then(|| if whole { out } else { vec![] })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::results::{Checked, read};
+
+    // Lines of real runs. Where a project is named, it is one of the public projects that `touchdown ref`
+    // was tried on in December 2026: some of their code was broken on purpose. The other samples are from
+    // small tests of our own. Lines between these are left out.
+
+    fn numbers(c: &Checked) -> [Option<u32>; 3] {
+        [c.passed, c.broken, c.skipped]
+    }
+
+    #[track_caller]
+    fn reads(text: &str, passed: u32, broken: u32, skipped: u32, names: &[&str]) -> Checked {
+        let c = read(false, text);
+        assert_eq!(c.failed, names, "{text}");
+        assert_eq!(numbers(&c), [Some(passed), Some(broken), Some(skipped)], "{text}");
+        c
+    }
+
+    /// With a line gone the names do not add up, and then none is given.
+    #[track_caller]
+    fn all_or_none(text: &str, line: &str) {
+        assert!(text.contains(line) && !read(false, text).failed.is_empty(), "{line}");
+        let c = read(false, &text.replacen(line, "", 1));
+        assert!(c.failed.is_empty(), "{:?}", c.failed);
+        assert_eq!(numbers(&c), numbers(&read(false, text)));
+    }
+
+    #[test]
+    fn mocha() {
+        // expressjs/express, two of its six failures.
+        let text = "  1255 passing (2s)
+  2 failing
+
+  1) req
+       .secure
+         when X-Forwarded-Proto is missing
+           should return false when http:
+     Error: expected 'no' response body, got 'yes'
+      at Context.<anonymous> (test/req.secure.js:18:10)
+  ----
+      at error (node_modules/supertest/lib/test.js:335:15)
+
+  2) req
+       .secure
+         when X-Forwarded-Proto is present
+           should return false when http:
+     Error: expected 'no' response body, got 'yes'
+      at Context.<anonymous> (test/req.secure.js:92:12)
+";
+        let names = [
+            "req › .secure › when X-Forwarded-Proto is missing › should return false when http",
+            "req › .secure › when X-Forwarded-Proto is present › should return false when http",
+        ];
+        reads(text, 1255, 2, 0, &names);
+        all_or_none(text, "           should return false when http:\n");
+        // Our own: a test outside every `describe`, a title that ends with `:`, and a hook.
+        let text = "  1) no suite
+  outer
+    ✔ fine
+    - later
+    when user:
+      2) works: always
+
+  hooks
+    3) \"before all\" hook for \"never\"
+
+
+  1 passing (2ms)
+  1 pending
+  3 failing
+
+  1) no suite:
+
+      AssertionError [ERR_ASSERTION]: 1 == 2
+      + expected - actual
+
+      -1
+      +2
+      
+      at Context.<anonymous> (m/a.js:2:29)
+
+  2) outer
+       when user:
+         works: always:
+
+      AssertionError [ERR_ASSERTION]: 1 == 2
+
+  3) hooks
+       \"before all\" hook for \"never\":
+     Error: x
+       deep: 
+      at Context.<anonymous> (m/a.js:4:48)
+";
+        let names =
+            ["no suite", "outer › when user: › works: always", "hooks › \"before all\" hook for \"never\""];
+        reads(text, 1, 3, 1, &names);
+        let c = read(true, "  1261 passing (2s)\n");
+        assert_eq!((c.passed, c.broken), (Some(1261), None));
+    }
+
+    #[test]
+    fn maven() {
+        // apache/commons-cli, two of its classes.
+        let text = "\
+[ERROR] Tests run: 5, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 0.033 s <<< FAILURE! -- in org.apache.commons.cli.ApplicationTest
+[ERROR] org.apache.commons.cli.ApplicationTest.testLs -- Time elapsed: 0.005 s <<< ERROR!
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.009 s <<< FAILURE! -- in org.apache.commons.cli.bug.BugCLI252Test
+[ERROR] org.apache.commons.cli.bug.BugCLI252Test.testAmbiquousOptionName -- Time elapsed: 0.006 s <<< FAILURE!
+[ERROR] Tests run: 977, Failures: 1, Errors: 1, Skipped: 61
+";
+        let names = [
+            "org.apache.commons.cli.ApplicationTest.testLs",
+            "org.apache.commons.cli.bug.BugCLI252Test.testAmbiquousOptionName",
+        ];
+        reads(text, 914, 2, 61, &names);
+        all_or_none(
+            text,
+            "[ERROR] org.apache.commons.cli.ApplicationTest.testLs -- Time elapsed: 0.005 s <<< ERROR!\n",
+        );
+    }
+
+    #[test]
+    fn gradle() {
+        // hamcrest/JavaHamcrest.
+        let text = "\
+> Task :hamcrest:test FAILED
+
+CombinableTest > bothDescribesItself FAILED
+    org.junit.ComparisonFailure: Expected description expected:<([not <3> and no]t <4>)>
+        at org.junit.Assert.assertEquals(Assert.java:117)
+
+IsNotTest > usesDescriptionOfNegatedMatcherWithPrefix FAILED
+
+466 tests completed, 2 failed
+
+BUILD FAILED in 7s
+";
+        let names =
+            ["CombinableTest > bothDescribesItself", "IsNotTest > usesDescriptionOfNegatedMatcherWithPrefix"];
+        reads(text, 464, 2, 0, &names);
+        all_or_none(text, "CombinableTest > bothDescribesItself FAILED\n");
+    }
+
+    #[test]
+    fn minitest() {
+        // rack/rack: a test that was skipped stands in the same list.
+        let text = "
+  1) Skipped:
+RackRequestTest::TestProxyRequest#test_0001_copies the env when duping [test/spec_request.rb:19]:
+delegate requests don't dup environments
+
+  2) Failure:
+Rack::Utils#test_0020_build query strings correctly [test/spec_utils.rb:297]:
+--- expected
++++ actual
+
+1177 runs, 5046 assertions, 1 failures, 0 errors, 2 skips
+";
+        reads(text, 1174, 1, 2, &["Rack::Utils#build query strings correctly"]);
+        all_or_none(text, "Rack::Utils#test_0020_build query strings correctly [test/spec_utils.rb:297]:\n");
+        // ruby-i18n/i18n, one of its four failures.
+        let text = "
+  1) Failure:
+I18nBackendSimpleTest#test_simple_store_translations:_deep_merges_with_existing_translations [test/backend/simple_test.rb:135]:
+--- expected
+
+1607 runs, 2672 assertions, 1 failures, 0 errors, 0 skips
+";
+        let name =
+            "I18nBackendSimpleTest#test_simple_store_translations:_deep_merges_with_existing_translations";
+        reads(text, 1606, 1, 0, &[name]);
+    }
+
+    #[test]
+    fn xctest() {
+        // apple/swift-algorithms on Linux. It counts 5 failures in 2 tests.
+        let text = "\
+Test Suite 'SortedPrefixTests' started at 2026-12-28 00:22:27.804
+Test Case 'SortedPrefixTests.testMinCount' started at 2026-12-28 00:22:27.811
+Test Case 'SortedPrefixTests.testMinCount' passed (0.0 seconds)
+Test Case 'SortedPrefixTests.testMinCountWithHugeInput' failed (0.007 seconds)
+Test Case 'SortedPrefixTests.testMinMaxSequences' failed (0.0 seconds)
+Test Suite 'SortedPrefixTests' failed at 2026-12-28 00:22:27.820
+\t Executed 3 tests, with 5 failures (0 unexpected) in 0.016 (0.016) seconds
+Test Suite 'All tests' failed at 2026-12-28 00:22:28.266
+\t Executed 3 tests, with 5 failures (0 unexpected) in 4.098 (4.098) seconds
+◇ Test run started.
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+";
+        let names = ["SortedPrefixTests.testMinCountWithHugeInput", "SortedPrefixTests.testMinMaxSequences"];
+        reads(text, 1, 2, 0, &names);
+        all_or_none(text, "Test Case 'SortedPrefixTests.testMinMaxSequences' failed (0.0 seconds)\n");
+        // The same project after a crash: only the other tool says a number, and it has no tests here.
+        let crash = "error: Process 'SwiftAlgorithmsTests-test-runner' exited with unexpected signal code 4
+◇ Test run started.
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+";
+        assert_eq!(numbers(&read(false, crash)), [None; 3]);
+        // On a Mac the names look like this. Not from a run: the Mac at hand has no XCTest.
+        let mac = "\
+Test Case '-[ShopTests.LoginTests testMail]' failed (0.102 seconds).
+Test Suite 'All tests' failed at 2026-12-28 00:22:28.266.
+\t Executed 1 test, with 1 failure (0 unexpected) in 0.102 (0.103) seconds
+";
+        reads(mac, 0, 1, 0, &["ShopTests.LoginTests.testMail"]);
+    }
+
+    #[test]
+    fn swift_testing() {
+        // Our own, on a Mac. `same()` is in two suites, and the output does not say which is which.
+        let text = "\
+➜ Test off() skipped.
+✘ Test same() recorded an issue at A.swift:4:23: Expectation failed: one() == 2
+✘ Test many(x:) recorded an issue with 1 argument x → 3 at A.swift:12:49: Expectation failed: x == 2
+✘ Test \"a name (odd)\" recorded an issue at A.swift:11:38: Expectation failed: one() == 5
+✘ Test same() recorded an issue at A.swift:8:23: Expectation failed: one() == 2
+━ Test known() passed after 0.001 seconds with 1 known issue.
+✘ Test same() failed after 0.001 seconds with 1 issue.
+✔ Test fine() passed after 0.001 seconds.
+✘ Test \"a name (odd)\" failed after 0.001 seconds with 1 issue.
+✘ Suite Beta failed after 0.001 seconds with 1 issue.
+✘ Test same() failed after 0.001 seconds with 2 issues.
+✘ Test many(x:) with 3 test cases failed after 0.001 seconds with 2 issues.
+✘ Test run with 7 tests in 2 suites failed after 0.001 seconds with 8 issues (including 1 known issue).
+";
+        let c = reads(text, 2, 4, 1, &["same()", "\"a name (odd)\"", "same() (time 2)", "many(x:)"]);
+        assert_eq!(c.places, ["A.swift"]);
+        all_or_none(text, "✘ Test \"a name (odd)\" failed after 0.001 seconds with 1 issue.\n");
+        // One of the two passed. Nobody can tell which.
+        let text = text.replace(
+            "✘ Test same() failed after 0.001 seconds with 1",
+            "✔ Test same() passed after 0.001 seconds with 1",
+        );
+        assert_eq!((read(false, &text).failed.len(), read(false, &text).broken), (0, Some(3)));
+    }
+
+    #[test]
+    fn ava() {
+        // chalk/chalk, two of its three failures. All its test files were run.
+        let text = "
+  ✔ chalk › support automatic casting to string
+  ✘ [fail]: chalk › support nesting underline styles
+  ✘ [fail]: chalk › support nesting underline colors
+  ─
+
+  chalk › support nesting underline styles
+
+  test/chalk.js:61
+
+  Difference (- actual, + expected):
+
+  chalk › support nesting underline colors
+
+  test/chalk.js:66
+
+  ─
+
+  2 tests failed
+";
+        let names = ["chalk › support nesting underline styles", "chalk › support nesting underline colors"];
+        reads(text, 1, 2, 0, &names);
+        all_or_none(text, "  ✘ [fail]: chalk › support nesting underline styles\n");
+        // Our own: the first list has the message right behind the name.
+        let text = "
+  - [skip] later
+  ✔ fine
+  ✘ [fail]: throws Error thrown in test
+  ✘ [fail]: throws boom
+  ✘ [fail]: message my message
+  ✔ [expected fail] known
+  ─
+
+  throws
+
+  Error thrown in test:
+
+  throws boom
+
+  a/a.test.mjs:4
+
+  message
+
+  a/a.test.mjs:5
+
+  my message
+
+  ─
+
+  3 tests failed
+  1 test skipped
+  1 known failure
+";
+        reads(text, 1, 3, 2, &["throws", "throws boom", "message"]);
+        // Cargo and others may print a line like its last one.
+        assert_eq!(read(true, "  59 tests passed\n").passed, None);
+    }
+
+    #[test]
+    fn dotnet() {
+        // ardalis/GuardClauses, with xUnit: the same tests with two versions of .NET.
+        let text = "
+  Failed GuardClauses.UnitTests.GuardAgainstNegativeOrZero.ThrowsGivenZeroIntValue [6 ms]
+  Error Message:
+   Assert.Throws() Failure: No exception was thrown
+Failed!  - Failed:     1, Passed:   929, Skipped:     0, Total:   930, Duration: 1 s - GuardClauses.UnitTests.dll (net11.0)
+  Failed GuardClauses.UnitTests.GuardAgainstNegativeOrZero.ThrowsGivenZeroIntValue [< 1 ms]
+Failed!  - Failed:     1, Passed:   929, Skipped:     0, Total:   930, Duration: 1 s - GuardClauses.UnitTests.dll (net10.0)
+";
+        let name = "GuardClauses.UnitTests.GuardAgainstNegativeOrZero.ThrowsGivenZeroIntValue";
+        reads(text, 1858, 2, 0, &[name, &format!("{name} (time 2)")]);
+        all_or_none(text, &format!("  Failed {name} [< 1 ms]\n"));
+        // Without its class, a name can stand for two tests.
+        assert!(
+            read(false, &text.replace("GuardClauses.UnitTests.GuardAgainstNegativeOrZero.", ""))
+                .failed
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn exunit() {
+        // elixir-plug/plug, two of its 43 failures.
+        let text = "
+  1) doctest Plug.Router.Utils.normalize_method/1 (1) (Plug.Router.UtilsTest)
+     test/plug/router/utils_test.exs:5
+     Doctest failed
+
+  2) test call/2 supports statuses as atoms (Plug.ErrorHandlerTest)
+     test/plug/error_handler_test.exs:133
+     ** (UndefinedFunctionError) function
+
+Finished in 1.2 seconds (1.0s async, 0.2s sync)
+79 doctests, 685 tests, 2 failures
+";
+        let names = [
+            "doctest Plug.Router.Utils.normalize_method/1 (1) (Plug.Router.UtilsTest)",
+            "test call/2 supports statuses as atoms (Plug.ErrorHandlerTest)",
+        ];
+        reads(text, 762, 2, 0, &names);
+        all_or_none(text, "  2) test call/2 supports statuses as atoms (Plug.ErrorHandlerTest)\n");
+        assert_eq!(numbers(&read(true, "3 doctests, 157 tests, 0 failures\n")), [Some(160), None, Some(0)]);
+        // The numbers of a run where a setup failed, as Elixir 1.18 writes them.
+        let c = read(false, "10 tests, 1 failure, 2 excluded, 3 invalid, 1 skipped\n");
+        assert_eq!(numbers(&c), [Some(3), Some(4), Some(3)]);
+    }
+
+    #[test]
+    fn jest_outside_a_describe() {
+        // iamkun/dayjs. It lists all failures again at the end.
+        let file = "FAIL test/plugin/timezone.test.js
+  ● DST edge cases vs moment › parses the fall-back overlap the same way as moment
+
+    expect(received).toBe(expected) // Object.is equality
+
+  ● Console
+
+    console.warn
+      Deprecation warning: value provided is not in a recognized RFC2822 or ISO format.
+
+FAIL test/utils.test.js
+  ● PrettyUnit
+";
+        let text = format!(
+            "{file}\nSummary of all failing tests\n{file}\nTests:       2 failed, 792 passed, 794 total\n"
+        );
+        let names = [
+            "test/plugin/timezone.test.js › DST edge cases vs moment › parses the fall-back overlap the same way as moment",
+            "test/utils.test.js › PrettyUnit",
+        ];
+        let c = read(false, &text);
+        assert_eq!((&c.failed[..], c.places.len()), (&names.map(String::from)[..], 0));
+        assert_eq!((c.passed, c.broken), (Some(792), Some(2)));
+        // One that is not there could be the new one.
+        assert!(read(false, &text.replace("  ● PrettyUnit\n", "")).failed.is_empty());
+    }
+
+    #[test]
+    fn vitest() {
+        // unjs/ufo: one name is the start of another, up to a `/`.
+        let text = " FAIL  test/utilities.test.ts > isEqual > foo == /foo
+ FAIL  test/utilities.test.ts > isEqual > foo == /foo/
+      Tests  2 failed | 487 passed (489)
+";
+        let names = [
+            "test/utilities.test.ts > isEqual > foo == /foo",
+            "test/utilities.test.ts > isEqual > foo == /foo/",
+        ];
+        assert_eq!(read(false, text).failed, names);
+        // pmndrs/zustand: pnpm runs four scripts at once, and Vitest names the project.
+        let text = "$ pnpm run \"/^test:.*/\"
+. test:format$ prettier . --list-different
+. test:spec$ vitest run
+. test:spec:  FAIL   zustand  tests/shallow.test.tsx > useShallow > does not cause stale closure issues
+. test:format: Done
+. test:spec:       Tests  1 failed | 295 passed (296)
+";
+        let c = read(false, text);
+        assert_eq!(
+            c.failed,
+            ["zustand tests/shallow.test.tsx > useShallow > does not cause stale closure issues"]
+        );
+        assert_eq!((c.passed, c.broken, c.places.len()), (Some(295), Some(1), 0));
+    }
+
+    #[test]
+    fn pytest_files_that_do_not_load() {
+        // pallets/flask.
+        let text = "\
+E   ImportError: cannot import name 'notset' from '_pytest.monkeypatch'
+=========================== short test summary info ============================
+ERROR tests/test_cli.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.18s
+";
+        let c = read(false, text);
+        assert_eq!((c.failed, c.broken), (vec!["tests/test_cli.py".to_string()], Some(1)));
+        // A line of a log is not a test.
+        assert!(read(false, "ERROR tools/build.py - no\n1 failed in 0.1s\n").failed.is_empty());
+    }
+
+    #[test]
+    fn leaves_other_tools_alone() {
+        // rails/thor, with RSpec. Its names are not read yet.
+        let rspec = "  1) Thor::Group#invoke allows to invoke a class from the class binding
+     Failure/Error: expect(@content).to match(/1\\n2\\n3\\n4\\n5\\n/)
+
+910 examples, 20 failures
+";
+        assert_eq!((read(false, rspec).failed.len(), read(false, rspec).passed), (0, None));
+        // Go has names with a `/` for the parts of a test. Only there the outer name goes.
+        let go = "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/big (0.00s)\nFAIL\tx 0.1s\n";
+        assert_eq!(read(false, go).failed, ["TestA/big"]);
+    }
+}
