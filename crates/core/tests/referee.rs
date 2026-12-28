@@ -1451,6 +1451,9 @@ fn jest(failed: &str, unused: &[&str]) -> String {
     }
     let n = unused.len();
     if n > 0 {
+        // Below the file, and again in the summary.
+        s += &format!("PASS a.test.js\n \u{203a} {n} snapshot obsolete.\n");
+        unused.iter().for_each(|u| s += &format!("   \u{2022} {u}\n"));
         s += &format!(
             "Snapshot Summary\n \u{203a} {n} snapshot obsolete from 1 test suite. To remove it, x.\n"
         );

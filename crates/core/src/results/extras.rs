@@ -38,7 +38,8 @@ pub(crate) fn read(text: &str) -> Extras {
     let banner = re(&BANNER, r"^⎯+ (.+?) ⎯+$");
     let file = re(&FILE, r#"^This error originated in "(.+?)" test file"#);
     let errors = re(&ERRORS, r"^ *Errors  (\d+) errors?$");
-    let head = re(&HEAD, r"^ › \d+ snapshots?( files?)? (obsolete)?");
+    // Jest names each one below its file too. Only the list at the end counts.
+    let head = re(&HEAD, r"^ › \d+ snapshots?( files?)? (obsolete from )?");
     let obsolete = re(&OBSOLETE, r"(\d+) (?:files? )?obsolete\b");
 
     let text = &*super::runs::unmixed(text);
@@ -132,7 +133,10 @@ This error originated in \"a.test.js\" test file. It doesn't mean the error was 
      Errors  2 errors
 ";
     // As Jest 24 to 30 write it: the texts of `getSnapshotSummary` and `getSummary` in its source.
-    const JEST: &str = "Snapshot Summary
+    const JEST: &str = "PASS src/a.test.js
+ › 1 snapshot obsolete.
+   • shows the page 1
+Snapshot Summary
  › 1 snapshot failed from 1 test suite. Inspect your code changes or run `npm test -- -u` to update them.
  › 2 snapshot files obsolete from 2 test suites. To remove them all, run `npm test -- -u`.
    ↳ • src/__snapshots__/gone.test.js.snap
