@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `touchdown ref` tells a new failure from an old one in Python's `unittest` too. Before, it said NO GOOD but did not know since when
+
 ## 0.7.1 - 2026-12-27
 
 - When `touchdown ref` makes no call because something was blocked or did not answer, it shows the lines that say what was in the way, and how to run the tests yourself
