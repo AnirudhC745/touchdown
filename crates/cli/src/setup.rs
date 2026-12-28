@@ -273,16 +273,14 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
         false,
     );
     let p = router.tensorfactory();
-    line(
-        match p.key {
-            None => Err("not signed in; run touchdown login".into()),
-            Some(_) => p.test_key().map(|_| "signed in".into()).map_err(|e| e.message),
-        },
-        "TensorFactory",
-        router.connected().is_empty(),
-    );
-    for l in [("fast", Level::Fast), ("balanced", Level::Balanced), ("best", Level::Best)] {
-        line(router.target(l.0, l.1).map(|t| t.name()), l.0, false);
+    if p.key.is_some() {
+        let key = p.test_key().map(|_| "signed in".into()).map_err(|e| e.message);
+        line(key, "TensorFactory", router.connected().is_empty());
+        for l in [("fast", Level::Fast), ("balanced", Level::Balanced), ("best", Level::Best)] {
+            line(router.target(l.0, l.1).map(|t| t.name()), l.0, false);
+        }
+    } else if router.connected().is_empty() {
+        line(Err("none yet; run touchdown login".into()), "model provider", true);
     }
     for id in router.connected() {
         line(router.other_catalog(&id).map(|c| format!("{} models", c.models.len())), &id, false);
