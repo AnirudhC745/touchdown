@@ -111,6 +111,9 @@ fn killed_work_can_be_taken_back() {
         c.kill().unwrap();
         c.wait().unwrap();
         assert_eq!(b.text(), "y");
+        // The command that it had started does not go on without it.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!b.0.join("app/late.txt").exists());
         if own {
             fs::write(b.0.join("app/a.txt"), "y, and mine").unwrap();
             let said = b.undo();
@@ -125,6 +128,40 @@ fn killed_work_can_be_taken_back() {
             let said = b.undo();
             assert!(said.contains("Undid \"fix it\": a.txt"), "{said}");
             assert_eq!(b.text(), "x");
+        }
+    }
+}
+
+/// Neither needs a sandbox, so this holds on every computer.
+#[test]
+fn servers_and_hooks_do_not_outlive_a_kill() {
+    for kind in ["mcp", "hooks"] {
+        let b = Bed::new(kind, vec![Answer::text("hello")]);
+        let note = b.0.join("pid.txt");
+        // It does not care that nobody listens or talks to it any more.
+        let line =
+            format!("trap '' HUP; echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60", note.display());
+        let set = match kind {
+            "mcp" => json!({"mcpServers": {"deaf": {"command": "sh", "args": ["-c", line]}}}),
+            _ => json!({"hooks": {"UserPromptSubmit": [{"command": line}]}}),
+        };
+        fs::create_dir_all(b.0.join("home")).unwrap();
+        fs::write(b.0.join(format!("home/{kind}.json")), set.to_string()).unwrap();
+        let mut c = b.start(&["run", "hello"]).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !note.exists() {
+            assert!(c.try_wait().unwrap().is_none() && Instant::now() < end, "{kind}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: i32 = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+        let there = || unsafe { libc::kill(pid, 0) == 0 };
+        assert!(there(), "{kind}");
+        c.kill().unwrap();
+        c.wait().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while there() {
+            assert!(Instant::now() < end, "{kind}");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

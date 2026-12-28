@@ -250,7 +250,9 @@ impl Checkpoints {
         #[cfg(not(unix))]
         let _ = cancel;
         // Nobody else is at work, so this is from a git that was stopped. Git would refuse to go on.
-        let _ = fs::remove_file(self.store.join("index.lock"));
+        if self.store.join("index.lock").exists() {
+            self.sweep();
+        }
         Ok(Hold { _here: here, everywhere: file })
     }
 
@@ -742,7 +744,10 @@ mod tests {
         }
         // Also when the computer went off, and nobody could tidy up.
         fs::write(c.store.join("index.lock"), "").unwrap();
+        let half = c.store.join("objects/pack/tmp_pack_x");
+        fs::write(&half, "half").unwrap();
         let before = c.save().unwrap();
+        assert!(!half.exists());
         fs::write(root.join("1.bin"), "new").unwrap();
         assert_eq!(c.finish(&before, "", "turn").unwrap(), ["1.bin"]);
         c.undo().unwrap();
