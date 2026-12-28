@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - `F5` goes on when work was stopped or failed, for example after an accidental `Esc`. What was already done stays. The same is offered on the screen as *Go on*, for terminals that use `F5` themselves
+- `!git status` runs a command yourself. The output becomes part of the conversation, and no model is asked until you send a message. It runs like in your own terminal, without the sandbox. Only a `!` that you type does this, never a pasted text
+- `?` in the empty box shows the keys
+- `Ctrl+G` opens the message in your editor (`$VISUAL` or `$EDITOR`)
+- `Ctrl+Z` goes back to the shell, and `fg` returns
+- `Ctrl+L` draws the screen again, for example when another program wrote over it
+- `/copy` puts the last answer on the clipboard, also over SSH
+- In the text box, `Ctrl+_` takes back changes, also when `Esc` emptied it by accident, and `Alt+_` brings them back. `Ctrl+Y` puts back what `Ctrl+U`, `Ctrl+K` or `Ctrl+W` cut. `Alt+D` and `Alt+Delete` cut the word ahead, and `Ctrl+H` deletes to the left
 
 `touchdown ref`, when a test failed before your change too:
 

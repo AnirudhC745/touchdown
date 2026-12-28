@@ -1,6 +1,7 @@
 //! The terminal app. It fills the window and gives the terminal back as it was. Nothing here decides anything about code or safety.
 
 mod app;
+mod aside;
 mod clipboard;
 mod goal;
 mod input;
@@ -16,6 +17,7 @@ pub mod verdict;
 mod worker;
 
 pub use app::App;
+use app::Aside;
 pub use worker::describe;
 
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event as Term};
@@ -122,12 +124,10 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
     style::set_ground(ground(&router.config.read().unwrap().theme));
     let (tx, rx) = mpsc::channel::<Msg>();
     let keys = tx.clone();
+    let keyboard = Arc::new(aside::Keyboard::default());
+    let theirs = keyboard.clone();
     std::thread::spawn(move || {
-        while let Ok(e) = event::read() {
-            if keys.send(Msg::Term(e)).is_err() {
-                return;
-            }
-        }
+        theirs.read_with(|| event::read().is_ok_and(|e| keys.send(Msg::Term(e)).is_ok()));
     });
     on_close(tx.clone());
     let size = terminal::size().unwrap_or((80, 24));
@@ -156,6 +156,9 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
             Err(mpsc::RecvTimeoutError::Timeout) => app.tick(),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        if let Some(what) = app.aside.take().filter(|_| !app.quit) {
+            step_aside(&mut app, &keyboard, what);
+        }
         app.draw();
     }
     FULL.store(false, Ordering::Relaxed);
@@ -163,6 +166,49 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
     let _ = io::stdout().flush();
     app.wait_for_the_end(&rx);
     Ok(())
+}
+
+/// Gives the terminal to the editor or the shell, and takes it again when the user comes back. The agent
+/// goes on meanwhile; what it says waits.
+fn step_aside(app: &mut App<io::Stdout>, keyboard: &aside::Keyboard, what: Aside) {
+    let editor = match &what {
+        Aside::Editor(_) => match aside::editor(|k| std::env::var(k).ok()) {
+            Ok(e) => e,
+            Err(e) => return app.written(Err(e)),
+        },
+        Aside::Shell => String::new(),
+    };
+    // A change of the window's size is an event too, and the only one that a program can cause.
+    let keys = keyboard.take(|| {
+        unsafe { libc::kill(libc::getpid(), libc::SIGWINCH) };
+    });
+    let deaf = aside::Deaf::now();
+    app.step_aside();
+    FULL.store(false, Ordering::Relaxed);
+    restore();
+    let lines = aside::Lines::now();
+    match what {
+        Aside::Editor(text) => {
+            let r = aside::write_in(&editor, &text);
+            if r.is_err() {
+                // It may have ended in the middle of its own page.
+                print!("{}", screen::LEAVE);
+            }
+            lines.bring_back();
+            app.written(r);
+        }
+        Aside::Shell => {
+            if !aside::suspend() {
+                app.tell("There is no shell behind this window to go back to.");
+            }
+        }
+    }
+    let _ = terminal::enable_raw_mode();
+    drop(deaf);
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
+    FULL.store(true, Ordering::Relaxed);
+    app.step_back(terminal::size().unwrap_or((80, 24)));
+    drop(keys);
 }
 
 /// Says when the terminal window closes or somebody asks the program to end. Without this it would be gone

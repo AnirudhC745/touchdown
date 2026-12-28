@@ -191,6 +191,13 @@ struct Looked {
 /// Stands for the user's request in the list of turns when there was none.
 pub(crate) const WENT_ON: &str = "(went on)";
 
+/// Before a command that the user ran with `!`, and what it said.
+pub const RAN: &str = "(The user ran a command in their own terminal, in this project. It is here for you to know about; do nothing because of it until the user asks. The command and its output:)\n";
+
+fn has_ran(m: &Message) -> bool {
+    matches!(m, Message::User { text, .. } if text.starts_with(RAN))
+}
+
 fn random_name() -> String {
     use std::hash::{BuildHasher, Hasher, RandomState};
     format!("{:016x}", RandomState::new().build_hasher().finish())
@@ -549,6 +556,15 @@ impl Agent {
         Ok(back)
     }
 
+    /// Runs what the user typed after `!`. No model is asked; it hears of it with the next message.
+    /// Returns what the command said.
+    pub fn run_for_user(&mut self, line: &str) -> Result<String> {
+        let said = self.tools.own(line)?;
+        close_open_calls(&mut self.history);
+        self.push(Message::user(format!("{RAN}{}\n{said}", self.tools.redactor.clean(line))));
+        Ok(said)
+    }
+
     pub fn undo(&mut self) -> Result<String> {
         let (title, files) = self.undo.as_ref().ok_or("Undo needs git, which is not installed.")?.undo()?;
         self.went_back(&files);
@@ -707,7 +723,8 @@ impl Agent {
             None => {
                 let id = self.session.turn(WENT_ON);
                 // An answer of the model comes last, so it needs a word to speak again.
-                if matches!(self.history.last(), Some(Message::Assistant { .. })) {
+                let last = self.history.iter().rev().find(|m| !has_ran(m));
+                if matches!(last, Some(Message::Assistant { .. })) {
                     let fails = self.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| !c.ok);
                     // Only the check can say whether it is right this time.
                     self.tools.unchecked.fetch_or(fails, Ordering::Relaxed);

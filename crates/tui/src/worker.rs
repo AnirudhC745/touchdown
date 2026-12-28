@@ -33,6 +33,8 @@ pub enum Msg {
     Asked(Vec<String>),
     /// The tests ran because the user asked for it.
     Tested(bool, Vec<Idea>),
+    /// What a command of the user's own said.
+    Ran(Result<String, String>),
     /// Something short to show, or an error.
     Say(Result<String, String>),
     /// A sign-in ended: the provider's id, what came of it, and the agent with its new tools.
@@ -85,6 +87,8 @@ pub enum Job {
     Next(String),
     /// Runs the project's own tests.
     Check,
+    /// A command that the user typed after `!`.
+    Own(String),
     Undo,
     Clear,
     Shorten,
@@ -319,6 +323,7 @@ pub fn spawn(
                     let _ = agent.tools.brain.lock().unwrap().refresh();
                     Msg::Tested(ok, facts(&agent).ideas())
                 }
+                Job::Own(line) => Msg::Ran(agent.run_for_user(&line)),
                 Job::Undo => Msg::Undone(agent.undo()),
                 Job::Clear => match agent.clear() {
                     Ok(()) => {

@@ -18,6 +18,7 @@
 - A command you approve yourself with `y` for pushing, publishing or similar runs **outside** the sandbox.
 - A command the second model allows can use the internet, and it can read your project. A model can be wrong.
 - Reading files outside your secret folders is possible from inside the sandbox.
+- A command that you type yourself after `!` runs **outside** the sandbox too, with your keys, like one in your own terminal. Neither the agent, a project nor a pasted text can start one. The model sees its output, and only secrets that Touchdown knows or recognizes are hidden in it.
 - Tool servers (MCP) and your own hooks run outside the sandbox. A project's hooks run inside it, and only after you accept them. A tool that its server calls "read only" is reviewed like any other.
 - A command that your own `allow` rule covers runs without asking you.
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.

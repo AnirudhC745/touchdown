@@ -1,7 +1,7 @@
 //! Conversations on disk: one `.jsonl` file each, only ever added to.
 
 use crate::Result;
-use crate::agent::WENT_ON;
+use crate::agent::{RAN, WENT_ON};
 use crate::checkpoint::{lock, unlock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -546,12 +546,17 @@ impl Session {
                 let id = e.file_name().to_str()?.strip_suffix(".jsonl")?.to_string();
                 // The first lines are enough. All conversations together can be hundreds of megabytes.
                 let lines = BufReader::new(File::open(e.path()).ok()?).split(b'\n').take(6).flatten();
-                let title = lines.into_iter().find_map(|l| match serde_json::from_slice(&l).ok()? {
-                    Line::Message { message: Message::User { text, .. }, .. } => {
-                        Some(crate::text::one_line(&text, 70))
-                    }
+                let mut said = lines.into_iter().filter_map(|l| match serde_json::from_slice(&l).ok()? {
+                    Line::Message { message: Message::User { text, .. }, .. } => Some(text),
                     _ => None,
-                })?;
+                });
+                // A command that the user ran says less than what they asked for.
+                let first = said.next()?;
+                let title = match first.strip_prefix(RAN) {
+                    Some(ran) => said.find(|t| !t.starts_with(RAN)).unwrap_or(format!("!{ran}")),
+                    None => first,
+                };
+                let title = crate::text::one_line(&title, 70);
                 let began = id.split('-').next()?.parse().ok()?;
                 let used = e.metadata().ok().and_then(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok());
                 Some(Saved { time: used.map_or(began, |d| d.as_secs().max(began)), id, title })
