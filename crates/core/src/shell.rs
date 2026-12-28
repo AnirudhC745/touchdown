@@ -293,7 +293,13 @@ mod tests {
         let id = group.watcher.id().to_string();
         drop(group);
         child.wait().unwrap();
-        assert!(!there(&id) && pids.iter().all(|p| !there(p)));
+        assert!(!there(&id));
+        // What the command started is dead too, but it is the system that takes it off the list.
+        let end = Instant::now() + Duration::from_secs(10);
+        while pids.iter().any(|p| there(p)) {
+            assert!(Instant::now() < end, "{pids:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
