@@ -206,7 +206,7 @@ fn advice_for(top: &Path, linux: bool) -> String {
     }
     if bwrap(top).is_none() {
         let how = match INSTALL.iter().find(|(program, _)| has(program)) {
-            Some((_, line)) => format!("Install one: {line}"),
+            Some((_, line)) => format!("Install a sandbox: {line}"),
             None if has("run/current-system/sw") => {
                 "Add `pkgs.bubblewrap` to `environment.systemPackages`".into()
             }
@@ -219,11 +219,11 @@ fn advice_for(top: &Path, linux: bool) -> String {
     let rule = top.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns");
     if !boxed && std::fs::read_to_string(rule).is_ok_and(|s| s.trim() == "1") {
         return format!(
-            "`bubblewrap` is installed, but this system does not let it make one, as Ubuntu 24.04 does by default. Two commands allow it: {PAGE}"
+            "`bubblewrap` is installed, but this system does not let it make a sandbox, as Ubuntu 24.04 does by default. Two commands allow it: {PAGE}"
         );
     }
     format!(
-        "`bubblewrap` is installed, but something does not let it make one. That is common in containers and in the sandbox of a coding agent, so run this outside of them (more: {PAGE})."
+        "`bubblewrap` is installed, but something does not let it make a sandbox. That is common in containers and in the sandbox of a coding agent, so run this outside of them (more: {PAGE})."
     )
 }
 

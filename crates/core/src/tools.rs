@@ -1521,7 +1521,7 @@ impl Tools {
         }
         *answer.get_or_insert_with(|| {
             let why = format!(
-                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. To get a sandbox instead: {}",
+                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. {}",
                 crate::sandbox::advice()
             );
             let yes = self.ask("Run the check without a sandbox?", line, &why, None).is_ok();
