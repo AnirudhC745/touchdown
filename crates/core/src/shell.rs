@@ -205,13 +205,18 @@ fn members(group: i32) -> Vec<Process> {
         let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
         let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
         // The name stands in brackets and may contain anything.
-        let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+        let (name, rest) = stat.rsplit_once(')')?;
+        let mut rest = rest.split_whitespace();
         let (state, parent, own) = (rest.next()?, rest.next()?, rest.next()?);
         if own != group.to_string() {
             return None;
         }
         let words = std::fs::read(e.path().join("cmdline")).ok()?;
-        let words = String::from_utf8_lossy(&words).replace(['\0', '\n'], " ");
+        let mut words = String::from_utf8_lossy(&words).replace(['\0', '\n'], " ");
+        if words.trim().is_empty() {
+            // It is just being started, and its words come in a moment.
+            words = name.split_once('(')?.1.into();
+        }
         Process::read(&format!("{pid} {parent} {state} {words}"))
     })
     .collect()
@@ -228,11 +233,15 @@ const LOOK_AROUND: &str = r#"mark=$1; shift; "$@"; code=$?
 left() {
   for p in /proc/[0-9]*; do
     [ "${p#/proc/}" = 1 ] && continue
-    words=$(tr '\0\n' '  ' <"$p/cmdline")
-    case $words in ''|*"$mark"*) continue;; esac
+    state=Z
     while read -r key value more; do
-      case $key in State:) state=$value;; PPid:) parent=$value;; esac
+      case $key in Name:) name=$value;; State:) state=$value;; PPid:) parent=$value;; esac
     done <"$p/status"
+    [ "$state" = Z ] && continue
+    words=$(tr '\0\n' '  ' <"$p/cmdline")
+    case $words in *"$mark"*) continue;; esac
+    # Without words it is just being started.
+    [ -n "$words" ] || words=$name
     printf '%s\n' "${p#/proc/} $parent $state $words"
   done 2>/dev/null
 }
