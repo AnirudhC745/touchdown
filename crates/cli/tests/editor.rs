@@ -64,6 +64,43 @@ fn undo_prints_plain_file_names() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Scripts start the program again and again in the same conversation.
+#[test]
+fn a_run_goes_on_with_its_model_and_leaves_no_git_at_work() {
+    use touchdown_models::fake::Fake;
+    let dir = std::env::temp_dir().join(format!("td-again-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    // The first save for undo takes much longer than the answer.
+    for i in 0..8 {
+        let f = std::fs::File::create(dir.join(format!("app/{i}.bin"))).unwrap();
+        f.set_len(100_000_000 + i).unwrap();
+    }
+    assert!(
+        Command::new("git").args(["init", "-q"]).current_dir(dir.join("app")).status().unwrap().success()
+    );
+    let fake = Fake::new(vec![]);
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_touchdown"))
+            .args(args)
+            .current_dir(dir.join("app"))
+            .env("TOUCHDOWN_HOME", dir.join("home"))
+            .env("TENSORFACTORY_BASE_URL", fake.provider().base_url)
+            .env("TENSORFACTORY_API_KEY", "tf_test_key_1234567890")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        for store in std::fs::read_dir(dir.join("home/undo")).unwrap().flatten() {
+            assert!(!store.path().join("undo.git/index.lock").exists());
+        }
+        fake.chats().last().unwrap()["model"].as_str().unwrap().to_string()
+    };
+    assert_eq!(run(&["run", "one", "--model", "t/best"]), "t/best");
+    assert_eq!(run(&["run", "two", "--session", "last"]), "t/best");
+    assert_eq!(run(&["run", "three", "--session", "last", "--model", "t/fast"]), "t/fast");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tag can be moved to other code. The release may use only the exact code that was looked at.
 #[test]
 fn workflows_use_exact_versions_of_actions() {
