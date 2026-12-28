@@ -5,6 +5,7 @@ use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort, Old};
 use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::fetch::Found;
@@ -20,6 +21,8 @@ use touchdown_models::{Cancel, Message};
 
 pub enum Msg {
     Term(TermEvent),
+    /// The same from the real terminal, and when it came. The app may be busy drawing then.
+    Typed(TermEvent, Instant),
     Agent(Event),
     Ask(Question, mpsc::Sender<Answer>),
     Ready(Ready),

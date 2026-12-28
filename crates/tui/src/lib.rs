@@ -127,7 +127,7 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
     let keyboard = Arc::new(aside::Keyboard::default());
     let theirs = keyboard.clone();
     std::thread::spawn(move || {
-        theirs.read_with(|| event::read().is_ok_and(|e| keys.send(Msg::Term(e)).is_ok()));
+        theirs.read_with(|| event::read().is_ok_and(|e| keys.send(Msg::Typed(e, Instant::now())).is_ok()));
     });
     on_close(tx.clone());
     let size = terminal::size().unwrap_or((80, 24));

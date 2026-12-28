@@ -309,6 +309,8 @@ pub struct App<W: Write> {
     /// When the list of providers opened, until something is known about this computer.
     listed: Option<Instant>,
     last_key: Option<Instant>,
+    /// When the key that is handled now was pressed, if that is known.
+    typed_at: Option<Instant>,
     /// Set by a key. Whoever owns the terminal does it before the next `draw`.
     pub aside: Option<Aside>,
     pub quit: bool,
@@ -365,6 +367,7 @@ impl<W: Write> App<W> {
             tried: None,
             listed: None,
             last_key: None,
+            typed_at: None,
             aside: None,
             quit: false,
         }
@@ -1062,6 +1065,11 @@ impl<W: Write> App<W> {
         // News belongs to the main conversation, whichever is on the screen.
         match m {
             Msg::Term(e) => self.term(e),
+            Msg::Typed(e, at) => {
+                self.typed_at = Some(at);
+                self.term(e);
+                self.typed_at = None;
+            }
             Msg::Pasted(r) => self.pasted(r),
             Msg::Signal(code) => self.screen.send(&code),
             Msg::Agent(Event::Member(i, e)) => self.member(i, *e),
@@ -1074,7 +1082,7 @@ impl<W: Write> App<W> {
 
     fn news(&mut self, m: Msg) {
         match m {
-            Msg::Term(_) | Msg::Pasted(_) | Msg::Signal(_) => {}
+            Msg::Term(_) | Msg::Typed(..) | Msg::Pasted(_) | Msg::Signal(_) => {}
             Msg::Agent(e) => self.agent(e),
             Msg::Ask(q, reply) => {
                 self.asking.push(Asking { q, reply, since: Instant::now(), why: None });
@@ -2437,7 +2445,8 @@ impl<W: Write> App<W> {
 
     fn key(&mut self, k: KeyEvent) {
         self.screen.unmark();
-        let by_hand = self.last_key.replace(Instant::now()).is_none_or(|t| t.elapsed() > BY_HAND);
+        let now = self.typed_at.unwrap_or_else(Instant::now);
+        let by_hand = self.last_key.replace(now).is_none_or(|t| now.saturating_duration_since(t) > BY_HAND);
         let page = self.screen.rows.saturating_sub(8).max(1) as isize;
         match k.code {
             KeyCode::PageUp if self.picker.is_none() => return self.screen.scroll(page),
@@ -4769,6 +4778,29 @@ mod tests {
         b.until(|a| a.v.busy.is_none());
         let s = b.see();
         assert!(s.contains("You said no.") && !s.contains("another way"), "{s}");
+    }
+
+    #[test]
+    fn the_time_of_a_key_counts_and_not_when_the_app_gets_to_it() {
+        let mut b = Bed::new("key-time", vec![], Mode::Auto);
+        let began = Instant::now() - Duration::from_secs(1);
+        let ms = |n| began + Duration::from_millis(n);
+        let press = |b: &mut Bed, c, at| {
+            b.app.handle(Msg::Typed(Term::Key(KeyEvent::new(c, KeyModifiers::NONE)), at));
+        };
+        let line =
+            |b: &mut Bed| "!echo hi".chars().zip(0..).for_each(|(c, i)| press(b, KeyCode::Char(c), ms(i)));
+        // Part of a paste, however late the app gets to it.
+        line(&mut b);
+        std::thread::sleep(BY_HAND * 2);
+        press(&mut b, KeyCode::Enter, ms(9));
+        assert!(b.app.v.busy.is_none() && b.app.input.text == "!echo hi\n");
+        // By hand, although the app gets to all keys at once.
+        b.app.input.set("");
+        line(&mut b);
+        press(&mut b, KeyCode::Enter, ms(200));
+        assert!(b.app.v.busy.is_some());
+        b.until(|a| a.v.busy.is_none());
     }
 
     #[test]
