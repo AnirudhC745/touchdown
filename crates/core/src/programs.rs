@@ -289,7 +289,7 @@ mod tests {
         // The second one does not listen to a polite request; the first one uses it to say goodbye.
         let polite = sh(
             &all,
-            "trap 'echo bye > \"$TMPDIR/td-bye-$$\"; exit' TERM; echo $$; while :; do sleep 0.05; done",
+            "trap 'echo bye > \"${TMPDIR:-/tmp}/td-bye-$$\"; exit' TERM; echo $$; while :; do sleep 0.05; done",
         );
         let deaf = sh(&all, "trap '' TERM HUP INT; echo $$; while :; do sleep 0.05; done");
         // What puts itself in the background stays too.
