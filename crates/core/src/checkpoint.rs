@@ -43,6 +43,9 @@ struct Claim {
     path: String,
     old: Option<u64>,
     now: u64,
+    /// When, in milliseconds. The time of the file is no help: the clock of a disk can be behind ours.
+    #[serde(default)]
+    at: u64,
 }
 
 /// The notes of a turn that never ended: the program was killed, or the power went. Nobody else looks at
@@ -158,9 +161,9 @@ fn left_behind(path: &Path, who: &str) -> Option<Locked> {
     lock(&file, false).unwrap_or_else(|| !runs(who.split('-').next().unwrap_or(""))).then(|| Locked(file))
 }
 
-fn changed_at(path: &Path) -> u64 {
-    let time = fs::metadata(path).and_then(|m| m.modified()).ok();
-    time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+/// When the last of these notes was written.
+fn last(began: &Began, claims: &[Claim]) -> u64 {
+    claims.last().map_or(0, |c| c.at).max(began.then)
 }
 
 /// Whether the program with this number is still there. If nobody can say, it is.
@@ -369,7 +372,7 @@ impl Checkpoints {
 
     /// Says that this window is about to change the file, so that no other takes it for its own.
     pub(crate) fn claim(&self, path: &str, old: Option<&[u8]>, new: &[u8]) {
-        self.note(&Claim { path: path.into(), old: old.map(hash), now: hash(new) }, false);
+        self.note(&Claim { path: path.into(), old: old.map(hash), now: hash(new), at: now() }, false);
     }
 
     /// Turns that were cut off in windows that are gone.
@@ -378,7 +381,10 @@ impl Checkpoints {
         for (who, path) in self.windows().into_iter().filter(|w| w.0 != self.me) {
             let Some(_file) = left_behind(&path, &who) else { continue };
             match notes(&path) {
-                (Some(began), claims) => all.push(Cut { who, began, claims, at: changed_at(&path), _file }),
+                (Some(began), claims) => {
+                    let at = last(&began, &claims);
+                    all.push(Cut { who, began, claims, at, _file });
+                }
                 // Nothing to take back. A window that has only just opened is not there yet either.
                 _ if !runs(who.split('-').next().unwrap_or("")) => drop(fs::remove_file(&path)),
                 _ => {}
@@ -451,7 +457,7 @@ impl Checkpoints {
         for (other, path) in self.windows().into_iter().filter(|w| w.0 != who) {
             let (began, claims) = notes(&path);
             // Of a window that is gone, only what it did meanwhile counts.
-            if left_behind(&path, &other).is_none() || began.is_some() && changed_at(&path) >= then {
+            if left_behind(&path, &other).is_none() || began.is_some_and(|b| last(&b, &claims) >= then) {
                 all.extend(paths(claims));
             }
         }
@@ -845,7 +851,10 @@ mod tests {
         y.begin(&y.save().unwrap(), "8", "y", now());
         edit(&x, "a", "x");
         edit(&y, "b", "y");
-        drop((x, y));
+        // The clock of the disk can be behind ours.
+        let notes = fs::File::options().append(true).open(x.claims(&x.me)).unwrap();
+        notes.set_modified(SystemTime::now() - Duration::from_secs(5)).unwrap();
+        drop((x, y, notes));
         let c = open();
         let mut both: Vec<_> =
             c.cut().into_iter().map(|x| c.look_at(x, false, &Cancel::default()).unwrap().unwrap()).collect();
