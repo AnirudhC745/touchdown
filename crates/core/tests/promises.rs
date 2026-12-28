@@ -6,6 +6,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 use touchdown_core::{Agent, Event, Options, Outcome, ui::Silent};
 use touchdown_models::Cancel;
@@ -23,6 +24,46 @@ fn programs_that_a_command_leaves_behind_are_stopped() {
     assert!(b.tool_results()[0].contains("started"));
     std::thread::sleep(Duration::from_millis(1800));
     assert!(!b.project.join("left.txt").exists() && !b.project.join("left2.txt").exists());
+}
+
+/// Started once more by the test below, as the Touchdown that is killed.
+#[cfg(unix)]
+#[test]
+fn is_killed() {
+    if std::env::var_os("TD_TEST_IS_KILLED").is_none() {
+        return;
+    }
+    let line = "trap '' TERM HUP INT; sleep 60; sleep 60";
+    let keep = Reply::call("shell", json!({"command": line, "keep": true}));
+    let b = Bed::script(&[("a.txt", "x")], vec![keep]);
+    let mut a = b.agent_with(|o| o.programs = Some(Default::default()));
+    a.turn("open it").unwrap();
+    println!("\nruns as (pid {})", pid_of(&b.tool_results()[0]));
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// Promise 1, also for an app or server that stays open for the user.
+#[cfg(unix)]
+#[test]
+fn what_stays_ends_when_touchdown_is_killed() {
+    use std::io::{BufRead, BufReader};
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "is_killed", "--nocapture"]).env("TD_TEST_IS_KILLED", "1");
+    let mut c = c.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(c.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let pid = pid_of(&lines.find(|l| l.contains("(pid ")).unwrap());
+    assert!(there(&pid));
+    c.kill().unwrap();
+    c.wait().unwrap();
+    gone(&pid);
+    // It could not tidy up any more.
+    let own = [format!("td-core-{}-", c.id()), format!("touchdown-{}-", c.id())];
+    for e in fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if own.iter().any(|o| name.starts_with(o)) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 fn sources(dir: &Path, out: &mut Vec<(String, String)>) {

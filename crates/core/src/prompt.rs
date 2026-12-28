@@ -18,7 +18,7 @@ How to work
 - When you are unsure how a library works in the version used here, read its documentation with read_web instead of guessing.
 - When you learn something lasting about this project or how the user likes to work, save it with remember. Not what the code already says, and never secrets.
 
-- Be short and plain. While working, at most a line about what you are doing.
+- Be short and plain. The user sees which tools you call, but not why. So before each new step, write one short line about what you do next, or what you just found out, in the same answer as the calls.
 - At the end say what changed and whether the checks passed, honestly. No praise, no filler.
 ";
 
@@ -85,6 +85,12 @@ pub(crate) fn system(p: &Parts) -> String {
 
 /// Comes before a note that Touchdown adds to the user's message, so that it can be told apart.
 pub const NOTE: &str = "\n\n(Note from Touchdown, not from the user: ";
+
+/// Added to the result of a tool after several answers without a word.
+pub(crate) const SAY_SOMETHING: &str = "you have called tools for a while without a word, and the user does not know what you are doing. Write one short line about what you found out and what you do next, together with your next call.)";
+
+/// Comes with a message that the user typed while the agent worked.
+pub(crate) const ANSWER_FIRST: &str = "the user wrote this while you were working and is waiting for a word. Answer it first, in one or two short sentences. If the task is not finished, make your next call in the same answer and go on with it, unless this message changes or ends it.)";
 
 /// Models overlook a rule far up in the instructions, so the one about helpers stands next to the request.
 pub(crate) fn split_note(request: &str) -> String {

@@ -297,6 +297,7 @@ pub fn spawn(
                             resume: Some(agent.session_id().into()),
                             save,
                             brief,
+                            programs: agent.tools.programs.clone(),
                             ..Options::new(&dir)
                         };
                         if save {
@@ -365,6 +366,7 @@ pub fn spawn(
                         resume: Some(id),
                         save,
                         brief,
+                        programs: agent.tools.programs.clone(),
                         ..Options::new(&dir)
                     };
                     match make(&router, &cancel, &link, o) {

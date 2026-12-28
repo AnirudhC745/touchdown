@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - `F5` goes on when work was stopped or failed, for example after an accidental `Esc`. What was already done stays. The same is offered on the screen as *Go on*, for terminals that use `F5` themselves
+- "Open the app, I want to try it" works now. The agent can start an app or a dev server that stays open while you go on. You see that it runs, and `/stop` ends it. It also ends when you leave Touchdown, even if Touchdown crashes. If it has to run outside the sandbox, you are asked first. See [Apps and servers that stay open](docs/guide.md#apps-and-servers-that-stay-open)
+- When a command leaves a program running, Touchdown still ends it, but now it says so. Before, the agent could tell you that an app was running although it was closed already, and then look for a mistake in the app
+- The agent is asked to say in a line what it does before each step, and is reminded when it goes on without a word
+- What you type while it works gets a short answer first, and then the work goes on
 - `!git status` runs a command yourself. The output becomes part of the conversation, and no model is asked until you send a message. It runs like in your own terminal, without the sandbox. Only a `!` that you type does this, never a pasted text
 - `?` in the empty box shows the keys
 - `Ctrl+G` opens the message in your editor (`$VISUAL` or `$EDITOR`)

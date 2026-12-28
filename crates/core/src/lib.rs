@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod parallel;
 pub mod pictures;
 pub mod plugins;
+pub mod programs;
 pub mod prompt;
 pub mod redact;
 pub mod referee;

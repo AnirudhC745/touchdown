@@ -22,6 +22,7 @@ use touchdown_core::connect::{self, Connected, Field, Login};
 use touchdown_core::diff::{Change, DiffLine};
 use touchdown_core::fetch::{self, Found};
 use touchdown_core::ideas::{Act, Idea, ago};
+use touchdown_core::programs::Programs;
 use touchdown_core::session::Session;
 use touchdown_core::skills::Skill;
 use touchdown_core::tools::is_prose;
@@ -38,6 +39,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/diff", "everything that changed in this conversation"),
     ("/undo", "take back the last change"),
     ("/continue", "go on after a stop, an error or a limit (F5)"),
+    ("/stop", "end an app or server that the agent left open for you"),
     ("/rewind", "go back to an earlier message (esc esc)"),
     ("/copy", "put the last answer on the clipboard"),
     ("/btw", "ask something on the side: /btw why this file?"),
@@ -267,6 +269,8 @@ pub struct App<W: Write> {
     /// The start screen; it stays at the top of the conversation.
     opening: Opening,
     cancel: Cancel,
+    /// Apps and servers that stay open for the user.
+    programs: Arc<Programs>,
     ready: Option<Ready>,
     /// The last request was stopped or failed, so F5 can go on with it.
     unfinished: bool,
@@ -338,6 +342,7 @@ impl<W: Write> App<W> {
             options: Some(options),
             opening: Opening::default(),
             cancel: Cancel::default(),
+            programs: Default::default(),
             ready: None,
             unfinished: false,
             mode,
@@ -374,7 +379,8 @@ impl<W: Write> App<W> {
     }
 
     pub fn start(&mut self, first: Option<String>) {
-        let o = self.options.take().expect("started once");
+        let mut o = self.options.take().expect("started once");
+        o.programs = Some(self.programs.clone());
         let place = o.dir.canonicalize().unwrap_or(o.dir.clone());
         let place = clean(&place.display().to_string());
         let place = match std::env::var("HOME") {
@@ -673,6 +679,7 @@ impl<W: Write> App<W> {
                 Err(_) => break,
             }
         }
+        self.programs.close();
         if let Some(u) = self.ready.as_ref().and_then(|r| r.tools.undo.as_ref()) {
             u.settle();
         }
@@ -1749,6 +1756,7 @@ impl<W: Write> App<W> {
                 | "btw"
                 | "context"
                 | "diff"
+                | "stop"
                 | "copy"
         );
         if self.v.busy.is_some() && !while_busy {
@@ -1824,6 +1832,29 @@ impl<W: Write> App<W> {
             "context" => {
                 let t = self.context();
                 self.say(&t);
+            }
+            "stop" => {
+                let id = args.trim_start_matches('#').parse().ok();
+                if self.programs.count() == 0 {
+                    return self.say(&dim("No app or server is open. Esc stops the current work."));
+                }
+                if !args.is_empty() && id.is_none() {
+                    let list = self.programs.list().join("\n");
+                    return self.say(&dim(&clean(&format!(
+                        "/stop ends all of them, /stop 1 only the first:\n{list}"
+                    ))));
+                }
+                // It gets a moment to save its work, and that must not hold up the window.
+                let (programs, tx) = (self.programs.clone(), self.tx.clone());
+                std::thread::spawn(move || {
+                    let said = match programs.stop_for_user(id) {
+                        s if s.is_empty() => {
+                            format!("There is no such program. Running:\n{}", programs.list().join("\n"))
+                        }
+                        s => format!("Stopped {}", s.join(", ")),
+                    };
+                    let _ = tx.send(Msg::Agent(Event::Notice(said)));
+                });
             }
             "clear" | "new" => self.send(Job::Clear, ""),
             "compact" => self.send(Job::Shorten, "Shortening"),
@@ -3027,6 +3058,12 @@ impl<W: Write> App<W> {
         }
         let s = &self.v.status;
         let mut parts = vec![];
+        match self.programs.count() {
+            0 => {}
+            n => {
+                parts.push(accent(&format!("{n} running, /stop ends {}", if n == 1 { "it" } else { "them" })))
+            }
+        }
         if s.context_size > 0 && s.context_used * 100 / s.context_size >= 50 {
             parts.push(yellow(&format!("{}% full", s.context_used * 100 / s.context_size)));
         }
@@ -4961,6 +4998,51 @@ mod tests {
         assert_eq!(undo.undo().unwrap().1, ["a.txt"]);
         std::thread::sleep(Duration::from_secs(2));
         assert!(!b.dir.join("app/late.txt").exists());
+    }
+
+    #[test]
+    fn a_program_that_stays_is_on_the_screen_and_can_be_stopped() {
+        let keep = |s: &str| Reply::call("shell", json!({"command": s, "keep": true}));
+        let answers =
+            vec![keep("sleep 71"), Reply::text("It is open."), keep("sleep 72"), Reply::text("Again.")];
+        let mut answers = answers.into_iter();
+        // Without a sandbox, a second model is asked about each command.
+        let fake = Fake::with(move |chat| match chat["messages"].to_string().contains("has no sandbox") {
+            true => Reply::text("{\"allow\": true, \"reason\": \"test\"}"),
+            false => answers.next().unwrap_or(Reply::text("ok")),
+        });
+        let mut b = Bed::open(Bed::folder("stays"), fake, Mode::Auto, None, (100, 30));
+        b.write("/stop");
+        b.key(KeyCode::Enter);
+        assert!(b.see().contains("No app or server is open") && !b.see().contains("running"));
+        b.write("open it");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_some());
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(s.contains("start  sleep 71") && s.contains("1 running, /stop ends it"), "{s}");
+        // Esc is for the current work.
+        b.key(KeyCode::Esc);
+        assert_eq!(b.app.programs.count(), 1);
+        b.write("/stop");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.programs.count() == 0);
+        std::thread::sleep(Duration::from_millis(100));
+        while let Ok(m) = b.rx.try_recv() {
+            b.app.handle(m);
+        }
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("Stopped 1: sleep 71") && !s.contains("1 running"), "{s}");
+        // Leaving ends it too.
+        b.write("once more");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.programs.count() == 1 && a.v.busy.is_none());
+        let told = b.fake.chats().last().unwrap()["messages"].to_string();
+        assert!(told.contains("The user stopped program 1: sleep 71"), "{told}");
+        b.app.leave();
+        b.app.wait_for_the_end(&b.rx);
+        assert_eq!(b.app.programs.count(), 0);
     }
 
     #[test]

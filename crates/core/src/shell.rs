@@ -46,6 +46,48 @@ pub struct Output {
     pub code: Option<i32>,
     pub timed_out: bool,
     pub took: Duration,
+    /// What was still running when the command was over, and was ended for that reason.
+    pub left: Vec<Process>,
+}
+
+/// A program as the system lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Process {
+    pid: i32,
+    parent: i32,
+    pub command: String,
+}
+
+impl Process {
+    /// Reads `pid parent state command`. A program that has ended and only waits to be noticed is none.
+    fn read(line: &str) -> Option<Process> {
+        let mut rest = line.trim();
+        let mut word = || {
+            let (word, more) = rest.split_once(char::is_whitespace)?;
+            rest = more.trim_start();
+            Some(word)
+        };
+        let (pid, parent, state) = (word()?.parse().ok()?, word()?.parse().ok()?, word()?);
+        (!state.starts_with('Z') && !rest.is_empty()).then(|| Process { pid, parent, command: rest.into() })
+    }
+
+    pub fn list(text: &str) -> Vec<Process> {
+        text.lines().filter_map(Process::read).collect()
+    }
+}
+
+/// The names of the programs that a command left behind, without what they started themselves.
+pub fn names(left: &[Process], line: &str) -> Vec<String> {
+    // For `(cd app && serve) &` the shell shows the whole line; what runs in it says more.
+    let is_shell = |p: &&Process| p.command.ends_with(line.trim());
+    let mut own: Vec<&Process> = left.iter().filter(|p| !is_shell(p)).collect();
+    if own.is_empty() {
+        own = left.iter().collect();
+    }
+    let top = own.iter().filter(|p| !own.iter().any(|o| o.pid == p.parent));
+    let mut names: Vec<String> = top.map(|p| crate::text::one_line(&p.command, 100)).collect();
+    names.dedup();
+    names
 }
 
 #[derive(Default)]
@@ -116,8 +158,107 @@ impl Group {
 
     fn stop(&self) {
         #[cfg(unix)]
+        self.signal(libc::SIGKILL);
+    }
+
+    /// Asks everything in the group to end. The watcher does not listen to that.
+    pub(crate) fn ask_to_end(&self) {
+        #[cfg(unix)]
+        self.signal(libc::SIGTERM);
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: i32) {
         unsafe {
-            libc::killpg(self.watcher.id() as i32, libc::SIGKILL);
+            libc::killpg(self.watcher.id() as i32, signal);
+        }
+    }
+
+    /// What runs in the group, without the watcher.
+    pub(crate) fn others(&self) -> Vec<Process> {
+        let watcher = self.watcher.id() as i32;
+        let mut all = members(watcher);
+        all.retain(|p| p.pid != watcher);
+        all
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn members(group: i32) -> Vec<Process> {
+    let mut pids = [0i32; 512];
+    let size = std::mem::size_of_val(&pids) as i32;
+    let n = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size) };
+    let pids: Vec<String> = pids.iter().take(n.max(0) as usize).map(i32::to_string).collect();
+    // Nearly always only the watcher is left, and then nobody has to be asked for names.
+    if pids.len() < 2 {
+        return vec![];
+    }
+    let mut ps = Command::new("/bin/ps");
+    ps.args(["-ww", "-o", "pid=,ppid=,stat=,command=", "-p", &pids.join(",")]);
+    ps.output().map_or(vec![], |o| Process::list(&String::from_utf8_lossy(&o.stdout)))
+}
+
+#[cfg(target_os = "linux")]
+fn members(group: i32) -> Vec<Process> {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter_map(|e| {
+        let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        // The name stands in brackets and may contain anything.
+        let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+        let (state, parent, own) = (rest.next()?, rest.next()?, rest.next()?);
+        if own != group.to_string() {
+            return None;
+        }
+        let words = std::fs::read(e.path().join("cmdline")).ok()?;
+        let words = String::from_utf8_lossy(&words).replace(['\0', '\n'], " ");
+        Process::read(&format!("{pid} {parent} {state} {words}"))
+    })
+    .collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn members(_: i32) -> Vec<Process> {
+    vec![]
+}
+
+/// In the sandbox on Linux a command has a world of its own, which ends with it. So the command is run by
+/// this script, which looks around in there first and prints what is left after a line with a mark.
+const LOOK_AROUND: &str = r#"mark=$1; shift; "$@"; code=$?
+left() {
+  for p in /proc/[0-9]*; do
+    [ "${p#/proc/}" = 1 ] && continue
+    words=$(tr '\0\n' '  ' <"$p/cmdline")
+    case $words in ''|*"$mark"*) continue;; esac
+    while read -r key value more; do
+      case $key in State:) state=$value;; PPid:) parent=$value;; esac
+    done <"$p/status"
+    printf '%s\n' "${p#/proc/} $parent $state $words"
+  done 2>/dev/null
+}
+if [ -n "$(left)" ]; then
+  sleep 0.3
+  all=$(left)
+  [ -n "$all" ] && printf '%s\n%s\n' "$mark" "$all"
+fi
+exit $code"#;
+
+/// The same command, run by a script that reports after `mark` what the command leaves behind.
+pub(crate) fn looking_around(argv: &[String], mark: &str) -> Vec<String> {
+    let own = ["/bin/sh", "-c", LOOK_AROUND, "sh", mark].map(String::from);
+    [&own[..], argv].concat()
+}
+
+impl Output {
+    /// Takes the report of that script out of the output.
+    pub(crate) fn take_report(&mut self, mark: &str) {
+        let line = format!("{mark}\n");
+        if let Some((text, report)) = self.text.split_once(&line) {
+            self.left = Process::list(report);
+            self.text = text.into();
+        }
+        if let Some((text, _)) = self.whole.as_ref().and_then(|w| w.split_once(&line)) {
+            self.whole = Some(text.into());
         }
     }
 }
@@ -156,7 +297,7 @@ pub fn run(
             sink.lock().unwrap().push(&buf[..n]);
         }
     });
-    let mut timed_out = false;
+    let (mut timed_out, mut stopped) = (false, false);
     let mut shown = Instant::now();
     let mut pause = 1;
     let code = loop {
@@ -168,6 +309,7 @@ pub fn run(
             group.stop();
             let _ = child.kill();
             let _ = child.wait();
+            stopped = true;
             break None;
         }
         if shown.elapsed() > Duration::from_millis(300) {
@@ -188,11 +330,17 @@ pub fn run(
     while !reading.is_finished() && wait.elapsed() < Duration::from_millis(300) {
         std::thread::sleep(Duration::from_millis(2));
     }
+    // Helpers that end by themselves in this moment are not worth a word.
+    let mut left = if stopped { vec![] } else { group.others() };
+    while !left.is_empty() && wait.elapsed() < Duration::from_millis(300) {
+        std::thread::sleep(Duration::from_millis(20));
+        left = group.others();
+    }
     // Also when nothing holds the pipe: a program that writes to a file would go on unseen.
     drop(group);
     let kept = std::mem::take(&mut *kept.lock().unwrap());
     let whole = (!kept.more).then(|| String::from_utf8_lossy(&kept.whole).into_owned());
-    Ok(Output { text: kept.text(), whole, code, timed_out, took: started.elapsed() })
+    Ok(Output { text: kept.text(), whole, code, timed_out, took: started.elapsed(), left })
 }
 
 /// Removes colours and progress-bar rewrites, which only cost tokens.
@@ -306,6 +454,60 @@ mod tests {
     }
 
     #[test]
+    fn says_what_a_command_left_behind() {
+        let left = |line: &str| {
+            let o = sh(line, 5000);
+            assert!(o.took < Duration::from_secs(3), "{line}");
+            names(&o.left, line)
+        };
+        for line in [
+            "sleep 30 >/dev/null 2>&1 &",
+            "nohup sleep 30 >/dev/null 2>&1 & echo x",
+            "(sleep 30 >/dev/null 2>&1 &); sleep 0.1; echo x",
+            "(cd / && sleep 30; echo x) >/dev/null 2>&1 & sleep 0.1",
+            // It does not listen to a polite request.
+            "(trap '' TERM HUP; exec sleep 30) >/dev/null 2>&1 & sleep 0.1",
+        ] {
+            assert_eq!(left(line), ["sleep 30"], "{line}");
+        }
+        assert_eq!(left("sleep 30 & sleep 31 & sleep 0.1"), ["sleep 30", "sleep 31"]);
+        // Nothing is left, or it ends by itself in that moment.
+        for line in
+            ["true", "exit 3", "sleep 0.1 &", "(sleep 0.1; true) >/dev/null 2>&1 &", "sleep 30 & kill $!"]
+        {
+            assert!(left(line).is_empty(), "{line}");
+        }
+        // Who ran out of time hears that, and nothing else.
+        assert!(sh("sleep 30 & sleep 30", 200).left.is_empty());
+    }
+
+    #[test]
+    fn reads_the_report_from_inside_a_sandbox() {
+        let line = "serve &";
+        let argv = looking_around(&["bash".into(), "-c".into(), line.into()], "MARK-1");
+        assert_eq!((argv[4].as_str(), argv[5].as_str(), argv.len()), ("MARK-1", "bash", 8));
+        let text =
+            "started\nMARK-1\n7 1 S bash -c serve &\n8 7 S node serve.js \n9 8 S node worker\n10 1 Z old\n";
+        let mut o = sh("true", 5000);
+        (o.text, o.whole) = (text.into(), Some(text.into()));
+        o.take_report("MARK-1");
+        assert_eq!((o.text.as_str(), o.whole.as_deref()), ("started\n", Some("started\n")));
+        assert_eq!(names(&o.left, line), ["node serve.js"]);
+        #[cfg(target_os = "linux")]
+        {
+            // Everything on this computer is around here, so it reports more than this one.
+            let line = "sleep 30.5 >/dev/null 2>&1 & exit 4";
+            let argv = looking_around(&["sh".into(), "-c".into(), line.into()], "MARK-2");
+            let mut c = Command::new(&argv[0]);
+            c.args(&argv[1..]);
+            let mut o = run(c, None, Duration::from_secs(20), &Cancel::default(), &mut |_| {}).unwrap();
+            o.take_report("MARK-2");
+            assert_eq!(o.code, Some(4));
+            assert!(o.left.iter().any(|p| p.command == "sleep 30.5"), "{:?}", o.left);
+        }
+    }
+
+    #[test]
     fn collects_limits_and_stops() {
         let o = sh("echo a; echo b >&2; exit 3", 5000);
         assert_eq!((o.text.as_str(), o.code), ("a\nb\n", Some(3)));
@@ -318,6 +520,7 @@ mod tests {
         assert!(o.whole.is_none() && o.text.len() < 40_000);
         let o = sh("sleep 30 & echo started", 5000);
         assert!(o.text.contains("started") && o.took < Duration::from_secs(2));
+        assert_eq!(names(&o.left, ""), ["sleep 30"]);
         assert_eq!(plain("\x1b[31mred\x1b[0m\n10%\r20%\rdone\r\n"), "red\ndone\n");
     }
 }

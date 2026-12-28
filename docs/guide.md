@@ -4,7 +4,7 @@
 
 | Key | What it does |
 |---|---|
-| `Enter` | send. You can also write while it works; it reads your message at the next step |
+| `Enter` | send. You can also write while it works; it reads your message at the next step, and is told to answer it before it goes on |
 | `Alt+Enter`, or `\` then `Enter` | new line |
 | `↑` `↓`, then `Enter` | choose one of the suggestions |
 | `←` `→` | switch between agents |
@@ -12,7 +12,7 @@
 | `Ctrl+R` | search in what you sent before |
 | `!command` | run a command yourself, for example `!git status`, see [below](#run-a-command-yourself) |
 | `?` in the empty box | show the keys. Go on typing if your message begins with it |
-| `Esc` | stop, or empty the box |
+| `Esc` | stop, or empty the box. An app or server that stays open for you goes on; `/stop` ends it |
 | `F5` | go on after a stop or an error, for example when you pressed `Esc` by accident |
 | `Esc` `Esc` | go back to an earlier message |
 | `Shift+Tab` | change the mode |
@@ -41,6 +41,7 @@ Type `!` in the empty box and then a command, such as `!git status`. It runs in 
 - `/undo` does not take back what such a command changed.
 - Nothing can answer a command that asks a question, such as for a password, and programs that fill the screen do not work here. Use `Ctrl+Z` or another window for those.
 - Every command starts in the project's folder again, and aliases are not known.
+- A program that a command leaves running, as in `!npm start &`, ends with the command, and the output says so. Ask the agent to start it instead, see [Apps and servers that stay open](#apps-and-servers-that-stay-open).
 - To begin a message with `!`, type a space first.
 
 ### Write in your editor
@@ -152,6 +153,16 @@ When all are done, the work is combined and your tests run on the result. Then i
 This needs a git project. Several agents help most with a job that has large, separate parts. For a small one, a single agent is often just as quick.
 
 From the command line, `touchdown parallel "add tests for login" "translate the settings page"` does the same and commits the result. There, commit your own changes first.
+
+## Apps and servers that stay open
+
+Ask for it, for example "open the app, I want to try it" or "start the dev server". The agent starts it so that it stays open while you talk about something else. The last line of the window says that it runs. It ends when you close it, when you type `/stop`, when the agent stops it, and always when you leave Touchdown. `/stop` ends all of them, `/stop 2` only the second. At most four can be open at once.
+
+If it ends by itself, you see that at once, and the agent hears of it with your next message and can read what it printed.
+
+It starts in the sandbox, like any command. There, a desktop app cannot save its settings in your home folder, and some do not start at all. Then the agent can ask you to run it outside the sandbox. You are asked every time.
+
+Everything else that a command leaves in the background is stopped when the command ends, and the agent is told so. `touchdown run`, editors, helpers and `touchdown ref` never leave anything open.
 
 ## Going back
 
