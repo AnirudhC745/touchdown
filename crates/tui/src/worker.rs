@@ -39,8 +39,12 @@ pub enum Msg {
     /// The model servers on this computer, and whether they have a model.
     Here(Vec<(String, bool)>),
     Cleared,
-    /// Went back to an earlier message: what is left, and what to say about it.
-    Back(Vec<Message>, String),
+    /// The last changes were taken back, or why not.
+    Undone(Result<String, String>),
+    /// Went back to an earlier message: what is left, what to say about it, and whether files changed.
+    Back(Vec<Message>, String, bool),
+    /// The window is gone, or the computer is shutting down.
+    Closed,
     /// The answer to a side question.
     Aside(Result<String, String>),
     /// A code for the terminal that draws the user's attention.
@@ -260,7 +264,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                     let _ = agent.tools.brain.lock().unwrap().refresh();
                     Msg::Tested(ok, facts(&agent).ideas())
                 }
-                Job::Undo => Msg::Say(agent.undo()),
+                Job::Undo => Msg::Undone(agent.undo()),
                 Job::Clear => match agent.clear() {
                     Ok(()) => {
                         let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
@@ -287,7 +291,7 @@ pub fn spawn(router: Arc<Router>, o: Options, cancel: Cancel, tx: mpsc::Sender<M
                                 back.join(", ")
                             ),
                         };
-                        Msg::Back(agent.history().to_vec(), note)
+                        Msg::Back(agent.history().to_vec(), note, !back.is_empty())
                     }
                     Err(e) => Msg::Say(Err(e)),
                 },

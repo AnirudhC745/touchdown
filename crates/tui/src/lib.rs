@@ -129,6 +129,7 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
             }
         }
     });
+    on_close(tx.clone());
     let size = terminal::size().unwrap_or((80, 24));
     let mut app = App::new(io::stdout(), size, router, options, tx);
     FULL.store(true, Ordering::Relaxed);
@@ -160,7 +161,29 @@ pub fn run(router: Arc<Router>, options: Options, first: Option<String>) -> Resu
     FULL.store(false, Ordering::Relaxed);
     app.leave();
     let _ = io::stdout().flush();
+    app.wait_for_the_end(&rx);
     Ok(())
+}
+
+/// Says when the terminal window closes or somebody asks the program to end. Without this it would be gone
+/// at once: commands would go on without it, and the last changes could not be undone.
+fn on_close(tx: mpsc::Sender<Msg>) {
+    use std::sync::atomic::AtomicI32;
+    static PIPE: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn on(_: i32) {
+        // A signal may come at any point, and writing to a pipe is safe then.
+        unsafe { libc::write(PIPE.load(Ordering::Relaxed), [1u8].as_ptr().cast(), 1) };
+    }
+    let Ok((mut from, to)) = io::pipe() else { return };
+    PIPE.store(std::os::fd::IntoRawFd::into_raw_fd(to), Ordering::Relaxed);
+    for s in [libc::SIGHUP, libc::SIGTERM] {
+        unsafe { libc::signal(s, on as *const () as usize) };
+    }
+    std::thread::spawn(move || {
+        if io::Read::read_exact(&mut from, &mut [0]).is_ok() {
+            let _ = tx.send(Msg::Closed);
+        }
+    });
 }
 
 pub(crate) type TermEvent = Term;
@@ -168,6 +191,14 @@ pub(crate) type TermEvent = Term;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hears_that_the_window_closes() {
+        let (tx, rx) = mpsc::channel();
+        on_close(tx);
+        unsafe { libc::raise(libc::SIGHUP) };
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(Msg::Closed)));
+    }
 
     #[test]
     fn reads_the_background() {
