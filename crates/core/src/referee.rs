@@ -215,10 +215,16 @@ pub fn call(
         repeated: true,
         same_tests: looked.as_ref().is_some_and(|l| l.same),
         alone,
+        no_pytest: false,
+        allowed: false,
         now: None,
         then: None,
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
+    let ours = o.check.is_none() && !set;
+    if v.call == Call::NoCall && game.no_pytest && ours && !game.cancel.is_stopped() {
+        v = game.without_pytest(&mut place, eyes.as_ref().ok(), v)?;
+    }
     if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
         game.count(&mut place, eyes, &looked, &mut v);
         v.tests = looked.files;
@@ -261,6 +267,10 @@ struct Game {
     same_tests: bool,
     /// There is no earlier commit, so nothing can be compared.
     alone: bool,
+    /// The check needs pytest, which is not installed.
+    no_pytest: bool,
+    /// The user has allowed all tests to run, so a part of them needs no second question.
+    allowed: bool,
     /// The counts in the user's folder, and at the commit.
     now: Option<Checked>,
     then: Option<Checked>,
@@ -316,6 +326,10 @@ impl Game {
     fn run(&self, root: &Path, notes: &Path, line: &str) -> Result<Option<Run>> {
         let mut tools = self.tools(root, notes, &in_turn(line))?;
         tools.apart = root != self.root;
+        tools.for_ref = true;
+        if self.allowed {
+            tools.open_check = Some(true).into();
+        }
         let Some(check) = tools.run_check() else { return Ok(None) };
         let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();
         Ok(Some(Run { check, counts }))
@@ -336,6 +350,7 @@ impl Game {
         };
         self.now = now.ended().then(|| now.counts.clone());
         let text = &now.check.text.clone();
+        self.no_pytest = no_pytest(&self.line, text).is_some();
         if self.cancel.is_stopped() {
             return no_call("");
         }
@@ -526,6 +541,27 @@ impl Game {
                 }
             },
         }
+    }
+
+    /// What `unittest` can run may show a real break. If all of it passes, that says nothing about the
+    /// other tests, so `v` stays.
+    fn without_pytest(&mut self, place: &mut Place, eyes: Option<&Eyes>, v: Verdict) -> Result<Verdict> {
+        let Some(part) = touchdown_brain::without_pytest(&self.root) else { return Ok(v) };
+        let whole = std::mem::replace(&mut self.line, part);
+        let seen = (self.now.take(), self.then.take());
+        self.allowed = true;
+        let mut found = self.judge(place, eyes)?;
+        // Unittest cannot start in a folder without `__init__.py`. Pytest can.
+        let started = !found.output.iter().any(|l| l.contains("Start directory is not importable"));
+        let bad = matches!(found.call, Call::NoGood | Call::FailedBefore) && started;
+        if !bad && found.failed.is_empty() {
+            self.line = whole;
+            (self.now, self.then) = seen;
+            return Ok(v);
+        }
+        let more = v.reason.strip_prefix("No tests ran. ").unwrap_or(&v.reason);
+        found.notes.push(format!("Tests that need pytest did not run. {more}"));
+        Ok(found)
     }
 
     fn get_pytest(&self, python: &str) -> String {
@@ -1488,7 +1524,7 @@ fn signs(text: &str) -> Vec<String> {
 }
 
 /// The Python that was asked for pytest alone and does not have it, so that no test ran.
-fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
+pub(crate) fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
     static LINE: OnceLock<Regex> = OnceLock::new();
     let asked = LINE
         .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern"));
