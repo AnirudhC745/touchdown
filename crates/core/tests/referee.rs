@@ -312,6 +312,100 @@ fn a_vendor_folder_that_is_partly_in_git_is_the_projects_own() {
     assert!(v.reason.contains("the tests may need `vendor/local/`"), "{v:?}");
 }
 
+/// Stands for a build tool: it compiles `code` into the folder when it is not there, and then runs that.
+fn built(dir: &str) -> String {
+    format!(
+        "if [ ! -e {dir}/code ]; then\n  [ $(cat builds) = yes ] || {{ echo 'BUILD FAILED'; exit 1; }}\n  \
+         mkdir -p {dir} && cp code {dir}/code\nfi\n\
+         [ $(cat {dir}/code) = good ] && echo '1 passed in 0.01s' && exit\necho 'FAILED test_a.py::test_code'\nexit 1\n"
+    )
+}
+
+#[test]
+fn what_the_test_command_builds_again_gives_no_doubt() {
+    for (dir, file) in [
+        ("target", "pom.xml"),
+        ("build", "build.gradle"),
+        ("build", "app/build.gradle.kts"),
+        (".gradle", "settings.gradle"),
+        (".gradle", "settings.gradle.kts"),
+        ("bin", "src/Shop/Shop.csproj"),
+        ("obj", "Shop.fsproj"),
+        ("obj", "Shop.vbproj"),
+        (".build", "Package.swift"),
+    ] {
+        let dir = Path::new(file).with_file_name(dir).to_str().unwrap().to_string();
+        let b = bed(&[
+            (".gitignore", &format!("/{dir}/\n")),
+            ("check.sh", &built(&dir)),
+            (file, ""),
+            ("readme", ""),
+            ("builds", "yes\n"),
+            ("code", "good\n"),
+        ]);
+        let compiled = format!("{dir}/code");
+        put(&b, "code", "bad\n");
+        put(&b, &compiled, "bad\n");
+        // With the user's folder in the copy, the last commit would seem to fail as well.
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{file}: {v:?}");
+        git(&b.project, &["commit", "-qam", "bad"]);
+        put(&b, "readme", "more");
+        let v = judge(&b, "sh check.sh");
+        assert_eq!(v.call, Call::FailedBefore, "{file}: {v:?}");
+    }
+}
+
+#[test]
+fn a_build_that_fails_in_the_copy_says_nothing_about_before() {
+    let b = bed(&[
+        (".gitignore", "target/\n"),
+        ("check.sh", &built("target")),
+        ("pom.xml", ""),
+        ("builds", "no\n"),
+        ("code", "bad\n"),
+    ]);
+    put(&b, "target/code", "bad\n");
+    // It builds in no copy, as without internet. Then: it builds now, but did not at the commit.
+    for (builds, why) in
+        [("no\n", "behave differently in a clean copy"), ("yes\n", "does not name the same tests")]
+    {
+        put(&b, "builds", builds);
+        put(&b, "new", builds);
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.passed_before, v.failed_before.len()), (Call::NoGood, None, 0), "{v:?}");
+        assert!(v.reason.contains(why), "{}", v.reason);
+    }
+}
+
+#[test]
+fn other_ignored_folders_still_give_a_doubt() {
+    for (file, also, there) in [
+        // Nothing builds it again.
+        ("package.json", "readme", "dist/"),
+        // A part of it is in git.
+        ("build.gradle", "build/ours", "build/out/"),
+        // The project file is not there, not next to it, or of another tool.
+        ("readme", "code", "target/"),
+        ("pom.xml", "a/readme", "a/target/"),
+        ("pom.xml", "readme", "build/"),
+        // Not a project file, only a name that ends like one.
+        ("my-pom.xml", "readme", "target/"),
+    ] {
+        let b = pytest("one add\ntwo bad\n", "add\n");
+        put(&b, ".gitignore", there);
+        put(&b, file, "");
+        put(&b, also, "");
+        git(&b.project, &["add", "-A"]);
+        git(&b.project, &["commit", "-qm", "more"]);
+        put(&b, &format!("{there}code"), "1");
+        put(&b, "code.txt", "add more\n");
+        let v = judge(&b, PY);
+        assert_eq!(v.call, Call::NoGood, "{file}: {v:?}");
+        assert!(v.reason.contains(&format!("the tests may need `{there}`")), "{}", v.reason);
+    }
+}
+
 /// Composer notes where all classes are. With a full address in there, the copy would test the user's files.
 #[test]
 fn the_notes_of_composer_lead_to_the_copy() {
