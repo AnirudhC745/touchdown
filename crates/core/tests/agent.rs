@@ -2024,6 +2024,28 @@ fn going_on_still_tests_and_knows_the_request() {
     assert!(b.chats().last().unwrap()["messages"].to_string().contains("Automatic check"));
 }
 
+#[test]
+fn a_command_of_the_user_does_not_hide_that_the_check_fails() {
+    let script = vec![edit("calc.py", "a - b", "a * 7"), Reply::text("Fixed."), Reply::text("I looked.")];
+    let b = Bed::script(&calc(), script);
+    b.router.config.write().unwrap().max_fix_rounds = 0;
+    let mut a = b.agent();
+    assert_eq!(a.run_for_user("echo early; exit 2").unwrap(), "early\n(exit code 2)");
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert_eq!(a.run_for_user("sleep 30 & echo on").unwrap(), "on\n(ended with the command: `sleep 30`)");
+    assert_eq!(a.turn("fix add").unwrap(), Outcome::Failing);
+    a.run_for_user("cat calc.py").unwrap();
+    let asked = b.chats().len();
+    // It goes on with the failure, and is not done before the check has run again.
+    assert_eq!(a.go_on().unwrap(), Outcome::Failing);
+    let said = b.chats()[asked]["messages"].to_string();
+    assert!(said.contains("The check still fails.") && said.contains("a * 7"), "{said}");
+    assert!(b.chats()[0]["messages"].to_string().contains("exit code 2"));
+    // It is no request, so nothing goes on with it and nobody can go back to it.
+    assert_eq!(a.points().iter().filter(|p| p.text.contains("cat calc.py")).count(), 0);
+    assert_eq!(*a.tools.request.lock().unwrap(), "fix add");
+}
+
 /// Like `looked`, but the first repair is `calls` and then the model gives up.
 fn repaired(calls: Vec<(String, serde_json::Value)>) -> (Bed, Agent) {
     let main = vec![

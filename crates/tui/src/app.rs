@@ -15,7 +15,7 @@ use crossterm::event::{
 use std::io::Write;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use touchdown_core::agent::{breakdown, can_go_on, side_question};
+use touchdown_core::agent::{RAN, breakdown, can_go_on, side_question};
 use touchdown_core::config::Presets;
 use touchdown_core::config::Think;
 use touchdown_core::connect::{self, Connected, Field, Login};
@@ -41,6 +41,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/continue", "go on after a stop, an error or a limit (F5)"),
     ("/stop", "end an app or server that the agent left open for you"),
     ("/rewind", "go back to an earlier message (esc esc)"),
+    ("/copy", "put the last answer on the clipboard"),
     ("/btw", "ask something on the side: /btw why this file?"),
     ("/clear", "start a new conversation"),
     ("/resume", "open an earlier conversation"),
@@ -55,12 +56,43 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/quit", "leave"),
 ];
 
+/// For `/help`, and for `?` in the empty box.
+const KEYS: &[(&str, &str)] = &[
+    ("enter", "send · alt+enter, or \\ then enter, adds a line"),
+    ("esc", "stop · empty the box · twice: go back to an earlier message"),
+    ("f5", "go on after a stop or an error"),
+    ("!command", "run a command yourself, without the sandbox; the model sees what it says"),
+    ("@file", "add a file or picture · ctrl+v adds a picture from the clipboard"),
+    ("↑  ctrl+r", "what you sent before · search in it"),
+    ("ctrl+g", "write the message in your editor"),
+    ("ctrl+_", "undo in the box · alt+_ brings it back"),
+    ("ctrl+u/k/w", "cut the line to the left, to the right, or a word · ctrl+y puts it back"),
+    ("alt+d", "cut the word ahead"),
+    ("shift+tab", "change the mode"),
+    ("ctrl+p", "hide or show the panel"),
+    ("ctrl+l", "draw the screen again"),
+    ("ctrl+z", "back to the shell; fg returns"),
+    ("page up", "scroll, as with the mouse wheel · mark text with the mouse to copy it"),
+];
+
 /// How a skill that was called by name is put to the model.
 const USE_SKILL: &str = "Use the skill `";
+/// A key that comes this soon after another was not pressed by hand: it is part of a paste, in a terminal
+/// that does not say so.
+const BY_HAND: Duration = Duration::from_millis(20);
 const DOTS: usize = 3;
 /// Columns of the panel, and how wide a window must be to have one.
 const SIDE: usize = 28;
 const WIDE: usize = 92;
+
+/// What the terminal is needed for, so that the app has to step aside.
+#[derive(Debug, PartialEq)]
+pub enum Aside {
+    /// The user writes the message in their own editor.
+    Editor(String),
+    /// Back to the shell until `fg`.
+    Shell,
+}
 
 struct Running {
     id: u64,
@@ -177,6 +209,9 @@ struct View {
     /// Files read one after the other share a line.
     reads: Vec<String>,
     queued: Vec<String>,
+    /// The answer that is being written, and the last whole one.
+    answer: String,
+    answered: String,
 }
 
 impl Default for View {
@@ -199,6 +234,8 @@ impl Default for View {
             playing: Default::default(),
             reads: Default::default(),
             queued: Default::default(),
+            answer: Default::default(),
+            answered: Default::default(),
         }
     }
 }
@@ -275,6 +312,11 @@ pub struct App<W: Write> {
     tried: Option<Login>,
     /// When the list of providers opened, until something is known about this computer.
     listed: Option<Instant>,
+    last_key: Option<Instant>,
+    /// When the key that is handled now was pressed, if that is known.
+    typed_at: Option<Instant>,
+    /// Set by a key. Whoever owns the terminal does it before the next `draw`.
+    pub aside: Option<Aside>,
     pub quit: bool,
 }
 
@@ -329,6 +371,9 @@ impl<W: Write> App<W> {
             kept: None,
             tried: None,
             listed: None,
+            last_key: None,
+            typed_at: None,
+            aside: None,
             quit: false,
         }
     }
@@ -622,9 +667,14 @@ impl<W: Write> App<W> {
         let end = Instant::now() + Duration::from_secs(5);
         while self.v.busy.is_some() {
             match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Msg::Done(..) | Msg::Say(_) | Msg::Connected(..) | Msg::Tested(..) | Msg::Undone(_)) => {
-                    break;
-                }
+                Ok(
+                    Msg::Done(..)
+                    | Msg::Ran(_)
+                    | Msg::Say(_)
+                    | Msg::Connected(..)
+                    | Msg::Tested(..)
+                    | Msg::Undone(_),
+                ) => break,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -908,7 +958,17 @@ impl<W: Write> App<W> {
         self.block("  ", &shown);
     }
 
+    /// The answer that was being written is whole, or as far as it got.
+    fn end_answer(&mut self) {
+        let t = std::mem::take(&mut self.v.answer);
+        if !t.trim().is_empty() {
+            self.v.answered = t.trim().into();
+        }
+    }
+
     fn add_text(&mut self, t: &str) {
+        // As it was written, but without codes for the terminal.
+        self.v.answer.extend(t.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()));
         self.v.text += &clean(t);
         while let Some(i) = self.v.text.find('\n') {
             let line: String = self.v.text.drain(..=i).collect();
@@ -943,6 +1003,11 @@ impl<W: Write> App<W> {
                 Message::User { text, .. } if text.starts_with("(Summary of") => {
                     self.say(&dim("Earlier messages are kept as a short summary."));
                 }
+                Message::User { text, .. } if text.starts_with(RAN) => {
+                    let (line, said) = text[RAN.len()..].split_once('\n').unwrap_or_default();
+                    self.show_user(&format!("!{line}"));
+                    self.show_output(said);
+                }
                 // Notes that Touchdown wrote for the model.
                 Message::User { text, .. }
                     if [
@@ -964,6 +1029,7 @@ impl<W: Write> App<W> {
                 }
                 Message::Assistant { text, calls, .. } => {
                     self.add_text(text);
+                    self.end_answer();
                     self.flush_text();
                     for c in calls {
                         let args = serde_json::from_str(&c.arguments).unwrap_or_default();
@@ -1006,6 +1072,11 @@ impl<W: Write> App<W> {
         // News belongs to the main conversation, whichever is on the screen.
         match m {
             Msg::Term(e) => self.term(e),
+            Msg::Typed(e, at) => {
+                self.typed_at = Some(at);
+                self.term(e);
+                self.typed_at = None;
+            }
             Msg::Pasted(r) => self.pasted(r),
             Msg::Signal(code) => self.screen.send(&code),
             Msg::Agent(Event::Member(i, e)) => self.member(i, *e),
@@ -1018,7 +1089,7 @@ impl<W: Write> App<W> {
 
     fn news(&mut self, m: Msg) {
         match m {
-            Msg::Term(_) | Msg::Pasted(_) | Msg::Signal(_) => {}
+            Msg::Term(_) | Msg::Typed(..) | Msg::Pasted(_) | Msg::Signal(_) => {}
             Msg::Agent(e) => self.agent(e),
             Msg::Ask(q, reply) => {
                 self.asking.push(Asking { q, reply, since: Instant::now(), why: None });
@@ -1077,6 +1148,23 @@ impl<W: Write> App<W> {
                 self.v.ideas = if ok { vec![] } else { ideas };
                 self.v.chosen = (!self.v.ideas.is_empty()).then_some(0);
             }
+            Msg::Ran(r) => {
+                self.call("your command has ended", 30);
+                self.end_work();
+                self.v.files.look_again();
+                match r {
+                    Ok(said) => self.show_output(&said),
+                    Err(e) => self.say(&red(&clean(&e))),
+                }
+                // What was sent meanwhile waited for this. After a stop it goes back to the box.
+                let left = match (&self.ready, self.cancel.is_stopped()) {
+                    (Some(r), false) => r.inbox.lock().unwrap().drain(..).collect::<Vec<_>>().join("\n"),
+                    _ => String::new(),
+                };
+                self.unread();
+                self.v.queued.clear();
+                self.submit(left);
+            }
             Msg::Say(r) => {
                 self.end_work();
                 self.v.files.look_again();
@@ -1095,6 +1183,7 @@ impl<W: Write> App<W> {
             Msg::Here(found) => self.found_here(&found),
             Msg::Cleared => {
                 self.end_work();
+                self.v.answered.clear();
                 self.new_game();
                 self.screen.clear();
             }
@@ -1232,6 +1321,7 @@ impl<W: Write> App<W> {
     }
 
     fn end_work(&mut self) {
+        self.end_answer();
         self.settle();
         self.flush_text();
         self.v.busy = None;
@@ -1338,7 +1428,10 @@ impl<W: Write> App<W> {
                 self.v.activity = "Writing".into();
                 self.add_text(&t)
             }
-            Event::TextEnd => self.flush_text(),
+            Event::TextEnd => {
+                self.end_answer();
+                self.flush_text()
+            }
             Event::Thinking => self.v.activity = "Thinking".into(),
             Event::Writing(tool) => {
                 self.v.activity = match tool.as_str() {
@@ -1435,6 +1528,7 @@ impl<W: Write> App<W> {
             }
             Event::Retry(why) => {
                 self.v.text.clear();
+                self.v.answer.clear();
                 self.v.first_text = true;
                 self.v.activity = clean(&why);
             }
@@ -1539,8 +1633,8 @@ impl<W: Write> App<W> {
             self.v.ideas.clear();
             self.v.chosen = None;
         }
-        // Another model, the tests or a shorter history do not change what is left to do.
-        if !matches!(job, Job::Login(_) | Job::Model(_) | Job::Check | Job::Shorten) {
+        // Another model, the tests, a command or a shorter history do not change what is left to do.
+        if !matches!(job, Job::Login(_) | Job::Model(_) | Job::Check | Job::Own(_) | Job::Shorten) {
             self.unfinished = false;
         }
         self.spent_before = self.v.status.spent;
@@ -1555,6 +1649,29 @@ impl<W: Write> App<W> {
         }
     }
 
+    /// Enter with a command that begins with `!`. This is the only way to run one: `submit` is for text of
+    /// any origin, and there a `!` means nothing.
+    fn run_own(&mut self) {
+        if self.view(0).busy.is_some() || self.ready.is_none() {
+            // It stays in the box.
+            return self.say(&dim("Wait for the current work, or press Esc to stop it."));
+        }
+        let text = self.input.take();
+        let line = text[1..].trim();
+        if line.is_empty() {
+            return self.say(&dim("Write a command after it: !git status"));
+        }
+        self.go(0);
+        self.screen.up = 0;
+        self.show_user(&format!("!{line}"));
+        self.send(Job::Own(line.into()), "Running your command");
+    }
+
+    fn show_output(&mut self, said: &str) {
+        self.block("  ", &clean(said).lines().map(dim).collect::<Vec<_>>().join("\n"));
+        self.screen.gap();
+    }
+
     fn submit(&mut self, text: String) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1567,7 +1684,7 @@ impl<W: Write> App<W> {
             return self.command("skills", &format!("add {text}"));
         }
         if self.now > 0 {
-            let here = ["/diff", "/help", "/mode", "/cost", "/quit", "/exit"];
+            let here = ["/diff", "/copy", "/help", "/mode", "/cost", "/quit", "/exit"];
             let word = text.split_whitespace().next().unwrap_or("");
             let t = &self.crew[self.now - 1];
             if t.end.is_none() && !text.starts_with('/') {
@@ -1640,6 +1757,7 @@ impl<W: Write> App<W> {
                 | "context"
                 | "diff"
                 | "stop"
+                | "copy"
         );
         if self.v.busy.is_some() && !while_busy {
             return self.say(&dim("Wait for the current work, or press Esc to stop it."));
@@ -1650,8 +1768,17 @@ impl<W: Write> App<W> {
                 for (c, d) in COMMANDS {
                     t += &format!("{} {}\n", code(&format!("{c:<11}")), d);
                 }
-                t += "\nEnter sends, Alt+Enter or \\ then Enter adds a line. Esc stops. F5 goes on after a stop or an error. Shift+Tab changes the mode. Ctrl+P hides the panel.\n↑ brings back what you sent before, also in earlier conversations. Ctrl+R searches it.\n@file adds a file or picture. Ctrl+V adds a picture from the clipboard. You can type while it works; it reads your message at the next step.\nScroll with the mouse wheel or Page Up and Page Down. Mark text with the mouse to copy it.";
+                t.push('\n');
+                for (k, d) in KEYS {
+                    t += &format!("{} {}\n", code(&format!("{k:<11}")), d);
+                }
+                t += "\nYou can type while it works; it reads your message at the next step.";
                 self.say(&t);
+            }
+            "copy" if self.v.answered.is_empty() => self.say(&dim("There is no answer to copy yet.")),
+            "copy" => {
+                copy(&mut self.screen, self.v.answered.clone());
+                self.copied = Some(Instant::now());
             }
             "model" if args.is_empty() => self.pick_model(),
             "model" => self.use_model(args),
@@ -2253,6 +2380,10 @@ impl<W: Write> App<W> {
     // ---- keys -------------------------------------------------------------------------------
 
     fn suggestions(&self) -> Vec<(String, String)> {
+        // In a command these signs mean something else.
+        if self.input.is_command() {
+            return vec![];
+        }
         // Up and down go on through the earlier messages, also when one of them is a command.
         if self.input.is_browsing() {
             return vec![];
@@ -2345,6 +2476,8 @@ impl<W: Write> App<W> {
 
     fn key(&mut self, k: KeyEvent) {
         self.screen.unmark();
+        let now = self.typed_at.unwrap_or_else(Instant::now);
+        let by_hand = self.last_key.replace(now).is_none_or(|t| now.saturating_duration_since(t) > BY_HAND);
         let page = self.screen.rows.saturating_sub(8).max(1) as isize;
         match k.code {
             KeyCode::PageUp if self.picker.is_none() => return self.screen.scroll(page),
@@ -2355,6 +2488,14 @@ impl<W: Write> App<W> {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         if ctrl && k.code == KeyCode::Char('c') {
             return self.interrupt();
+        }
+        // These are about the terminal, so they work whatever is open.
+        if ctrl && k.code == KeyCode::Char('l') {
+            return self.screen.again();
+        }
+        if ctrl && k.code == KeyCode::Char('z') {
+            self.aside = Some(Aside::Shell);
+            return;
         }
         // Any other key means the user changed their mind.
         self.leaving = None;
@@ -2397,8 +2538,17 @@ impl<W: Write> App<W> {
             KeyCode::Enter if alt || k.modifiers.contains(KeyModifiers::SHIFT) => self.input.insert("\n"),
             KeyCode::Char('j') if ctrl => self.input.insert("\n"),
             KeyCode::Enter if self.input.text[..self.input.at].ends_with('\\') => {
-                self.input.backspace();
+                // A shell needs it at the end of the line.
+                if !self.input.is_command() {
+                    self.input.backspace();
+                }
                 self.input.insert("\n");
+            }
+            KeyCode::Enter if self.input.is_command() && !by_hand => self.input.insert("\n"),
+            KeyCode::Enter if self.input.is_command() => self.run_own(),
+            KeyCode::Enter if self.input.text == "?" => {
+                self.input.set("");
+                self.command("help", "");
             }
             KeyCode::Tab | KeyCode::Enter
                 if !hints.is_empty()
@@ -2421,6 +2571,7 @@ impl<W: Write> App<W> {
             KeyCode::Char('p') if ctrl => self.turn_panel(),
             KeyCode::Char('r') if ctrl => self.pick_asked(),
             KeyCode::Char('v') if ctrl => self.paste_picture(),
+            KeyCode::Char('g') if ctrl => self.aside = Some(Aside::Editor(self.input.text.clone())),
             KeyCode::Down if self.can_choose() => {
                 self.v.chosen = Some(self.v.chosen.map_or(0, |i| (i + 1).min(self.v.ideas.len() - 1)));
             }
@@ -2563,7 +2714,7 @@ impl<W: Write> App<W> {
                     Pick::Asked => {
                         // What was being written stays within reach of the up key.
                         self.input.take();
-                        self.input.set(&v);
+                        self.input.recall(&v);
                     }
                     Pick::Point => {
                         let text = self
@@ -2586,6 +2737,33 @@ impl<W: Write> App<W> {
             }
             _ => {}
         }
+    }
+
+    // ---- stepping aside ---------------------------------------------------------------------
+
+    /// Gives the terminal back for a while. `draw` takes it again.
+    pub fn step_aside(&mut self) {
+        let code = self.sign.pause();
+        self.screen.send(code);
+        self.screen.finish(None);
+    }
+
+    /// The window may have another size now.
+    pub fn step_back(&mut self, (cols, rows): (u16, u16)) {
+        self.screen.resize(cols, rows);
+        (self.active, self.called) = (Instant::now(), false);
+    }
+
+    /// What the user wrote in their editor waits in the box, or why the box stays as it was.
+    pub fn written(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(t) => self.input.edited(&t),
+            Err(e) => self.say(&yellow(&clean(&e))),
+        }
+    }
+
+    pub fn tell(&mut self, words: &str) {
+        self.say(&dim(words));
     }
 
     // ---- footer -----------------------------------------------------------------------------
@@ -2792,6 +2970,9 @@ impl<W: Write> App<W> {
             }
             let hints = self.suggestions();
             let corner = self.corner();
+            let keys = if self.input.text == "?" { KEYS } else { &[] };
+            // The rest of a small window belongs to the conversation.
+            let keys = &keys[..keys.len().min(self.screen.rows.saturating_sub(10))];
             // The last typed line shares its row with the mode, if there is space.
             let last = f.last_mut().unwrap();
             if self.input.text.is_empty() {
@@ -2803,8 +2984,24 @@ impl<W: Write> App<W> {
             if width(last) + width(&corner) + 4 <= cols {
                 *last = format!("  {}", ends(last.strip_prefix("  ").unwrap_or(last), &corner, cols - 4));
             }
-            if hints.is_empty() && self.screen.rows >= 16 {
+            if self.input.is_command() {
+                f.push(dim(&fit(
+                    "  runs on your computer, without the sandbox; the model sees the output",
+                    cols - 1,
+                )));
+            } else if self.input.text.starts_with('!') {
+                f.push(dim(&fit(
+                    "  a message, because the ! was not typed here first; it runs nothing",
+                    cols - 1,
+                )));
+            } else if hints.is_empty() && self.screen.rows >= 16 {
                 f.push(String::new());
+            }
+            for (k, d) in keys {
+                f.push(fit(&format!("  {k:<12} {}", dim(d)), cols - 1));
+            }
+            if !keys.is_empty() {
+                f.push(dim("  enter for the commands, or go on typing"));
             }
             let at = self.suggest.min(hints.len().saturating_sub(1));
             for (i, (name, about)) in hints.iter().enumerate() {
@@ -2969,6 +3166,7 @@ fn here(e: &str) -> String {
     clean(e).replace("`touchdown login", "`/login")
 }
 
+/// `7` is how the sign for Ctrl+_ arrives, which many terminals send for Ctrl+- too.
 fn edit(i: &mut Input, k: KeyEvent) {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -2981,21 +3179,24 @@ fn edit(i: &mut Input, k: KeyEvent) {
         KeyCode::Char('k') if ctrl => i.cut_to_end(),
         KeyCode::Char('w') if ctrl => i.cut_word(),
         KeyCode::Char('d') if ctrl => i.delete(),
+        KeyCode::Char('h') if ctrl => i.backspace(),
+        KeyCode::Char('y') if ctrl => i.put_back(),
+        KeyCode::Char('_' | '-' | '7') if ctrl => i.undo(),
+        KeyCode::Char('_') if alt => i.redo(),
+        KeyCode::Char('d') if alt => i.cut_next_word(),
         KeyCode::Char('b') if alt => i.word_left(),
         KeyCode::Char('f') if alt => i.word_right(),
         KeyCode::Left if alt || ctrl => i.word_left(),
         KeyCode::Right if alt || ctrl => i.word_right(),
         KeyCode::Backspace if alt || ctrl => i.cut_word(),
+        KeyCode::Delete if alt || ctrl => i.cut_next_word(),
         KeyCode::Left => i.left(),
         KeyCode::Right => i.right(),
         KeyCode::Home => i.home(),
         KeyCode::End => i.end(),
         KeyCode::Backspace => i.backspace(),
         KeyCode::Delete => i.delete(),
-        KeyCode::Char(c) if !ctrl => {
-            let mut b = [0; 4];
-            i.insert(c.encode_utf8(&mut b));
-        }
+        KeyCode::Char(c) if !ctrl => i.typed(c),
         _ => {}
     }
 }
@@ -3283,6 +3484,351 @@ mod tests {
         assert_eq!(b.app.input.text, "/cost");
         b.key(KeyCode::Up);
         assert_eq!(b.app.input.text, "fix the footer");
+    }
+
+    impl Bed {
+        fn with(&mut self, c: KeyCode, m: KeyModifiers) {
+            self.app.handle(Msg::Term(Term::Key(KeyEvent::new(c, m))));
+            self.app.draw();
+        }
+        fn ctrl(&mut self, c: char) {
+            self.with(KeyCode::Char(c), KeyModifiers::CONTROL);
+        }
+        fn paste(&mut self, s: &str) {
+            self.app.handle(Msg::Term(Term::Paste(s.into())));
+            self.app.draw();
+        }
+        /// Enter as a person presses it, a moment after the last letter.
+        fn enter(&mut self) {
+            std::thread::sleep(BY_HAND * 2);
+            self.key(KeyCode::Enter);
+        }
+        fn runs(&mut self, line: &str) {
+            self.write(line);
+            self.enter();
+            self.until(|a| a.v.busy.is_none());
+        }
+    }
+
+    #[test]
+    fn a_command_of_the_users_own() {
+        let mut b = Bed::new("own", vec![Reply::text("I see it.")], Mode::Plan);
+        b.write("!");
+        assert!(b.see().contains("runs on your computer, without the sandbox"), "{}", b.see());
+        b.write("echo \"  two  words\"; pwd; touch new; exit 3");
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        let root = b.app.opening.root.display().to_string();
+        assert!(s.contains("  !echo") && s.contains("    two  words") && s.contains("(exit code 3)"), "{s}");
+        assert!(b.dir.join("app/new").exists() && b.app.asking.is_empty(), "no question, also in plan mode");
+        assert!(b.fake.chats().is_empty(), "no model was asked");
+        // The next message can refer to it.
+        b.runs("what was that?");
+        let chat = b.fake.chats()[0].to_string();
+        assert!(
+            chat.contains("two  words") && chat.contains("(exit code 3)") && chat.contains(&root),
+            "{chat}"
+        );
+        assert!(chat.find("exit code 3").unwrap() < chat.find("what was that?").unwrap());
+        // It comes back as a command with the up key and from the search.
+        b.key(KeyCode::Up);
+        b.key(KeyCode::Up);
+        assert!(b.app.input.is_command() && b.app.input.text.starts_with("!echo"));
+        b.key(KeyCode::Esc);
+        b.ctrl('r');
+        b.write("echo");
+        b.key(KeyCode::Enter);
+        assert!(b.app.input.is_command());
+        b.key(KeyCode::Esc);
+        b.runs("!true");
+        assert!(b.see().contains("(no output)"));
+        b.runs("!");
+        assert!(b.see().contains("Write a command after it"));
+
+        // The conversation from before shows it as it was, and is called by what was asked.
+        let mut b = Bed::open(b.dir.clone(), Fake::new(vec![]), Mode::Auto, None, (70, 40));
+        let saved = &b.app.ready.as_ref().unwrap().sessions;
+        assert_eq!(saved.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["what was that?"]);
+        b.write("/resume");
+        b.key(KeyCode::Enter);
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none() && !a.screen.is_empty());
+        let s = b.see();
+        assert!(s.contains("  !echo") && s.contains("(exit code 3)") && !s.contains("The user ran"), "{s}");
+        // But it is no message to go back to or to send again.
+        assert_eq!(Session::points(&b.app.saved().unwrap().0, &b.app.saved().unwrap().1).len(), 1);
+        assert!(b.app.input.sent().iter().all(|t| !t.starts_with('!')));
+    }
+
+    #[test]
+    fn nothing_but_the_users_own_keys_runs_a_command() {
+        let mut b = Bed::new("bang", vec![], Mode::Auto);
+        let mark = b.dir.join("app/ran");
+        // Pasted, and the user presses Enter: a message like any other.
+        b.paste("!touch ran");
+        assert!(b.see().contains("a message, because the ! was not typed here"), "{}", b.see());
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(b.fake.chats().len(), 1);
+        // The same message once more, with the up key.
+        b.key(KeyCode::Up);
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(b.fake.chats().len(), 2);
+        // A terminal that does not mark a paste sends it as keys, all at once. The user sees it first.
+        for c in "!touch ran\nx\n".chars() {
+            let k = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+            b.app.handle(Msg::Term(Term::Key(KeyEvent::new(k, KeyModifiers::NONE))));
+        }
+        assert_eq!((b.app.input.text.as_str(), b.app.v.busy.is_none()), ("!touch ran\nx\n", true));
+        b.key(KeyCode::Esc);
+        // Text on its way through the app, such as the first message, an offer or one that waited.
+        b.app.submit("!touch ran".into());
+        b.until(|a| a.v.busy.is_none());
+        b.app.choose(Act::Say("!touch ran".into()));
+        b.until(|a| a.v.busy.is_none());
+        b.app.command("!touch", "ran");
+        // An answer of the model, and a picker that puts text into the box.
+        b.app.input.set("!touch ran");
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(b.fake.chats().len(), 5);
+        assert!(!mark.exists());
+        // Pasted after a typed sign it is a command, because the user began it as one and sends it.
+        b.write("!");
+        b.paste("touch ran");
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert!(mark.exists());
+    }
+
+    #[test]
+    fn the_model_does_not_see_secrets_of_a_command() {
+        let dir = Bed::folder("own-secret");
+        std::fs::write(dir.join("app/.env"), "API_KEY=abc123def456ghi789\n").unwrap();
+        let mut b = Bed::open(dir, Fake::new(vec![]), Mode::Auto, None, (70, 30));
+        let key = format!("sk-{}", "a1b2c3d4".repeat(4));
+        b.runs(&format!("!cat .env; echo {key}; yes | head -c 300000; echo end"));
+        b.runs("hello");
+        let chat = b.fake.chats()[0].to_string();
+        assert!(chat.contains("[hidden secret]") && chat.contains("end"), "{chat}");
+        assert!(!chat.contains("abc123def456ghi789") && !chat.contains(&key));
+        assert!(chat.matches("y\\n").count() < 20_000, "cut to the usual size");
+        let (dir, id) = b.app.saved().unwrap();
+        let saved = std::fs::read_to_string(dir.join(format!("sessions/{id}.jsonl"))).unwrap();
+        assert!(!saved.contains("abc123def456ghi789") && !saved.contains(&key));
+    }
+
+    #[test]
+    fn a_command_waits_and_can_be_stopped() {
+        let answers = vec![Reply::Raw(400, "{}".into()), Reply::text("ok")];
+        let mut b = Bed::new("own-stop", answers, Mode::Auto);
+        b.runs("go");
+        assert!(b.app.unfinished);
+        b.write("!sleep 20");
+        b.enter();
+        b.until(|a| !a.v.running.is_empty());
+        // The box keeps it, and nothing reaches the model.
+        b.write("!touch ran");
+        b.enter();
+        assert!(b.see().contains("Wait for the current work"), "{}", b.see());
+        assert!(b.app.input.is_command() && b.app.v.queued.is_empty() && !b.dir.join("app/ran").exists());
+        b.key(KeyCode::Esc);
+        b.until(|a| a.v.busy.is_none());
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert!(b.dir.join("app/ran").exists());
+        // The work that failed before can still go on.
+        assert!(b.app.unfinished);
+        b.write("!echo first; sleep 20; echo last");
+        b.enter();
+        b.until(|a| a.v.running.first().is_some_and(|r| r.note.contains("first")));
+        b.write("a thought");
+        b.enter();
+        let began = Instant::now();
+        b.key(KeyCode::Esc);
+        b.until(|a| a.v.busy.is_none());
+        let s = b.see();
+        assert!(began.elapsed() < Duration::from_secs(5) && s.contains("(stopped)"), "{s}");
+        // What was sent meanwhile goes back to the box after a stop, and else it goes on its way.
+        assert_eq!((b.app.input.text.as_str(), b.fake.chats().len()), ("a thought", 1));
+        b.key(KeyCode::Esc);
+        b.write("!sleep 0.5");
+        b.enter();
+        b.until(|a| !a.v.running.is_empty());
+        b.write("and now?");
+        b.enter();
+        b.until(|a| a.v.busy.is_none());
+        assert_eq!(b.fake.chats().len(), 2);
+        assert!(b.fake.chats()[1].to_string().contains("and now?"));
+    }
+
+    #[test]
+    fn a_question_mark_shows_the_keys() {
+        let mut b = Bed::new("keys", vec![], Mode::Auto);
+        b.write("?");
+        assert!(b.see().contains("ctrl+g") && b.see().contains("enter for the commands"), "{}", b.see());
+        // It is still a character, and a message can begin with it.
+        b.write("? why");
+        assert!(!b.see().contains("ctrl+g"), "{}", b.see());
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        assert!(b.fake.chats()[0].to_string().contains("?? why"));
+        b.write("why?");
+        assert!(!b.see().contains("ctrl+g"));
+        b.key(KeyCode::Esc);
+        b.write("?");
+        b.key(KeyCode::Enter);
+        assert_eq!((b.app.input.text.as_str(), b.fake.chats().len()), ("", 1));
+        b.until(|a| a.screen.up == 0);
+        assert!(b.see().contains("draw the screen again"), "{}", b.see());
+        // Little room: the box stays in sight.
+        let mut b = Bed::sized("keys-small", vec![], Mode::Auto, None, (40, 12));
+        b.write("?");
+        assert!(b.see().contains("  ?") && b.see().contains("enter for the commands"), "{}", b.see());
+    }
+
+    #[test]
+    fn keys_about_the_terminal_work_whatever_is_open() {
+        let mut b = Bed::new("redraw", vec![Reply::text("The answer.")], Mode::Auto);
+        b.runs("hello");
+        b.write("/login");
+        b.key(KeyCode::Enter);
+        for open in ["list", "form", "question", "box"] {
+            let whole = b.see();
+            b.term.process(b"\x1b[3;3Hgarbage\x1b[8;1Hmore");
+            assert!(b.see().contains("garbage"));
+            b.ctrl('l');
+            assert_eq!(b.see(), whole, "{open}");
+            assert_eq!(b.app.aside, None);
+            b.ctrl('z');
+            assert_eq!(b.app.aside.take(), Some(Aside::Shell), "{open}");
+            match open {
+                "list" => b.app.login("anthropic"),
+                "form" => {
+                    b.app.form = None;
+                    let q = Question {
+                        title: "Run it?".into(),
+                        detail: String::new(),
+                        reason: String::new(),
+                        can_always: false,
+                        from: None,
+                    };
+                    b.app.handle(Msg::Ask(q, mpsc::channel().0));
+                }
+                _ => b.app.asking.clear(),
+            }
+            b.app.draw();
+        }
+        assert!(b.see().contains("The answer."), "the conversation stays");
+        // The page is given back and taken again, whole and in the new size.
+        let whole = b.see();
+        b.app.step_aside();
+        assert!(sent(&mut b).contains("\x1b[?1049l"));
+        b.app.step_back((70, 30));
+        b.app.draw();
+        let raw = sent(&mut b);
+        assert!(raw.contains("\x1b[?1049h") && raw.contains("\x1b[?1004h") && b.see() == whole, "{raw:?}");
+    }
+
+    #[test]
+    fn the_message_goes_to_the_editor_and_back() {
+        let mut b = Bed::new("editor", vec![], Mode::Auto);
+        b.write("draft");
+        b.ctrl('g');
+        assert_eq!(b.app.aside.take(), Some(Aside::Editor("draft".into())));
+        b.app.written(Err("it failed".into()));
+        b.app.draw();
+        assert!(b.see().contains("it failed") && b.app.input.text == "draft");
+        // It waits in the box. What a file says is never a command.
+        b.app.written(Ok("!touch ran\nmore".into()));
+        assert!(b.app.v.busy.is_none() && !b.app.input.is_command());
+        b.ctrl('_');
+        assert_eq!(b.app.input.text, "draft");
+        // In a list or a form the key means nothing.
+        b.key(KeyCode::Esc);
+        b.write("/login");
+        b.key(KeyCode::Enter);
+        b.ctrl('g');
+        b.app.login("anthropic");
+        b.ctrl('g');
+        assert!(b.app.aside.is_none() && b.app.form.as_ref().unwrap().input.text.is_empty());
+    }
+
+    #[test]
+    fn keys_of_the_text_box() {
+        let mut b = Bed::new("box", vec![], Mode::Auto);
+        b.write("one two three");
+        b.key(KeyCode::Esc);
+        assert_eq!(b.app.input.text, "");
+        // An accident. Terminals send this key as Ctrl+7.
+        b.ctrl('7');
+        assert_eq!(b.app.input.text, "one two three");
+        b.with(KeyCode::Char('_'), KeyModifiers::ALT);
+        assert_eq!(b.app.input.text, "");
+        for c in ['_', '-'] {
+            b.ctrl(c);
+        }
+        assert_eq!(b.app.input.text, "one two ", "the first brought all of it back");
+        b.with(KeyCode::Char('_'), KeyModifiers::ALT);
+        b.ctrl('h');
+        assert_eq!(b.app.input.text, "one two thre");
+        b.ctrl('a');
+        b.with(KeyCode::Char('d'), KeyModifiers::ALT);
+        assert_eq!(b.app.input.text, " two thre");
+        for m in [KeyModifiers::ALT, KeyModifiers::CONTROL] {
+            b.with(KeyCode::Delete, m);
+        }
+        assert_eq!(b.app.input.text, "");
+        b.ctrl('y');
+        b.ctrl('u');
+        b.ctrl('y');
+        b.ctrl('y');
+        assert_eq!(b.app.input.text, " thre thre");
+        // A key that was typed into a form is not within reach anywhere else.
+        b.ctrl('u');
+        b.app.login("anthropic");
+        b.write("secret");
+        b.ctrl('u');
+        b.ctrl('y');
+        assert_eq!(b.app.form.as_ref().unwrap().input.text, "secret");
+        b.key(KeyCode::Esc);
+        b.ctrl('y');
+        assert_eq!(b.app.input.text, " thre thre");
+        b.ctrl('_');
+        b.ctrl('_');
+        assert!(!b.app.input.text.contains("secret"));
+    }
+
+    #[test]
+    fn copies_the_last_answer() {
+        let copied = |b: &mut Bed| {
+            b.write("/copy");
+            b.key(KeyCode::Enter);
+            sent(b).split_once("\x1b]52;c;").map(|x| x.1.split('\x07').next().unwrap().to_string())
+        };
+        let code = |t: &str| Some(touchdown_models::media::base64(t.as_bytes()));
+        let edit = json!({"path": "a.txt", "old": "x", "new": "y"});
+        let answers = vec![
+            Reply::Calls("Let me see.".into(), vec![("edit_file".into(), edit)]),
+            Reply::text("**All** `done`:\n\n\tmake\x1b[2J\n"),
+        ];
+        let mut b = Bed::new("copy", answers, Mode::Auto);
+        assert_eq!(copied(&mut b), None);
+        assert!(b.see().contains("no answer to copy yet"), "{}", b.see());
+        b.runs("go");
+        assert_eq!(copied(&mut b), code("**All** `done`:\n\n\tmake[2J"), "as it was written");
+        assert!(b.see().contains("copied"), "{}", b.see());
+        // Also after opening the conversation again, and not into a new one.
+        let mut b = Bed::open(b.dir.clone(), Fake::new(vec![]), Mode::Auto, None, (70, 30));
+        b.write("/resume");
+        b.key(KeyCode::Enter);
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none() && !a.screen.is_empty());
+        assert_eq!(copied(&mut b), code("**All** `done`:\n\n\tmake[2J"));
+        b.runs("/clear");
+        assert_eq!(copied(&mut b), None);
     }
 
     #[test]
@@ -4269,6 +4815,29 @@ mod tests {
         b.until(|a| a.v.busy.is_none());
         let s = b.see();
         assert!(s.contains("You said no.") && !s.contains("another way"), "{s}");
+    }
+
+    #[test]
+    fn the_time_of_a_key_counts_and_not_when_the_app_gets_to_it() {
+        let mut b = Bed::new("key-time", vec![], Mode::Auto);
+        let began = Instant::now() - Duration::from_secs(1);
+        let ms = |n| began + Duration::from_millis(n);
+        let press = |b: &mut Bed, c, at| {
+            b.app.handle(Msg::Typed(Term::Key(KeyEvent::new(c, KeyModifiers::NONE)), at));
+        };
+        let line =
+            |b: &mut Bed| "!echo hi".chars().zip(0..).for_each(|(c, i)| press(b, KeyCode::Char(c), ms(i)));
+        // Part of a paste, however late the app gets to it.
+        line(&mut b);
+        std::thread::sleep(BY_HAND * 2);
+        press(&mut b, KeyCode::Enter, ms(9));
+        assert!(b.app.v.busy.is_none() && b.app.input.text == "!echo hi\n");
+        // By hand, although the app gets to all keys at once.
+        b.app.input.set("");
+        line(&mut b);
+        press(&mut b, KeyCode::Enter, ms(200));
+        assert!(b.app.v.busy.is_some());
+        b.until(|a| a.v.busy.is_none());
     }
 
     #[test]

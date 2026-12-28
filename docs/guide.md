@@ -10,19 +10,47 @@
 | `←` `→` | switch between agents |
 | `↑` | bring back what you sent before, also in earlier conversations of this project |
 | `Ctrl+R` | search in what you sent before |
-| `Esc` | stop the current work. An app or server that stays open for you goes on; `/stop` ends it |
+| `!command` | run a command yourself, for example `!git status`, see [below](#run-a-command-yourself) |
+| `?` in the empty box | show the keys. Go on typing if your message begins with it |
+| `Esc` | stop, or empty the box. An app or server that stays open for you goes on; `/stop` ends it |
 | `F5` | go on after a stop or an error, for example when you pressed `Esc` by accident |
 | `Esc` `Esc` | go back to an earlier message |
 | `Shift+Tab` | change the mode |
 | `Ctrl+P` | hide or show the panel with tests and changed files |
+| `Ctrl+G` | write the message in your editor, see [below](#write-in-your-editor) |
+| `Ctrl+_`, in many terminals also `Ctrl+-` | undo in the box, also after an accidental `Esc`. `Alt+_` brings it back |
+| `Ctrl+U`, `Ctrl+K`, `Ctrl+W`, `Alt+D` | cut the line to the left or to the right, the word before or the word ahead. `Ctrl+Y` puts back what was cut last |
+| `Ctrl+L` | draw the screen again |
+| `Ctrl+Z` | go back to the shell; `fg` returns |
 | `@file` | add a file or picture |
 | `Ctrl+V` | add a picture from the clipboard, such as a screenshot. Paste text as usual |
-| `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/skills` and `/help` |
+| `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/copy` for the last answer, `/skills` and `/help` |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
 | `Ctrl+D` | leave, when nothing is typed |
 
 There are three modes. In *Auto*, the default, it works alone and a second model checks risky steps. In *Ask* it shows you every change and command first. In *Plan* it only reads and plans.
+
+On a Mac, `Alt` works only if the terminal uses the Option key for it. In Terminal the setting is called *Use Option as Meta key*.
+
+### Run a command yourself
+
+Type `!` in the empty box and then a command, such as `!git status`. It runs in the project's folder with your shell, as in your own terminal: without the sandbox, without a question and with your keys. The output stays in the conversation, so your next message can refer to it. No model is asked until you send one, and known secrets are hidden from it. `Esc` stops the command.
+
+- Only a `!` that you type starts a command. A pasted text that begins with `!` is a message.
+- `/undo` does not take back what such a command changed.
+- Nothing can answer a command that asks a question, such as for a password, and programs that fill the screen do not work here. Use `Ctrl+Z` or another window for those.
+- Every command starts in the project's folder again, and aliases are not known.
+- A program that a command leaves running, as in `!npm start &`, ends with the command, and the output says so. Ask the agent to start it instead, see [Apps and servers that stay open](#apps-and-servers-that-stay-open).
+- To begin a message with `!`, type a space first.
+
+### Write in your editor
+
+`Ctrl+G` opens what is in the box in the editor from `$VISUAL` or `$EDITOR`. When you save and close it, the text is back in the box and waits for `Enter`. If the editor fails, the box stays as it was. An editor with a window of its own must be told to wait: `export VISUAL="code --wait"`.
+
+### Leave for a moment
+
+After `Ctrl+Z` Touchdown stands still, and no model is asked. A command that already runs goes on. `fg` brings everything back. If you stay away for long, a request to the model or a command may have run out of time meanwhile.
 
 ## Commands
 

@@ -35,6 +35,19 @@ use touchdown_models::web::{self, Page};
 use touchdown_models::{Cancel, Image, Kind, Message, Request, ToolCall, ToolSpec};
 
 const MAX_OUTPUT: usize = 30_000;
+
+/// Nobody can answer a question or leave a pager here, and colours would only cost tokens.
+const QUIET: [(&str, &str); 8] = [
+    ("NO_COLOR", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_EDITOR", "true"),
+    // A project's own settings must not start a program whenever git looks at it.
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+    ("GIT_CONFIG_VALUE_0", "false"),
+];
 /// A whole check that is faster than this may run again just to look for flaky tests.
 const QUICK: Duration = Duration::from_secs(20);
 
@@ -1500,13 +1513,7 @@ impl Tools {
 
     fn execute(&self, id: u64, line: &str, how: How, secs: u64, mark: Option<&str>) -> Result<shell::Output> {
         let cmd = self.command(line, how, mark)?;
-        shell::run(cmd, None, Duration::from_secs(secs), &self.cancel, &mut |l| {
-            self.ui.event(Event::ToolProgress {
-                id,
-                text: self.redactor.clean(&one_line(&shell::plain(l), 120)),
-            })
-        })
-        .map_err(|e| e.to_string())
+        self.watch(id, cmd, Duration::from_secs(secs))
     }
 
     /// With a `mark`, the output ends with a report of what the command leaves behind.
@@ -1551,19 +1558,7 @@ impl Tools {
                 }
             }
         }
-        cmd.envs([
-            ("CI", "1"),
-            ("NO_COLOR", "1"),
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("PAGER", "cat"),
-            ("GIT_PAGER", "cat"),
-            ("GIT_EDITOR", "true"),
-            // A project's own settings must not start a program whenever git looks at it.
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
-            ("GIT_CONFIG_VALUE_0", "false"),
-            ("PYTHONDONTWRITEBYTECODE", "1"),
-        ]);
+        cmd.envs(QUIET).envs([("CI", "1"), ("PYTHONDONTWRITEBYTECODE", "1")]);
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
@@ -1572,6 +1567,45 @@ impl Tools {
             cmd.env("SPAWN_WRAP_SHIM_ROOT", "/tmp");
         }
         Ok(cmd)
+    }
+
+    fn watch(&self, id: u64, cmd: Command, most: Duration) -> Result<shell::Output> {
+        shell::run(cmd, None, most, &self.cancel, &mut |l| {
+            self.ui.event(Event::ToolProgress {
+                id,
+                text: self.redactor.clean(&one_line(&shell::plain(l), 120)),
+            })
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// A command that the user typed for themselves. It is their computer, so it runs as in their own
+    /// terminal: in their shell, without the sandbox, a question or a time limit, and with their keys.
+    /// Only what comes back is treated as usual, because the model gets to see it.
+    pub(crate) fn own(&self, line: &str) -> Result<String> {
+        let sh = std::env::var("SHELL").ok().filter(|s| Path::new(s).is_absolute() && Path::new(s).exists());
+        let mut cmd = Command::new(sh.as_deref().unwrap_or("/bin/sh"));
+        cmd.args(["-c", line]).current_dir(&self.root).envs(QUIET);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let title = format!("Running {}", self.redactor.clean(&one_line(line, 200)));
+        self.ui.event(Event::ToolStart { id, title, name: "shell".into(), path: None });
+        let o = self.watch(id, cmd, Duration::MAX)?;
+        let mut text = shell::plain(&o.text).trim_end().to_string();
+        let mut end = match o.code {
+            Some(0) if text.trim().is_empty() => "(no output)".into(),
+            Some(0) => String::new(),
+            Some(c) => format!("(exit code {c})"),
+            None => "(stopped)".into(),
+        };
+        let left = shell::names(&o.left, line);
+        if !left.is_empty() {
+            let gap = if end.is_empty() { "" } else { "\n" };
+            end += &format!("{gap}(ended with the command: `{}`)", left.join("`, `"));
+        }
+        if !text.is_empty() && !end.is_empty() {
+            text.push('\n');
+        }
+        Ok(middle_cut(&self.redactor.clean(&(text + &end)), MAX_OUTPUT))
     }
 
     /// Reports a finished run of the project's check, and keeps it for the next start.

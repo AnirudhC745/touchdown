@@ -9,6 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - When a command leaves a program running, Touchdown still ends it, but now it says so. Before, the agent could tell you that an app was running although it was closed already, and then look for a mistake in the app
 - The agent is asked to say in a line what it does before each step, and is reminded when it goes on without a word
 - What you type while it works gets a short answer first, and then the work goes on
+- `!git status` runs a command yourself. The output becomes part of the conversation, and no model is asked until you send a message. It runs like in your own terminal, without the sandbox. Only a `!` that you type does this, never a pasted text
+- `?` in the empty box shows the keys
+- `Ctrl+G` opens the message in your editor (`$VISUAL` or `$EDITOR`)
+- `Ctrl+Z` goes back to the shell, and `fg` returns
+- `Ctrl+L` draws the screen again, for example when another program wrote over it
+- `/copy` puts the last answer on the clipboard, also over SSH
+- In the text box, `Ctrl+_` takes back changes, also when `Esc` emptied it by accident, and `Alt+_` brings them back. `Ctrl+Y` puts back what `Ctrl+U`, `Ctrl+K` or `Ctrl+W` cut. `Alt+D` and `Alt+Delete` cut the word ahead, and `Ctrl+H` deletes to the left
 
 `touchdown ref`, when a test failed before your change too:
 
