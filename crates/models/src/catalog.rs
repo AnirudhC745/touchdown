@@ -125,7 +125,7 @@ impl Catalog {
         }
         let data = v["data"].as_array();
         let list = v["items"].as_array().or(data);
-        let models = list
+        let mut models: Vec<ModelInfo> = list
             .into_iter()
             .flatten()
             .filter_map(|m| {
@@ -133,7 +133,7 @@ impl Catalog {
                 // `items` has kinds and prices, `data` has abilities.
                 let extra = data.and_then(|d| d.iter().find(|x| x["id"] == id.as_str())).unwrap_or(m);
                 let caps = &extra["capabilities"];
-                let kind = m["kind"].as_str().map_or(Kind::Language, Kind::parse);
+                let kind = m["kind"].as_str().map_or_else(|| kind_of(&id), Kind::parse);
                 let price = &m["price_per_million_tokens_usd"];
                 Some(ModelInfo {
                     kind,
@@ -148,6 +148,11 @@ impl Catalog {
                 })
             })
             .collect();
+        // Some servers list their models in no order at all. The newest are what people look for.
+        let time = |m: &ModelInfo| m.raw["created"].as_u64();
+        if models.iter().all(|m| time(m).is_some()) {
+            models.sort_by_key(|m| std::cmp::Reverse(time(m)));
+        }
         Catalog { models }
     }
 
@@ -175,6 +180,16 @@ impl Catalog {
     pub fn of(&self, kind: Kind) -> impl Iterator<Item = &ModelInfo> {
         self.models.iter().filter(move |m| m.kind == kind)
     }
+}
+
+/// OpenAI and others list every model they have, without saying what it is for. Only what cannot write
+/// code by its very name is left out.
+fn kind_of(id: &str) -> Kind {
+    const NOT_FOR_CODE: &[&str] =
+        &["moderation", "whisper", "transcribe", "tts", "dall", "image", "sora", "realtime", "audio"];
+    let id = id.to_lowercase();
+    let other = |w: &str| w.starts_with("embed") || NOT_FOR_CODE.contains(&w);
+    if id.split(|c: char| !c.is_alphanumeric()).any(other) { Kind::Other } else { Kind::Language }
 }
 
 pub fn dollars(n: f64) -> String {

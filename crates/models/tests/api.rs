@@ -238,6 +238,34 @@ fn stop_returns_quickly() {
 }
 
 #[test]
+fn a_plain_list_shows_new_models_for_code_first() {
+    // As OpenAI answers: no order, and nothing says what a model is for.
+    let entry = |id: &str, created: u64| json!({"id": id, "object": "model", "created": created});
+    let mut list = vec![
+        entry("gpt-3.5-turbo", 1677610602),
+        entry("text-embedding-3-small", 1705948997),
+        entry("gpt-4o-mini-tts", 1742403959),
+        entry("gpt-4.1", 1744316542),
+        entry("dall-e-3", 1698785189),
+        entry("gpt-image-1", 1745517030),
+        entry("gpt-4o", 1715367049),
+        entry("omni-moderation-latest", 1731689265),
+    ];
+    let names = |list: &[serde_json::Value]| {
+        let c = Catalog::parse(&json!({"object": "list", "data": list}));
+        c.models
+            .iter()
+            .filter(|m| m.kind == Kind::Language && m.tools)
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&list), ["gpt-4.1", "gpt-4o", "gpt-3.5-turbo"]);
+    // Without a date for each one, the server's own order stays.
+    list.push(json!({"id": "imagegen-coder"}));
+    assert_eq!(names(&list), ["gpt-3.5-turbo", "gpt-4.1", "gpt-4o", "imagegen-coder"]);
+}
+
+#[test]
 fn catalog_finds_models_and_prices() {
     let c = Catalog::parse(&models());
     assert_eq!(c.find("fast").unwrap().id, "t/fast");
