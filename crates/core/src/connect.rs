@@ -423,6 +423,7 @@ mod tests {
         assert!(saved().contains("tf_new_key_123"));
         assert_eq!(Config::load(r.home()).unwrap().model, "auto");
         assert!(read_key("two words").is_err() && read_key(" ").is_err());
+        std::fs::remove_dir_all(&r.home().0).unwrap();
     }
 
     #[test]
@@ -496,5 +497,6 @@ mod tests {
             check_name("work").is_ok() && check_name("tensorfactory").is_err() && check_name("a b").is_err()
         );
         assert!(is_other("openai:x") && !is_other("a/b:free") && !is_other("auto"));
+        std::fs::remove_dir_all(&r.home().0).unwrap();
     }
 }

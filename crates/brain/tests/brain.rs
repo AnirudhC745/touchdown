@@ -2,11 +2,27 @@ use std::fs;
 use std::path::PathBuf;
 use touchdown_brain::{Brain, build_command, check_command};
 
-fn temp(name: &str) -> PathBuf {
+/// A folder that is gone after the test, also when the test fails.
+struct Gone(PathBuf);
+
+impl std::ops::Deref for Gone {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> Gone {
     let d = std::env::temp_dir().join(format!("touchdown-brain-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("p/src")).unwrap();
-    d
+    Gone(d)
 }
 
 #[test]
@@ -81,7 +97,8 @@ fn notes_have_no_duplicates_and_stay_out_of_git() {
 
 #[test]
 fn tests_every_package_of_a_cargo_workspace() {
-    let p = temp("workspace").join("p");
+    let t = temp("workspace");
+    let p = t.join("p");
     for (text, want) in [
         ("[package]\nname = \"a\"\n", "cargo test -q"),
         ("[package]\nname = \"a\"\n[workspace]\nmembers = [\"b\"]\n", "cargo test -q --workspace"),
@@ -100,7 +117,8 @@ fn tests_every_package_of_a_cargo_workspace() {
 
 #[test]
 fn ctest_comes_before_the_test_of_a_makefile() {
-    let p = temp("ctest").join("p");
+    let t = temp("ctest");
+    let p = t.join("p");
     fs::create_dir_all(p.join("build")).unwrap();
     fs::write(p.join("Makefile"), "test: small\n\t./small\n").unwrap();
     // As CMake writes it when there are no tests.

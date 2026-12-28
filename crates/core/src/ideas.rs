@@ -191,5 +191,6 @@ mod tests {
             assert_eq!(labels(&f)[0], "Review my changes");
             assert_eq!(f.ideas()[0].note, "1 file");
         }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

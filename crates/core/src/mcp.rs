@@ -6,6 +6,7 @@
 use crate::Result;
 use crate::config::Home;
 use crate::redact::{hide_learned, learn, secret_env};
+use crate::shell::Group;
 use crate::signin::{self, Access};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -122,6 +123,8 @@ enum Link {
         child: Mutex<Child>,
         stdin: Arc<Mutex<ChildStdin>>,
         waiting: Waiting,
+        /// Ends the server together with this program, and what the server started.
+        _group: Group,
     },
     Web {
         url: String,
@@ -204,7 +207,8 @@ fn start_program(c: &ServerConfig, root: &Path) -> Result<Link> {
         cmd.env_remove(k);
     }
     cmd.envs(c.env.iter().cloned());
-    let mut child = cmd.spawn().map_err(|e| format!("{}: could not start `{}`: {e}", c.name, c.command))?;
+    let (mut child, group) =
+        Group::spawn(&mut cmd).map_err(|e| format!("{}: could not start `{}`: {e}", c.name, c.command))?;
     let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
     let out = BufReader::new(child.stdout.take().unwrap());
     let waiting: Waiting = Default::default();
@@ -223,7 +227,7 @@ fn start_program(c: &ServerConfig, root: &Path) -> Result<Link> {
         // The program ended: wake everyone who is waiting.
         table.lock().unwrap().clear();
     });
-    Ok(Link::Program { child: Mutex::new(child), stdin, waiting })
+    Ok(Link::Program { child: Mutex::new(child), stdin, waiting, _group: group })
 }
 
 /// A header value, in the form the specification gives for anything that is not plain text.
