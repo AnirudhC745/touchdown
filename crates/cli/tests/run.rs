@@ -161,7 +161,7 @@ fn servers_and_hooks_do_not_outlive_a_kill() {
             format!("trap '' HUP; echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 60", note.display());
         let set = match kind {
             "mcp" => json!({"mcpServers": {"deaf": {"command": "sh", "args": ["-c", line]}}}),
-            _ => json!({"hooks": {"UserPromptSubmit": [{"command": line}]}}),
+            _ => json!({"hooks": {"UserPromptSubmit": [{"command": "sh", "args": ["-c", line]}]}}),
         };
         fs::create_dir_all(b.0.join("home")).unwrap();
         fs::write(b.0.join(format!("home/{kind}.json")), set.to_string()).unwrap();
