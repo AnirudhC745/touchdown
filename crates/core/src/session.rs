@@ -124,8 +124,11 @@ fn lines(file: &[u8]) -> Vec<Line> {
 }
 
 /// Names a message by what it says. So a file that somebody edited can never give another one in its place.
+/// It is saved, so it must stay the same in every version. The hasher of Rust itself does not promise that.
 fn mark(m: &Message) -> u64 {
-    crate::tools::hash(serde_json::to_string(m).unwrap_or_default().as_bytes())
+    let text = serde_json::to_string(m).unwrap_or_default();
+    let sum = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    sum.as_ref()[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
 pub struct Session {
@@ -659,5 +662,17 @@ mod tests {
         let m = Message::Assistant { text: "t".into(), reasoning: "r".into(), thinking, calls: vec![] };
         let back: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(mark(&back), mark(&m));
+        // If one of these changes, conversations that older versions shortened are no longer found.
+        let answer = Message::Assistant {
+            text: "hi".into(),
+            reasoning: String::new(),
+            thinking: vec![],
+            calls: vec![],
+        };
+        let tool = Message::Tool { id: "1".into(), name: "shell".into(), text: "hi".into() };
+        assert_eq!(
+            [Message::user("hi"), answer, tool].map(|m| mark(&m)),
+            [0x1b0a_09ed_d314_84a3, 0xacb1_60c6_6e64_394f, 0x6ad4_5fec_ead1_3055]
+        );
     }
 }
