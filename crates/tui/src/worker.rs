@@ -5,7 +5,7 @@ use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
-use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort};
+use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort, Old};
 use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::fetch::Found;
 use touchdown_core::ideas::{Facts, Idea};
@@ -70,7 +70,7 @@ pub struct Ready {
     /// Messages of a conversation that goes on.
     pub history: Vec<Message>,
     /// What that conversation changed, each file with its content from before.
-    pub earlier: Vec<(String, Option<Vec<u8>>)>,
+    pub earlier: Vec<(String, Old)>,
     /// Another window has the same conversation open.
     pub shared: bool,
 }
