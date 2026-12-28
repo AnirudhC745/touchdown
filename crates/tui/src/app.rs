@@ -4290,11 +4290,24 @@ mod tests {
 
     #[test]
     fn a_model_chosen_while_it_works_takes_the_next_message() {
-        let slow = Reply::call("shell", json!({"command": "sleep 1"}));
-        let mut b = Bed::new("next", vec![slow], Mode::Auto);
+        let mut n = 0;
+        // A slow model, not a slow command: without a sandbox a command would need a yes.
+        let fake = Fake::with(move |_| {
+            n += 1;
+            if n > 1 {
+                return Reply::text("ok");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            Reply::call("read_file", json!({"path": "a.txt"}))
+        });
+        let mut b = Bed::open(Bed::folder("next"), fake, Mode::Auto, None, (70, 30));
         b.write("go");
         b.key(KeyCode::Enter);
-        b.until(|a| !a.v.running.is_empty());
+        let end = Instant::now() + Duration::from_secs(10);
+        while b.fake.chats().is_empty() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
         for (m, said) in [("nonsense", "no model matches"), ("t/best", "Using best from the next message.")] {
             b.write(&format!("/model {m}"));
             b.key(KeyCode::Enter);
