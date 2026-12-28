@@ -15,6 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A conversation that is opened again shows the files it had changed, with their lines, and summaries name them again
 - The saved file of a long conversation no longer grows by a copy at every shortening. Older files still open. Version 0.9.0 can open the new ones too, but shortens the conversation once more
 - Typing in the list of `/rewind` or `/resume` finds only what the list shows, not hidden numbers
+- `/undo` and `/rewind` no longer touch other files when a name has brackets. Taking back a change to `app/[id]/page.tsx` could also reset your own work in `app/i/page.tsx`
+- A single step that is too long for the model no longer blocks a long conversation
+- File names with line breaks can no longer look like your own words in a summary
 
 ## 0.9.0 - 2026-12-28
 
