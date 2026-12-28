@@ -1244,3 +1244,51 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     put(&b, "two", "new\n");
     assert_eq!(judge(&b, "npm test").call, Call::NoCall);
 }
+
+/// Prints what Jest does: one old failure, then what the file `said` holds.
+const COVER: &str = "echo 'FAIL a.test.js'\necho '  \u{25cf} all \u{203a} old'\ncat said\n\
+    echo 'Tests:       1 failed, 4 passed, 5 total'\nexit 1\n";
+const TABLE: &str = "All files |  99.95 |  100 |  100 |  99.95 |\n";
+
+fn missed(what: &str, now: &str) -> String {
+    format!("Jest: \"global\" coverage threshold for {what} (100%) not met: {now}%\n")
+}
+
+#[test]
+fn a_coverage_limit_that_is_missed_now_is_no_old_failure() {
+    let said = |then: &str, now: &str, check: &str| {
+        let b = bed(&[("run.sh", COVER), ("said", then), ("ok.sh", "echo '1 passed in 0.01s'\n")]);
+        put(&b, "said", now);
+        judge(&b, check)
+    };
+    let one = "sh run.sh";
+    let line = missed("lines", "99.95");
+    // Coverage was measured there, and nothing was missed.
+    let v = said(TABLE, &format!("{TABLE}{line}"), one);
+    assert_eq!((v.call, v.failed.len(), v.failed_before.len()), (Call::NoGood, 0, 1), "{v:?}");
+    assert!(v.reason.contains("coverage") && v.reason.contains(line.trim()), "{v:?}");
+    // Nobody can see whether it was measured there.
+    let v = said("", &line, one);
+    assert_eq!((v.call, v.failed.len()), (Call::NoCall, 1), "{v:?}");
+    assert!(v.reason.contains("coverage"), "{v:?}");
+    // It was missed there too, so it is as old as the test.
+    let v = said(&missed("lines", "98"), &line, one);
+    assert_eq!((v.call, v.failed_before.len()), (Call::FailedBefore, 1), "{v:?}");
+    // But not when another limit is missed now.
+    let v = said(&line, &format!("{line}{}", missed("functions", "99")), one);
+    assert!(v.call == Call::NoGood && v.reason.contains("functions"), "{v:?}");
+    // With several steps nobody knows which of them measured.
+    let v = said(TABLE, &format!("{TABLE}{line}"), "sh ok.sh && sh run.sh");
+    assert!(v.call == Call::NoCall && v.reason.contains("coverage"), "{v:?}");
+    assert_eq!(said(TABLE, &format!("{TABLE}\n"), one).call, Call::FailedBefore);
+}
+
+#[test]
+fn a_check_that_fails_only_for_coverage_says_so() {
+    let run = "echo 'Tests:       5 passed, 5 total'\ncat said\n! grep -q 'not met' said\n";
+    let b = bed(&[("run.sh", run), ("said", TABLE)]);
+    put(&b, "said", &missed("lines", "99.95"));
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert!(v.reason.contains("coverage threshold for lines"), "{v:?}");
+}

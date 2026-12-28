@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - `touchdown ref`: the note about the sandbox also comes when a Go test panics
 - `touchdown ref`: a script such as `date && jest` counts as one step with tests, so old failures are told apart from new ones
+- `touchdown ref`: when a limit for coverage is missed now and was not before, an old failing test no longer hides that. It said FAILED BEFORE TOO, and now it says NO GOOD and names the limit, or NO CALL if the earlier run does not show its coverage
 
 ## 0.9.0 - 2026-12-28
 

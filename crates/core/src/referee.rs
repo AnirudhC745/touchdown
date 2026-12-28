@@ -139,6 +139,12 @@ enum Before {
     },
     /// The check fails there too, and more is broken now. Says how we know.
     Worse(String),
+    /// A limit for coverage is missed that was not missed there. `old` are tests that failed there too.
+    Limit {
+        line: String,
+        old: Vec<String>,
+        passed: bool,
+    },
     /// The same files pass in a clean copy, so the code alone is not the reason.
     OnlyHere,
     Unknown(String),
@@ -381,7 +387,7 @@ impl Game {
     }
 
     fn decide(&self, now: &Run, before: Before) -> Verdict {
-        let (text, all) = (&now.check.text, now.check.failed.clone());
+        let (text, mut all) = (&now.check.text, now.check.failed.clone());
         let what = fails(&all);
         let there = self.point.as_ref().map_or("", |p| &p.words);
         // Why nobody can blame the code, unless the last commit shows that it did better.
@@ -428,6 +434,27 @@ impl Game {
                     ),
                 )
             },
+            Before::Limit { line, old, passed } => {
+                let then = match passed {
+                    true => "the check passed",
+                    false => "coverage was measured, and this limit was not missed",
+                };
+                let too = match old.len() {
+                    0 => String::new(),
+                    1 => " 1 test fails too, as it did there.".into(),
+                    n => format!(" {n} tests fail too, as they did there."),
+                };
+                all.retain(|t| !old.contains(t));
+                Verdict {
+                    failed: all,
+                    failed_before: old,
+                    passed_before: passed.then_some(true),
+                    ..Verdict::new(
+                        Call::NoGood,
+                        format!("A limit for coverage is missed: {line}. At {there}, {then}.{too}"),
+                    )
+                }
+            }
             Before::Worse(why) => {
                 Verdict { failed: all, ..Verdict::new(Call::NoGood, format!("{what} At {there}, {why}.")) }
             }
@@ -514,7 +541,8 @@ impl Game {
         state.bring_kept(&self.root, &dir)?;
         let old = self.in_copy(place, &dir, &line)?;
         self.then = old.ended().then(|| old.counts.clone());
-        self.compare(place, &dir, &line, point, &state, now, &old)
+        let b = self.compare(place, &dir, &line, point, &state, now, &old)?;
+        Ok(self.with_limits(&line, now, &old, b))
     }
 
     /// The same for `npm test` with a script like `lint && test`, step by step, because a step that fails
@@ -567,7 +595,9 @@ impl Game {
             let helped = !old.check.ok && fixed(i);
             let b = match helped {
                 true => Err("an earlier step failed there and passes now".into()),
-                false => self.compare(place, &dir, &to_the_end(step), point, &state, now, old),
+                false => self
+                    .compare(place, &dir, &to_the_end(step), point, &state, now, old)
+                    .map(|b| self.with_limits(step, now, old, b)),
             };
             let b = b.unwrap_or_else(Before::Unknown);
             let mut v = self.decide_and_hint(now, b, Some(&old.counts));
@@ -660,6 +690,31 @@ impl Game {
             out.extend(here.loose.last().map(|l| note(&who, l)));
         }
         out
+    }
+
+    /// The same tests can fail as before while the check fails for one more reason: a limit for coverage that
+    /// is missed only now. That is new if the run there shows that it measured coverage, or passed.
+    fn with_limits(&self, line: &str, same: &Run, old: &Run, before: Before) -> Before {
+        let (now, then) = (&same.counts.coverage, &old.counts.coverage);
+        let known = |l: &&(String, String)| then.missed.iter().any(|t| t.0 == l.0);
+        let Some((_, missed)) = now.missed.iter().find(|l| !known(l)) else { return before };
+        let failed = &same.check.failed;
+        let passed = matches!(before, Before::Passed) && failed.is_empty();
+        let why = match &before {
+            Before::Some { new, .. } if new.is_empty() => String::new(),
+            Before::Unknown(why) => format!("{why}, and "),
+            _ if passed => String::new(),
+            // It is NO GOOD already.
+            _ => return before,
+        };
+        // Of several steps, another one may have measured there.
+        if passed || then.measured && !old.counts.cut && !steps_after(line, &self.root) {
+            let old = failed.iter().filter(|t| old.check.failed.contains(t)).cloned().collect();
+            return Before::Limit { line: missed.clone(), old, passed };
+        }
+        Before::Unknown(format!(
+            "{why}a limit for coverage is missed now ({missed}), but the run there does not show whether it was missed too"
+        ))
     }
 
     /// Compares two runs of `line` in copies: of the files as they are, and of the commit in `dir`.
