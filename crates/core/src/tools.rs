@@ -1573,6 +1573,9 @@ impl Tools {
             ))),
             Err(_) => {}
         }
+        if how.boxed {
+            crate::apps::own_npx(self.router.home(), &mut cmd);
+        }
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }

@@ -728,6 +728,20 @@ fn text_that_moves_to_another_file_asks_again() {
     assert_ne!(before.print, project_extras(&b.project).unwrap().print);
 }
 
+/// It gives npm the cache of the sandbox, so only commands in there need it.
+#[test]
+fn commands_in_the_sandbox_get_our_npx() {
+    let run = Reply::call("shell", json!({"command": "echo \"$PATH\""}));
+    let b = Bed::script(&[("a.txt", "x")], vec![run, Reply::text("ok")]);
+    let ours = b.home.path("apps/hyperframes/npx");
+    fs::create_dir_all(ours.parent().unwrap()).unwrap();
+    fs::write(&ours, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    b.agent().turn("go").unwrap();
+    let said = b.tool_results()[0].contains("/home/apps/hyperframes:");
+    assert_eq!(said, touchdown_core::sandbox::available(), "{:?}", b.tool_results());
+}
+
 #[test]
 fn notes_about_connections_that_cannot_be_read_are_not_passed_over() {
     let run = |n: u8| {

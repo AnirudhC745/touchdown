@@ -112,15 +112,18 @@ impl Limits {
         hide.push(root.join(".brain/sessions"));
         // Programs in there run outside the sandbox. The settings folder can be in a place that is writable.
         protect.push(own.path(crate::apps::FOLDER));
-        Limits { write, protect, hide, read_only_these: None, open: skills_of(&own), network }
+        Limits { write, protect, hide, read_only_these: None, open: opened(&own), network }
     }
 }
 
-/// The user's skills bring programs that have to run in the sandbox, but they lie beside our keys. A folder
-/// that is a link to somewhere else opens nothing.
-fn skills_of(home: &Home) -> Vec<PathBuf> {
-    let skills = real(&home.path("skills"));
-    if skills == real(&home.0).join("skills") { vec![skills] } else { vec![] }
+/// The user's skills bring programs that have to run in the sandbox, and so does our `npx` for one of them,
+/// but they lie beside our keys. A folder that is a link to somewhere else opens nothing.
+fn opened(home: &Home) -> Vec<PathBuf> {
+    ["skills", crate::apps::NPX]
+        .iter()
+        .map(|f| (real(&home.path(f)), real(&home.0).join(f)))
+        .filter_map(|(is, should)| (is == should).then_some(is))
+        .collect()
 }
 
 /// Our own files with keys. The settings folder can be somewhere else than usual.
@@ -449,7 +452,18 @@ mod tests {
         let home = Home(dir.join("own"));
         let deep = "own/skills/a/1/2/3/4/5/6/.env.local";
         let chat = "own/skills/a/.brain/sessions/x";
-        for f in ["own/skills/a/run.sh", "own/keys.toml", "own/skills/a/.env", deep, chat, "other/key"] {
+        let npx = "own/apps/hyperframes/npx";
+        let server = "own/apps/blender/uv/x";
+        for f in [
+            npx,
+            server,
+            "own/skills/a/run.sh",
+            "own/keys.toml",
+            "own/skills/a/.env",
+            deep,
+            chat,
+            "other/key",
+        ] {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "echo needle").unwrap();
         }
@@ -457,11 +471,11 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("own/keys.toml"), dir.join("own/skills/a/link")).unwrap();
         // The project can be a skill itself.
         let limits = Limits {
-            open: skills_of(&home),
+            open: opened(&home),
             hide: vec![dir.join("own/skills/a/.brain/sessions")],
             ..Default::default()
         };
-        assert_eq!(limits.open, [dir.join("own/skills")]);
+        assert_eq!(limits.open, [dir.join("own/skills"), dir.join("own/apps/hyperframes")]);
         let secret = [home.0.clone()];
         if available() {
             let run = |f: &str| {
@@ -469,12 +483,14 @@ mod tests {
                 let o = wrap_with(&argv, &limits, &secret).unwrap().output().unwrap();
                 String::from_utf8_lossy(&o.stdout).contains("needle")
             };
-            assert!(run("own/skills/a/run.sh"));
-            for f in ["own/keys.toml", "own/skills/a/link", "own/skills/a/.env", deep, chat] {
+            assert!(run("own/skills/a/run.sh") && run(npx));
+            for f in ["own/keys.toml", server, "own/skills/a/link", "own/skills/a/.env", deep, chat] {
                 assert!(!run(f), "{f}");
             }
-            let argv = ["touch".to_string(), dir.join("own/skills/a/new").to_string_lossy().into_owned()];
-            assert!(!wrap_with(&argv, &limits, &secret).unwrap().output().unwrap().status.success());
+            for f in ["own/skills/a/new", npx] {
+                let argv = ["touch".to_string(), dir.join(f).to_string_lossy().into_owned()];
+                assert!(!wrap_with(&argv, &limits, &secret).unwrap().output().unwrap().status.success());
+            }
         }
         // The same on Linux, where the last mount counts, as far as it can be seen on any computer.
         let args = linux_args(&limits, &secret);
@@ -495,7 +511,7 @@ mod tests {
             let _ = std::fs::remove_file(dir.join("own/skills"));
             std::fs::create_dir_all(dir.join(to)).unwrap();
             std::os::unix::fs::symlink(dir.join(to), dir.join("own/skills")).unwrap();
-            assert!(skills_of(&home).is_empty(), "{to}");
+            assert_eq!(opened(&home), [dir.join("own/apps/hyperframes")], "{to}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -54,6 +54,8 @@ const VARIABLES: &[(&str, &str)] = &[
     ("HOMEBREW_CACHE", "Homebrew"),
     ("DENO_DIR", "deno"),
     ("GOLANGCI_LINT_CACHE", "golangci-lint"),
+    // Also its browser. It takes `~/.cache/hyperframes` otherwise, whatever `XDG_CACHE_HOME` says.
+    ("HYPERFRAMES_CACHE_DIR", "hyperframes"),
 ];
 
 /// The sandbox's own folder. Nothing outside the sandbox looks for programs here.

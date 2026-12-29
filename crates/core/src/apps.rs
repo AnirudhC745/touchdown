@@ -20,6 +20,21 @@ use touchdown_models::Cancel;
 const NOTES: &str = "apps.json";
 /// What connections bring along in our folder. The sandbox never lets a command write there.
 pub(crate) const FOLDER: &str = "apps";
+/// Holds the `npx` of commands in the sandbox. They can read it, but not change it.
+pub(crate) const NPX: &str = "apps/hyperframes";
+/// The launcher in HyperFrames' skills takes all settings of npm away before it starts `npx`, also the place
+/// of the sandbox's cache. This one puts that back and starts the next `npx` in `PATH`.
+const NPX_SCRIPT: &str = r#"#!/bin/sh
+# Written by Touchdown, for commands in its sandbox.
+here=${0%/*}
+all=":$PATH:"
+rest="${all%%":$here:"*}:${all#*":$here:"}"
+real=$(PATH="$rest" command -v npx) || { echo "npx was not found" >&2; exit 127; }
+if [ -n "$XDG_CACHE_HOME" ]; then
+  export npm_config_cache="${npm_config_cache:-$XDG_CACHE_HOME/npm}"
+fi
+exec "$real" "$@"
+"#;
 /// The first start downloads the server, which can take longer than any later one.
 const FIRST: Duration = Duration::from_secs(180);
 const EMPTY: &str = "{\n  \"mcpServers\": {}\n}\n";
@@ -464,11 +479,17 @@ impl App {
             Ok(())
         };
         let r = done().and_then(|_| {
+            if self.kind == Kind::HyperFrames {
+                write_npx(home)?;
+            }
             all.insert(self.id.into(), json!({"skills": prints}));
             note(home, &all)
         });
         if r.is_err() {
             made.iter().for_each(|f| drop(fs::remove_dir_all(f)));
+            if self.kind == Kind::HyperFrames {
+                remove_npx(home);
+            }
         }
         r
     }
@@ -505,6 +526,9 @@ impl App {
             } else {
                 left.push(format!("what it downloaded to {}", own_folder(home).display()));
             }
+        }
+        if self.kind == Kind::HyperFrames {
+            remove_npx(home);
         }
         let mine: Vec<Skill> = ours(home, &n).collect();
         for (name, _) in n["skills"].as_object().into_iter().flatten() {
@@ -563,8 +587,38 @@ pub(crate) fn variables(
     Ok(v)
 }
 
-/// The Blender server and all that uv gets for it. Commands in the sandbox may change uv's usual places,
-/// such as `~/.cache/uv`, and this server runs outside.
+/// Puts our `npx` first for a command in the sandbox, if it was set up.
+pub(crate) fn own_npx(home: &Home, c: &mut Command) {
+    let ours = home.path(NPX);
+    if !ours.join("npx").is_file() {
+        return;
+    }
+    let set = c.get_envs().find(|(k, _)| *k == "PATH").map(|(_, v)| v.map(Into::into));
+    let path = set.unwrap_or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+    if let Ok(all) = std::env::join_paths([ours].into_iter().chain(std::env::split_paths(&path))) {
+        c.env("PATH", all);
+    }
+}
+
+fn write_npx(home: &Home) -> Result<()> {
+    let at = home.path(NPX).join("npx");
+    let write = || {
+        fs::create_dir_all(home.path(NPX))?;
+        fs::write(&at, NPX_SCRIPT)?;
+        #[cfg(unix)]
+        fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        std::io::Result::Ok(())
+    };
+    write().map_err(|e| format!("could not write {}: {e}", at.display()))
+}
+
+fn remove_npx(home: &Home) {
+    let _ = fs::remove_dir_all(home.path(NPX));
+    let _ = fs::remove_dir(home.path(FOLDER));
+}
+
+/// The Blender server and all that uv gets for it. uv's usual places, such as `~/.cache/uv`, are open to
+/// anything that runs as the user, were open to the sandbox before 0.11.1, and this server runs outside.
 fn own_folder(home: &Home) -> PathBuf {
     let home = std::path::absolute(&home.0).unwrap_or_else(|_| home.0.clone());
     home.join(FOLDER).join(SERVER)
@@ -1051,6 +1105,25 @@ for line in sys.stdin:
         // Its program stays at the version that was agreed to.
         assert!(env(false).contains(&("HYPERFRAMES_STANDALONE_CLI_VERSION", "0.10.81")));
         assert_eq!(env(true).len(), env(false).len() + 1);
+        // Its launcher takes npm's settings away. In the sandbox the cache is still the right one, also when
+        // the program starts the launcher again, and the next `npx` in the list does the work.
+        b.program(
+            "npx",
+            "#!/bin/sh\necho \"$npm_config_cache $*\"\n[ $1 = 1 ] || env -u npm_config_cache npx 1\n",
+        );
+        let npx = |line: &str, own: bool| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", line]).env("XDG_CACHE_HOME", "/box").env_remove("npm_config_cache");
+            c.env("PATH", format!("{}:/usr/bin:/bin", b.0.join("bin").display()));
+            if own {
+                own_npx(&b.1, &mut c);
+            }
+            String::from_utf8(c.output().unwrap().stdout).unwrap()
+        };
+        let launch = "npm_config_cache=/x; export npm_config_cache; env -u npm_config_cache npx 'a  b'";
+        assert_eq!(npx(launch, true), "/box/npm a  b\n/box/npm 1\n");
+        assert_eq!(npx(launch, false), " a  b\n 1\n");
+        assert_eq!(npx("npm_config_cache=/mine npx 1", true), "/mine 1\n");
         // What the user set wins, but for the version.
         let mine = variables(&b.1, true, |k| k != "HYPERFRAMES_SKIP_SKILLS").unwrap();
         let left: Vec<&str> = mine.iter().map(|v| v.0).collect();
@@ -1167,9 +1240,12 @@ for line in sys.stdin:
 
         // The real list has the project and all that the sandbox may write.
         let all = places(&b.0.join("app"));
-        for p in [b.0.join("app"), user_home().join(".cache"), std::env::temp_dir()] {
+        let own = [b.0.join("app"), std::env::temp_dir()];
+        for p in own.into_iter().chain(crate::caches::writable()) {
             assert!(all.open.contains(&real(&p)), "{p:?} {:?}", all.open);
         }
+        // Since the sandbox has a cache of its own, the user's is as good as any other place.
+        assert!(!all.open.contains(&real(&user_home().join(".cache"))));
     }
 
     #[test]

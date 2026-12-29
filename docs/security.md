@@ -34,7 +34,7 @@ Use *Ask* mode or a separate user account for projects you do not trust.
 
 ## Package caches
 
-Package managers keep what they download, and run it again later. A command in the sandbox can read your caches, but it keeps its own downloads in `~/.cache/touchdown/box`. This covers npm, uv, pip, Homebrew, Deno and tools that follow `XDG_CACHE_HOME`. A cache folder that you set for your own terminal does not count there. Nothing changes outside the sandbox.
+Package managers keep what they download, and run it again later. A command in the sandbox can read your caches, but it keeps its own downloads in `~/.cache/touchdown/box`. This covers npm, uv, pip, Homebrew, Deno, HyperFrames and tools that follow `XDG_CACHE_HOME`. A cache folder that you set for your own terminal does not count there. Nothing changes outside the sandbox.
 
 - **The first time, a package is downloaded again**, although you may have it already. This needs the internet, so an install that found everything in your own cache before can ask for it once.
 - **It takes space**, up to as much as your own caches if the agent installs the same packages. `du -sh ~/.cache/touchdown/box` shows how much. You can delete the folder whenever no agent is working: `rm -rf ~/.cache/touchdown/box`. Your own caches stay as they are.
