@@ -2,7 +2,7 @@
 
 use ignore::WalkBuilder;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The command that tells whether the project works, if one can be recognised.
 pub fn check_command(root: &Path) -> Option<String> {
@@ -259,9 +259,10 @@ fn package_tool(root: &Path) -> &'static str {
         .map_or("npm", |x| x.1)
 }
 
-fn just_target(root: &Path, target: &str) -> bool {
-    // `just` accepts `justfile` or `.justfile` with any capitalization, and refuses when more than one exists.
-    let Ok(entries) = fs::read_dir(root) else { return false };
+/// The file `just` reads in this folder. It accepts `justfile` or `.justfile` with any capitalization, and
+/// refuses when more than one exists.
+pub fn just_file(root: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(root).ok()?;
     let mut found = entries.flatten().filter_map(|e| {
         let name = e.file_name();
         let s = name.to_str()?;
@@ -269,11 +270,12 @@ fn just_target(root: &Path, target: &str) -> bool {
         let path = e.path();
         (is_just && path.is_file()).then_some(path)
     });
-    let Some(path) = found.next() else { return false };
-    if found.next().is_some() {
-        return false;
-    }
-    fs::read_to_string(path).is_ok_and(|text| {
+    let path = found.next()?;
+    found.next().is_none().then_some(path)
+}
+
+fn just_target(root: &Path, target: &str) -> bool {
+    just_file(root).and_then(|f| fs::read_to_string(f).ok()).is_some_and(|text| {
         text.lines().any(|line| {
             // Recipes start at column zero. An optional @ suppresses command echo.
             let line = line.strip_prefix('@').unwrap_or(line);

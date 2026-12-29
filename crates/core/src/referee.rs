@@ -1285,8 +1285,27 @@ fn steps_after(line: &str, root: &Path) -> bool {
             || has("pnpm") && (has("-r") || has("--recursive")) && !has("--no-bail")
             || has("lerna") && !has("--no-bail")
             || has("turbo") && !has("--continue")
+            // What is left of these are steps that were not found, or are in a Taskfile, which is not read
+            // here. There may be several.
+            || matches!(s.split_whitespace().next(), Some("task" | "just" | "make" | "gmake"))
     };
-    all.len() > 1 || all.iter().any(stops)
+    all.len() > 1 || all.iter().any(stops) || set_to_stop(root)
+}
+
+/// Whether RSpec or PHPUnit is set to stop at the first failure in the files of the project.
+fn set_to_stop(root: &Path) -> bool {
+    static RSPEC: OnceLock<Regex> = OnceLock::new();
+    static HELPER: OnceLock<Regex> = OnceLock::new();
+    static PHPUNIT: OnceLock<Regex> = OnceLock::new();
+    let is = |file: &str, re: &'static OnceLock<Regex>, pattern: &str| {
+        let re = re.get_or_init(|| Regex::new(pattern).expect("built-in pattern"));
+        fs::read_to_string(root.join(file)).is_ok_and(|t| re.is_match(&t))
+    };
+    let helper = r"(?m)^[^#\n]*\bfail_fast\s*=\s*(true|\d)";
+    let phpunit = r#"\bstopOn(Failure|Error|Defect)\s*=\s*["']true"#;
+    is(".rspec", &RSPEC, r"(?m)^[^#\n]*--fail-fast")
+        || ["spec/spec_helper.rb", "spec/rails_helper.rb"].iter().any(|f| is(f, &HELPER, helper))
+        || ["phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml"].iter().any(|f| is(f, &PHPUNIT, phpunit))
 }
 
 /// The steps of a command that can run tests. Follows the scripts of package.json and the recipes of a
@@ -1363,7 +1382,8 @@ fn steps(line: &str, root: &Path, deep: usize) -> Vec<String> {
             ["make" | "$(MAKE)" | "gmake", name] => {
                 recipe(root, &["Makefile", "makefile", "GNUmakefile"], "make", name)
             }
-            ["just", name] => recipe(root, &["justfile"], "just", name),
+            ["just", name] => touchdown_brain::just_file(root)
+                .and_then(|f| recipe(root, &[f.file_name()?.to_str()?], "just", name)),
             _ => None,
         };
         let first = words.first().map_or("", |w| w.rsplit('/').next().unwrap_or(w));
@@ -2620,6 +2640,24 @@ mod tests {
         }
         assert!(stops("", "dotnet test a && dotnet test b"));
         assert!(!stops("", "cmake --build build && ctest --test-dir build --output-on-failure"));
+        assert!(stops("", "task test"));
+        assert!(!stops("", "pytest task"));
+        fs::create_dir_all(root.join("spec")).unwrap();
+        for (file, no, yes) in [
+            (".rspec", "--color\n--no-fail-fast\n", "--color\n--fail-fast\n"),
+            ("spec/spec_helper.rb", "# c.fail_fast = true\nc.fail_fast = false\n", "  c.fail_fast = 3\n"),
+            (
+                "phpunit.xml",
+                "<phpunit stopOnFailure=\"false\">",
+                "<phpunit colors=\"true\"\n stopOnFailure=\"true\">",
+            ),
+        ] {
+            for (text, want) in [(no, false), (yes, true)] {
+                fs::write(root.join(file), text).unwrap();
+                assert_eq!(steps_after("bundle exec rspec", &root), want, "{file}: {text}");
+            }
+            fs::remove_file(root.join(file)).unwrap();
+        }
         let make = |text: &str| {
             fs::write(root.join("Makefile"), text).unwrap();
             steps_after("make test", &root)
@@ -2627,6 +2665,16 @@ mod tests {
         assert!(!make("X := 1\ntest: build\n\t@pytest -q\nbuild:\n\tmkdir -p out\n"));
         assert!(make("test: unit\n\tpytest slow\nunit:\n\tpytest fast\n"));
         assert!(!make("a: b\nb: a\ntest: a\n\tpytest\n"));
+        assert!(make("include more.mk\n"), "the steps are somewhere else");
+        for name in ["justfile", "Justfile", ".justfile"] {
+            let just = |text: &str| {
+                fs::write(root.join(name), text).unwrap();
+                steps_after("just test", &root)
+            };
+            assert!(!just("test:\n    pytest\n"), "{name}");
+            assert!(just("test:\n    pytest a\n    pytest b\n"), "{name}");
+            fs::remove_file(root.join(name)).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -221,6 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_does_not_cover_what_another_part_writes_or_reads() {
+        let r = rules(&["npm install"], &[], &[]);
+        for l in [
+            "echo x > ~/.zshrc",
+            "echo x >~/.zshrc",
+            "echo x > $HOME/.zshrc",
+            "echo x > /etc/hosts",
+            "cat a > ../other/file",
+            "cat ~/.ssh/id_rsa",
+            "rm -rf $DIR",
+            "tee '&' ~/x",
+        ] {
+            let line = format!("npm install && {l}");
+            assert_eq!(r.command(&line, Path::new("/work/app")), Decision::None, "{line}");
+        }
+    }
+
+    #[test]
     fn protected_files() {
         let root = Path::new("/work/app");
         let p: Vec<String> = ["migrations/", "*.lock", "src/gen/api.ts"].map(String::from).into();

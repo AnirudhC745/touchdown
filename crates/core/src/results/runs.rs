@@ -322,6 +322,8 @@ fn phpunit(lines: &[&str]) -> Option<Runs> {
     let footer = re!(r"^(?:FAILURES!|ERRORS!|WARNINGS!|OK, but .+!)$");
     let numbered = re!(r"^(\d+)\) (\S.*)$");
     let test_name = re!(r"^(?:[\w\\]+::\S+(?: with data set .+)?|\S+\.phpt)$");
+    // After the number or the name of a data set comes the data, which can be another one each time.
+    let data = re!(r#"^(.+? with data set (?:#\d+|"[^"]*"))(?: .*)?$"#);
     let mut expect: Option<(u32, u32)> = None;
     let mut boundary = false;
     for &l in lines {
@@ -344,6 +346,7 @@ fn phpunit(lines: &[&str]) -> Option<Runs> {
                 let n: u32 = c[1].parse().unwrap_or(0);
                 let rest = c[2].trim();
                 if test_name.is_match(rest) {
+                    let rest = data.captures(rest).map_or(rest, |c| c.get(1).map_or(rest, |m| m.as_str()));
                     if n == next && next <= max {
                         out.failed.push(rest.to_string());
                         expect = Some((next + 1, max));
@@ -365,22 +368,29 @@ fn rspec(lines: &[&str]) -> Option<Runs> {
     let [ran, failures, skipped, outside] = total(sum, lines)?;
     let passed = failures.checked_add(skipped).and_then(|n| ran.checked_sub(n))?;
     let broken = failures.saturating_add(outside);
-    let item = re!(r#"^rspec (?:'[^']+'|"[^"]+"|\S+(?:\\ \S+)*) # (\S.*)$"#);
-    let mut failed = vec![];
+    let item = re!(r#"^rspec ('[^']+'|"[^"]+"|\S+(?:\\ \S+)*) # (\S.*)$"#);
+    // Two files can describe the same thing in the same words. The line in the file moves too easily.
+    let file = re!(r"^.*?\.rb");
+    let (mut failed, mut places) = (vec![], vec![]);
     let (mut in_failed, mut listed) = (false, false);
     for &l in lines {
         if l == "Failed examples:" {
             (in_failed, listed) = (true, false);
         } else if in_failed {
             if let Some(c) = item.captures(l) {
-                failed.push(c[1].trim_end().to_string());
+                failed.push(c[2].trim_end().to_string());
+                let at = c[1].trim_matches(['\'', '"']);
+                let at = file.find(at).map_or(at, |f| f.as_str()).to_string();
+                if !places.contains(&at) {
+                    places.push(at);
+                }
                 listed = true;
             } else if !(l.is_empty() && !listed) {
                 in_failed = false;
             }
         }
     }
-    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+    Some(Runs { passed, skipped, broken, failed, places })
 }
 
 /// Headings of Jest that are about no single test.
@@ -903,6 +913,15 @@ Tests: 9, Assertions: 12, Errors: 1, Failures: 2, Risky: 1, Skipped: 1, Incomple
         reads(text, 4, 3, 2, &names);
         all_or_none(text, "2) App\\Tests\\CartTest::testRemovesAnItem with data set #0\n");
 
+        let set = |s: &str| {
+            let head = "There was 1 failure:\n\n1) CartTest::testPays with data set ";
+            let c =
+                read(false, &format!("{head}{s}\nNo.\n\nFAILURES!\nTests: 5, Assertions: 7, Failures: 1.\n"));
+            c.failed.join("|")
+        };
+        assert_eq!(set("#0 (1735460000)"), "CartTest::testPays with data set #0");
+        assert_eq!(set("\"two (2) items\" ('a', 2)"), "CartTest::testPays with data set \"two (2) items\"");
+
         // All passing.
         let ok = read(true, "PHPUnit 11.5.0\n\nOK (5 tests, 7 assertions)\n");
         assert_eq!((ok.failed.len(), numbers(&ok)), (0, [Some(5), None, Some(0)]));
@@ -949,7 +968,7 @@ rspec './spec/cart_spec.rb[1:2:1]' # Cart removes an item
 rspec ./spec/ignored_spec.rb:9 # Outside the failed list
 ";
         let names = ["Cart adds an item", "Cart removes an item"];
-        reads(text, 6, 2, 1, &names);
+        assert_eq!(reads(text, 6, 2, 1, &names).places, ["./spec/cart_spec.rb"]);
         all_or_none(text, "rspec './spec/cart_spec.rb[1:2:1]' # Cart removes an item\n");
 
         // All passing.

@@ -1,7 +1,7 @@
 //! `touchdown ref --last 20`: the verdict for each of the last commits, and what they add up to.
 //!
 //! Every commit is tested in a clean copy and compared with the one before it. It counts as a break only if a
-//! test that this commit did not touch passed before it and fails with it, each seen twice. Whatever can have
+//! test that this commit did not touch passed before it and fails with it, each seen at least three times. Whatever can have
 //! another reason than the code, such as other packages, is no call.
 
 use super::*;
@@ -181,6 +181,7 @@ pub fn season(
         r.subject = clean.clean(&r.subject);
         rows.push(r);
     }
+    rows.iter_mut().for_each(|r| s.take_back(r));
     for i in (0..count).filter(|i| rows[*i].call == Call::NoGood).collect::<Vec<_>>() {
         let Ok(broke) = &played[i] else { continue };
         let good = |k: &usize| {
@@ -522,35 +523,77 @@ impl Season<'_> {
                 _ => {}
             }
         }
-        // It looks like a break. Both commits have to say the same once more, each in a new copy.
+        // It looks like a break. Both commits have to say the same again, each time in a new copy.
         self.game.ui.event(Event::Notice(format!(
             "{} seems to break something. Testing it again.",
             self.all[i].short
         )));
         let (state, dir) = self.copy(&old_id)?;
+        let began = Instant::now();
         let old = self.game.in_copy(&self.place, &dir, &line)?;
-        let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
-        self.flaky.extend(old.counts.flaky.iter().cloned());
-        if old.check.ok != before.check.ok || set(&old) != set(before) {
-            // What the sandbox does not allow can fail in another way each time.
-            if let Some(why) = outside(&old.check.text).or(outside(&before.check.text)) {
-                return Err(format!("{why}."));
-            }
-            self.flaky.extend(set(&old).symmetric_difference(&set(before)).cloned());
-            return Err(format!("But the tests of {short} are flaky: they gave two answers."));
-        }
+        // A test that fails every other time gets through two rounds by chance once in 64 times, and through
+        // three once in 256 times.
+        let rounds = if began.elapsed().as_secs() < 20 { 3 } else { 2 };
+        self.same_as_before(&old, before, &short)?;
         let b = self.game.compare(&self.place, &dir, &line, &point, &state, now, &old)?;
         let b = self.game.with_limits(&line, now, &old, b);
         let b = self.game.with_extras(&line, None, now, &old, b);
         let broken = self.broken(now, &old, b, &changes, &short, &dir)?;
-        let (_, dir) = self.copy(&id)?;
-        let again = self.game.in_copy(&self.place, &dir, &line)?;
-        let same = broken.1.iter().all(|t| again.check.failed.contains(t));
-        if again.check.ok || !again.ended() || !same {
-            self.flaky.extend(broken.1);
-            return Err("But not every time, so they are flaky.".into());
+        for round in 0..rounds {
+            let (_, dir) = self.copy(&id)?;
+            let again = self.game.in_copy(&self.place, &dir, &line)?;
+            let same = broken.1.iter().all(|t| again.check.failed.contains(t));
+            if again.check.ok || !again.ended() || !same {
+                if again.ended() {
+                    let passed = broken.1.into_iter().filter(|t| !again.check.failed.contains(t));
+                    self.flaky.extend(passed);
+                }
+                return Err("But not every time, so they are flaky.".into());
+            }
+            if round > 0 {
+                let (_, dir) = self.copy(&old_id)?;
+                let old = self.game.in_copy(&self.place, &dir, &line)?;
+                self.same_as_before(&old, before, &short)?;
+            }
         }
         Ok((Call::NoGood, broken.0, broken.1))
+    }
+
+    /// Whether the commit before gave the same answer in another run. An error says why that counts for nothing.
+    fn same_as_before(&mut self, old: &Run, before: &Run, short: &str) -> Result<()> {
+        self.flaky.extend(old.counts.flaky.iter().cloned());
+        let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
+        if old.check.ok == before.check.ok && set(old) == set(before) {
+            return Ok(());
+        }
+        // What the sandbox does not allow can fail in another way each time.
+        if let Some(why) = outside(&old.check.text).or(outside(&before.check.text)) {
+            return Err(format!("{why}."));
+        }
+        self.flaky.extend(set(old).symmetric_difference(&set(before)).cloned());
+        Err(format!("But the tests of {short} are flaky: they gave two answers."))
+    }
+
+    /// Takes back the blame for tests that turned out to be flaky only at a commit that was looked at later.
+    fn take_back(&self, r: &mut Row) {
+        let steady: Vec<String> = r.failed.iter().filter(|t| !self.flaky.contains(*t)).cloned().collect();
+        if r.call != Call::NoGood || steady.len() == r.failed.len() {
+            return;
+        }
+        if steady.is_empty() {
+            r.call = Call::NoCall;
+            r.reason = format!(
+                "{} But at another of these commits that changed from one run to the next, so it says nothing.",
+                fails(&r.failed)
+            );
+            return;
+        }
+        let rest = r.reason.split_once(" that ").map_or("passed before.", |x| x.1);
+        r.reason = match steady.len() {
+            1 => format!("1 test fails that {rest}"),
+            n => format!("{n} tests fail that {rest}"),
+        };
+        r.failed = steady;
     }
 
     /// What this commit surely broke.
