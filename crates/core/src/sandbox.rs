@@ -110,6 +110,8 @@ impl Limits {
         let own = Home::default_path();
         let mut hide = own_secrets(&own);
         hide.push(root.join(".brain/sessions"));
+        // Programs in there run outside the sandbox. The settings folder can be in a place that is writable.
+        protect.push(own.path(crate::apps::FOLDER));
         Limits { write, protect, hide, read_only_these: None, open: skills_of(&own), network }
     }
 }
@@ -117,7 +119,8 @@ impl Limits {
 /// The user's skills bring programs that have to run in the sandbox, but they lie beside our keys. A folder
 /// that is a link to somewhere else opens nothing.
 fn skills_of(home: &Home) -> Vec<PathBuf> {
-    Some(real(&home.path("skills"))).filter(|s| s.starts_with(real(&home.0))).into_iter().collect()
+    let skills = real(&home.path("skills"));
+    if skills == real(&home.0).join("skills") { vec![skills] } else { vec![] }
 }
 
 /// Our own files with keys. The settings folder can be somewhere else than usual.
@@ -226,14 +229,19 @@ fn advice_for(top: &Path, linux: bool) -> String {
 
 /// A command that runs `argv` inside the limits, or `None` if this system has no sandbox.
 pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
+    wrap_with(argv, limits, &secret_folders(&user_home()))
+}
+
+/// `secret` are the private folders. What `limits` opens in them is readable, but not what it hides.
+fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Command> {
     crate::caches::prepare(&limits.write);
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
-        c.arg("-p").arg(mac_profile(limits)).args(argv);
+        c.arg("-p").arg(mac_profile(limits, secret)).args(argv);
         c
     } else if cfg!(target_os = "linux") {
         let mut c = Command::new(bwrap(Path::new("/"))?);
-        c.args(linux_args(limits)).args(argv);
+        c.args(linux_args(limits, secret)).args(argv);
         c
     } else {
         return None;
@@ -254,7 +262,7 @@ fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf
     above
 }
 
-fn mac_profile(l: &Limits) -> String {
+fn mac_profile(l: &Limits, secret: &[PathBuf]) -> String {
     let home = real(&user_home());
     let q =
         |p: &Path| format!("\"{}\"", real(p).to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
@@ -281,11 +289,17 @@ fn mac_profile(l: &Limits) -> String {
         ok.extend(TOOLCHAINS.iter().map(|t| home.join(t)));
         s += &format!("(deny file-read-data {})\n(allow file-read-data {})\n", sub(&home), subs(&ok));
     }
-    let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
-    s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
+    // The last rule counts.
+    if !secret.is_empty() {
+        s += &format!("(deny file-read-data file-write* {})\n", subs(secret));
+    }
     if !l.open.is_empty() {
         s += &format!("(allow file-read-data {})\n", subs(&l.open));
     }
+    if !l.hide.is_empty() {
+        s += &format!("(deny file-read-data file-write* {})\n", subs(&l.hide));
+    }
+    let secret: Vec<PathBuf> = secret.iter().chain(&l.hide).cloned().collect();
     // The rules go by path, so the folders above a closed place keep their names.
     let above = folders_above(secret.iter().chain(&l.protect), &l.write);
     if !above.is_empty() {
@@ -317,7 +331,7 @@ fn mac_profile(l: &Limits) -> String {
     s
 }
 
-fn linux_args(l: &Limits) -> Vec<String> {
+fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
     let home = user_home();
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let mut a: Vec<String> = [
@@ -353,9 +367,8 @@ fn linux_args(l: &Limits) -> Vec<String> {
     }
     // A folder above a closed place could be renamed, and the next command would find the place open under its
     // new name. A mount cannot be renamed. This comes first, because it covers what is mounted below it.
-    let closed: Vec<PathBuf> =
-        secret_folders(&home).into_iter().chain(l.hide.iter().map(|p| real(p))).collect();
-    let existing: Vec<&PathBuf> = closed.iter().filter(|p| p.exists()).collect();
+    let hidden: Vec<PathBuf> = l.hide.iter().map(|p| real(p)).collect();
+    let existing: Vec<&PathBuf> = secret.iter().chain(&hidden).filter(|p| p.exists()).collect();
     for p in folders_above(existing.into_iter(), &l.write) {
         a.extend(["--bind".into(), s(&p), s(&p)]);
     }
@@ -365,20 +378,26 @@ fn linux_args(l: &Limits) -> Vec<String> {
     // `/var/run` is often a link, and a mount through a link fails.
     let mut doors: Vec<PathBuf> = DOORS.iter().filter_map(|d| Path::new(d).canonicalize().ok()).collect();
     doors.dedup();
-    for p in closed.into_iter().chain(doors) {
-        hide(&mut a, &p);
-    }
+    secret.iter().for_each(|p| hide(&mut a, p));
+    // The last mount counts.
     for p in l.open.iter().filter(|p| p.exists()) {
         a.extend(["--ro-bind".into(), s(p), s(p)]);
     }
+    hidden.iter().chain(&doors).for_each(|p| hide(&mut a, p));
     // The project comes first in the list. Its parts may have `.env` files of their own.
-    for (i, root) in l.write.iter().enumerate() {
-        let deep = if i == 0 { 5 } else { 1 };
+    let deep = |i| if i == 0 { Some(5) } else { Some(1) };
+    let places = l.write.iter().enumerate().map(|(i, p)| (p, deep(i), false));
+    // Skills are small, so all of them is looked at.
+    for (root, deep, whole) in places.chain(l.open.iter().map(|p| (p, None, true))) {
         let walk = ignore::WalkBuilder::new(root)
             .standard_filters(false)
-            .max_depth(Some(deep))
-            .filter_entry(|e| {
-                !matches!(e.file_name().to_str(), Some(".git" | "node_modules" | "target" | ".venv" | "venv"))
+            .max_depth(deep)
+            .filter_entry(move |e| {
+                whole
+                    || !matches!(
+                        e.file_name().to_str(),
+                        Some(".git" | "node_modules" | "target" | ".venv" | "venv")
+                    )
             })
             .build();
         for e in walk.flatten().filter(|e| e.depth() > 0) {
@@ -425,30 +444,79 @@ mod tests {
     fn skills_can_run_their_programs_and_the_rest_of_our_folder_is_closed() {
         let dir = std::env::temp_dir().join(format!("td-open-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
         let home = Home(dir.join("own"));
-        for f in ["own/skills/a/run.sh", "own/keys.toml", "own/skills/a/.env", "other/key"] {
+        let deep = "own/skills/a/1/2/3/4/5/6/.env.local";
+        let chat = "own/skills/a/.brain/sessions/x";
+        for f in ["own/skills/a/run.sh", "own/keys.toml", "own/skills/a/.env", deep, chat, "other/key"] {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "echo needle").unwrap();
         }
         // A link in the skills folder leads nowhere new.
         std::os::unix::fs::symlink(dir.join("own/keys.toml"), dir.join("own/skills/a/link")).unwrap();
+        // The project can be a skill itself.
+        let limits = Limits {
+            open: skills_of(&home),
+            hide: vec![dir.join("own/skills/a/.brain/sessions")],
+            ..Default::default()
+        };
+        assert_eq!(limits.open, [dir.join("own/skills")]);
+        let secret = [home.0.clone()];
         if available() {
-            let limits = Limits { hide: vec![home.0.clone()], open: skills_of(&home), ..Default::default() };
             let run = |f: &str| {
                 let argv = ["sh".to_string(), dir.join(f).to_string_lossy().into_owned()];
-                let o = wrap(&argv, &limits).unwrap().output().unwrap();
+                let o = wrap_with(&argv, &limits, &secret).unwrap().output().unwrap();
                 String::from_utf8_lossy(&o.stdout).contains("needle")
             };
             assert!(run("own/skills/a/run.sh"));
-            assert!(!run("own/keys.toml") && !run("own/skills/a/link"));
+            for f in ["own/keys.toml", "own/skills/a/link", "own/skills/a/.env", deep, chat] {
+                assert!(!run(f), "{f}");
+            }
             let argv = ["touch".to_string(), dir.join("own/skills/a/new").to_string_lossy().into_owned()];
+            assert!(!wrap_with(&argv, &limits, &secret).unwrap().output().unwrap().status.success());
+        }
+        // The same on Linux, where the last mount counts, as far as it can be seen on any computer.
+        let args = linux_args(&limits, &secret);
+        let at = |how: &str, f: &str| {
+            let f = dir.join(f).to_string_lossy().into_owned();
+            args.windows(2).position(|w| w[0] == how && w[1] == f)
+        };
+        let open = at("--ro-bind", "own/skills").unwrap();
+        assert!(at("--tmpfs", "own").unwrap() < open);
+        assert!(at("--tmpfs", "own/skills/a/.brain/sessions").unwrap() > open);
+        for f in ["own/skills/a/.env", deep] {
+            assert!(at("/dev/null", f).unwrap() > open, "{f}");
+        }
+
+        // A link to somewhere else, to the folder with the keys, or to another part of it opens nothing.
+        for to in ["other", "own", "own/more"] {
+            let _ = std::fs::remove_dir_all(dir.join("own/skills"));
+            let _ = std::fs::remove_file(dir.join("own/skills"));
+            std::fs::create_dir_all(dir.join(to)).unwrap();
+            std::os::unix::fs::symlink(dir.join(to), dir.join("own/skills")).unwrap();
+            assert!(skills_of(&home).is_empty(), "{to}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn programs_of_connections_cannot_be_changed_from_inside() {
+        let root = std::env::temp_dir();
+        let limits = Limits::project(&root, false, false);
+        let home = Home::default_path();
+        assert!(limits.protect.contains(&home.path(crate::apps::FOLDER)));
+        // Also when the whole settings folder is in a place that commands may write.
+        let d = root.join(format!("td-protect-{}", std::process::id()));
+        let uv = d.join("own").join(crate::apps::FOLDER).join("blender/uv");
+        std::fs::create_dir_all(&uv).unwrap();
+        if available() {
+            let folder = d.join("own").join(crate::apps::FOLDER);
+            let limits = Limits { write: vec![d.clone()], protect: vec![folder], ..Default::default() };
+            let argv = ["touch".to_string(), uv.join("x").to_string_lossy().into_owned()];
             assert!(!wrap(&argv, &limits).unwrap().output().unwrap().status.success());
         }
-        // The whole folder is a link to somewhere else.
-        std::fs::remove_dir_all(dir.join("own/skills")).unwrap();
-        std::os::unix::fs::symlink(dir.join("other"), dir.join("own/skills")).unwrap();
-        assert!(skills_of(&home).is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -583,7 +651,7 @@ mod tests {
         std::os::unix::fs::symlink(d.join("env"), d.join("copy/.env")).unwrap();
         std::os::unix::fs::symlink(&d, d.join("copy/.env-all")).unwrap();
         let limits = Limits { write: vec![d.join("copy")], ..Default::default() };
-        let args = linux_args(&limits);
+        let args = linux_args(&limits, &[]);
         let named = |p: &Path| args.iter().any(|a| Path::new(a) == p);
         assert!(named(&d.join("env")) && !named(&d.join("copy/.env")), "{args:?}");
         // A link to a folder around the project would close the project.

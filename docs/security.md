@@ -23,7 +23,7 @@
 - Tool servers (MCP) and your own hooks run outside the sandbox. The one that `/apps` sets up for Blender lets the agent run code in Blender, which can do anything that you can. A project's hooks run inside it, and only after you accept them. A tool that its server calls "read only" is reviewed like any other.
 - A command that your own `allow` rule covers runs without asking you.
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
-- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Touchdown asks before it adds one, but cannot judge whether it is a good one.
+- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Commands in the sandbox can read all files in `~/.config/touchdown/skills`, but not `.env` files, and cannot change them. So keep no keys there. Touchdown asks before it adds one, but cannot judge whether it is a good one.
 - Undo does not cover files that git ignores, such as a local database, a project inside the project, folders such as `node_modules`, `dist` and `build`, or anything outside the project.
 - Git itself can run your project's hooks, for example those of husky, when the agent commits. They run in the sandbox, but with access to `.git`.
 - Keys in `~/.npmrc` can be read inside the sandbox, because npm needs that file.

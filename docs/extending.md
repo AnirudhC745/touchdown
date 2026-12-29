@@ -15,19 +15,21 @@ Three connections are ready to use. Type `/apps`, choose one, read what it sets 
 | `/apps` | the list. Enter sets one up, or removes it if it is there |
 | `/apps add blender` | the same without the list |
 | `/apps remove blender` | takes away exactly what was set up |
-| `touchdown apps` | the same without opening the app. In scripts, `-y` agrees |
+| `touchdown apps` | the same without opening the app. In scripts, `-y` agrees. The agent is refused, because only you can agree |
 
 Blender, HyperFrames and ffmpeg are other people's projects. We are not partners with them, and nothing of theirs is part of Touchdown. Touchdown does not install programs. If one is missing, it says which and where to get it, and changes nothing.
 
-**Blender.** The tool server runs outside the sandbox. The code that the agent sends to Blender can read, change and delete your files and use the internet, so save your work first and look at what you approve. The connection turns on the server's own check of that code. It is a help, not a sandbox. While Blender listens, any program on your computer can send it code. Two steps are left to you, once: run `uvx mcp-for-blender@2.7.1 install-addon` in a terminal, then turn on "MCP for Blender" in Blender under Edit > Preferences > Add-ons.
+**Blender.** The tool server runs outside the sandbox. It starts when you agree, and then with every start of Touchdown. The code that the agent sends to Blender can read, change and delete your files and use the internet, so save your work first and look at what you approve. The connection turns on the server's own check of that code. It is a help, not a sandbox. While Blender listens, any program on your computer can send it code. Two steps are left to you, once: run `sh ~/.config/touchdown/apps/blender/install-addon` in a terminal, then turn on "MCP for Blender" in Blender under Edit > Preferences > Add-ons.
+
+The server, the packages it needs and a Python of its own are kept in `~/.config/touchdown/apps/blender`, and removing the connection removes that folder. The usual place of uv, `~/.cache/uv`, is not used: commands in the sandbox may write there, and could change what later runs outside. For the same reason Touchdown does not use a `uvx`, Node.js, git or ffmpeg from your project, from a Python environment, or from another place that the sandbox lets commands write.
 
 **HyperFrames.** Its six main skills are copied to your own. They tell the agent to run HyperFrames' own program, which npm downloads at the first use, together with a browser without a window. Its skills may offer you a HeyGen account and media that HeyGen charges for. You can say no.
 
-**Versions.** `mcp-for-blender` is held at 2.7.1 and HyperFrames at 0.10.81, both the skills and the program. The other packages that these two download are not held at a version. Neither is the browser. The agent can still ask HyperFrames for a newer version of its program, as its skills tell it to for older projects. The usage reports of both are turned off.
+**Versions.** `mcp-for-blender` is held at 2.7.1 and HyperFrames at 0.10.81, both the skills and the program. The other packages that these two download are not held at a version. Neither is the browser. The agent can still ask HyperFrames for a newer version of its program, as its skills tell it to for older projects. The usage reports of both are turned off, unless you set `HYPERFRAMES_NO_TELEMETRY` yourself. For HyperFrames all this counts for the commands of the agent. What you type yourself, after `!` or in your own terminal, runs without these settings, so `npx hyperframes` there takes the version and the settings that you choose.
 
 **Pictures, clips, speech and music** come from Touchdown's own [media models](models.md#media). They need a TensorFactory key and cost money, and you are asked as usual. Without a key the three connections work, but the agent cannot make media or turn speech into text.
 
-The Blender server is an entry in `~/.config/touchdown/mcp.json`. Your other entries stay as they are, and a file that Touchdown cannot read is left alone. If you already have a server or skill of the same name, nothing is changed. What you change after setting up is yours and is not removed.
+The Blender server is an entry in `~/.config/touchdown/mcp.json`. Your other entries stay as they are, and a file that Touchdown cannot read is left alone. If you already have a server or a skill of the same name, or anything else in that skill's folder, nothing is changed. What you change after setting up is yours and is not removed.
 
 ## Skills
 

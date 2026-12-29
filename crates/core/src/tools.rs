@@ -107,6 +107,8 @@ pub struct Tools {
     /// Tests that failed twice in this turn, so a third look is a waste of time.
     pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
+    /// The user knows that the notes about connections cannot be read.
+    told: AtomicBool,
     pub hooks: Hooks,
     /// In a helper: the user's own words to the agent that started it.
     pub lead: Option<String>,
@@ -462,6 +464,7 @@ impl Tools {
             runs: Mutex::new(runs),
             confirmed: Default::default(),
             refused: Default::default(),
+            told: Default::default(),
             hooks: s.hooks,
             rules: s.rules,
             protected,
@@ -1563,7 +1566,13 @@ impl Tools {
             }
         }
         cmd.envs(QUIET).envs([("CI", "1"), ("PYTHONDONTWRITEBYTECODE", "1")]);
-        cmd.envs(crate::apps::variables(self.router.home(), how.boxed));
+        match crate::apps::variables(self.router.home(), how.boxed, |k| std::env::var_os(k).is_some()) {
+            Ok(v) => drop(cmd.envs(v)),
+            Err(e) if !self.told.swap(true, Ordering::Relaxed) => self.ui.event(Event::Notice(format!(
+                "If you set up HyperFrames with /apps, it is not held at its version now. {e}"
+            ))),
+            Err(_) => {}
+        }
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }

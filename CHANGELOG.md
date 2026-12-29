@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - Blender, HyperFrames and video editing are ready to connect. Type `/apps`, or `touchdown apps` in a terminal, choose one, see what it sets up and what it may do, and agree once. It works in the same conversation, and the same place removes it. Touchdown does not install programs: if one is missing, it says which. Blender, its server and HyperFrames are other people's projects, and we are not partners. See [Blender, HyperFrames and video editing](docs/extending.md#blender-hyperframes-and-video-editing)
-- Skills in `~/.config/touchdown/skills` can run the programs they bring. The sandbox and the fixed rules refused them, because your keys are in the folder above. The keys stay closed
+- Skills in `~/.config/touchdown/skills` can run the programs they bring. The sandbox and the fixed rules refused them, because your keys are in the folder above. The keys stay closed, and so do `.env` files in a skill. This works where there is a sandbox
 
 ## 0.11.1 - 2026-12-29
 

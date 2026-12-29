@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 struct Bed(PathBuf);
@@ -16,7 +16,9 @@ impl Drop for Bed {
 
 impl Bed {
     fn new(name: &str) -> Bed {
-        let dir = std::env::temp_dir().join(format!("td-cli-apps-{name}-{}", std::process::id()));
+        // Not in the temporary folder: programs from there are not used, because the agent can write to it.
+        let dir =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("apps-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         ["bin", "app"].iter().for_each(|d| fs::create_dir_all(dir.join(d)).unwrap());
         Bed(dir)
@@ -29,8 +31,13 @@ impl Bed {
     }
 
     fn run(&self, args: &[&str]) -> (bool, String) {
+        self.run_in(args, &self.0.join("bin"))
+    }
+
+    /// With this folder as `PATH`.
+    fn run_in(&self, args: &[&str], path: &Path) -> (bool, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
-        c.args(args).current_dir(self.0.join("app")).stdin(Stdio::null()).env("PATH", self.0.join("bin"));
+        c.args(args).current_dir(self.0.join("app")).stdin(Stdio::null()).env("PATH", path);
         c.env("HOME", &self.0).env("TOUCHDOWN_HOME", self.0.join("home")).env_remove("TENSORFACTORY_API_KEY");
         let o = c.output().unwrap();
         // Where the lines break depends on nothing that matters here.
@@ -60,6 +67,23 @@ fn sets_up_and_removes_from_the_terminal() {
     assert!(ok && t.contains("Removed Video editing.") && !skill.exists(), "{t}");
     assert!(b.run(&["apps", "remove"]).1.contains("Which one?"));
     assert!(b.run(&["apps", "add", "maya"]).1.contains("There is: blender"));
+}
+
+/// An activated Python environment of the project comes first in `PATH`.
+#[test]
+fn a_program_of_the_project_is_not_used() {
+    let b = Bed::new("venv");
+    let venv = b.0.join("app/.venv/bin");
+    fs::create_dir_all(&venv).unwrap();
+    ["uvx", "ffmpeg", "ffprobe"].iter().for_each(|p| {
+        b.program(p, "#!/bin/sh\ntouch started\n");
+        fs::rename(b.0.join("bin").join(p), venv.join(p)).unwrap();
+    });
+    let (ok, t) = b.run_in(&["apps", "add", "blender", "-y"], &venv);
+    assert!(!ok && t.contains(".venv/bin/uvx is not used") && t.contains("nothing was changed"), "{t}");
+    let (ok, t) = b.run_in(&["apps", "add", "video-editing", "-y"], &venv);
+    assert!(!ok && t.contains("is not used"), "{t}");
+    assert!(!b.0.join("app/started").exists() && !b.0.join("home/apps").exists());
 }
 
 /// The real address is never reached: git is told to look in a folder here.

@@ -255,7 +255,13 @@ fn header_arguments(schema: &Value) -> Option<Vec<(String, String)>> {
 }
 
 impl Server {
-    pub fn start(c: &ServerConfig, root: &Path, home: &Home, timeout: Duration) -> Result<Server> {
+    pub fn start(
+        c: &ServerConfig,
+        root: &Path,
+        home: &Home,
+        timeout: Duration,
+        cancel: &Cancel,
+    ) -> Result<Server> {
         let web = !c.url.is_empty();
         let link = match web {
             false => start_program(c, root)?,
@@ -289,35 +295,34 @@ impl Server {
             new: web,
             version: OnceLock::new(),
         };
-        let cancel = Cancel::default();
         if web {
             // The new version first: a server that does not know it says so at once.
-            match s.request("server/discover", json!({}), timeout, &cancel) {
+            match s.request("server/discover", json!({}), timeout, cancel) {
                 Ok(_) => {}
                 Err(f) if matches!(f.code, -32020 | -32021) => {}
                 Err(f) if f.code == -32022 => {
                     if !f.data["supported"].as_array().is_some_and(|l| l.iter().any(|v| v == NEW)) {
                         s.new = false;
-                        s.hello(timeout, &cancel).map_err(|f| s.why(&f))?;
+                        s.hello(timeout, cancel).map_err(|f| s.why(&f))?;
                     }
                 }
                 Err(f) if matches!(f.status, 0 | 401 | 403 | 500..) => return Err(s.why(&f)),
                 Err(_) => {
                     s.new = false;
-                    s.hello(timeout, &cancel).map_err(|f| s.why(&f))?;
+                    s.hello(timeout, cancel).map_err(|f| s.why(&f))?;
                 }
             }
-        } else if let Err(f) = s.hello(timeout, &cancel) {
+        } else if let Err(f) = s.hello(timeout, cancel) {
             // Almost every program still knows the old greeting, so asking for it first is quicker.
             // One that only speaks the new version refuses it.
             if f.code == 0 {
                 return Err(s.why(&f));
             }
             s.new = true;
-            s.request("server/discover", json!({}), timeout, &cancel).map_err(|f| s.why(&f))?;
+            s.request("server/discover", json!({}), timeout, cancel).map_err(|f| s.why(&f))?;
         }
         // On its own line, because reading fills in the server.
-        let r = s.read_tools(timeout, &cancel);
+        let r = s.read_tools(timeout, cancel);
         r.map_err(|f| s.why(&f))?;
         Ok(s)
     }
@@ -606,7 +611,9 @@ pub fn start_all(list: &[ServerConfig], root: &Path, home: &Home) -> (Vec<Server
     let results: Vec<_> = std::thread::scope(|s| {
         let jobs: Vec<_> = list
             .iter()
-            .map(|c| s.spawn(move || Server::start(c, root, home, Duration::from_secs(20))))
+            .map(|c| {
+                s.spawn(move || Server::start(c, root, home, Duration::from_secs(20), &Cancel::default()))
+            })
             .collect();
         jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("crashed".into()))).collect()
     });

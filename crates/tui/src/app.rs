@@ -270,7 +270,7 @@ pub struct App<W: Write> {
     next_model: worker::Next,
     options: Option<Options>,
     /// Where programs are, for ready-made connections.
-    places: Vec<std::path::PathBuf>,
+    places: Option<apps::Places>,
     /// The start screen; it stays at the top of the conversation.
     opening: Opening,
     cancel: Cancel,
@@ -344,7 +344,7 @@ impl<W: Write> App<W> {
             tx,
             jobs: None,
             next_model: Default::default(),
-            places: touchdown_core::apps::places(),
+            places: None,
             options: Some(options),
             opening: Opening::default(),
             cancel: Cancel::default(),
@@ -399,7 +399,8 @@ impl<W: Write> App<W> {
         self.opening = Opening { place, branch: git::branch(&root), root, short: first.is_some() };
         self.draw();
         let next = self.next_model.clone();
-        let (router, places) = (self.router.clone(), self.places.clone());
+        let places = self.places.take().unwrap_or_else(|| apps::places(&self.v.root));
+        let router = self.router.clone();
         self.jobs = Some(worker::spawn(router, o, places, self.cancel.clone(), next, self.tx.clone()));
         if let Some(f) = first {
             self.submit(f);
@@ -3401,7 +3402,7 @@ mod tests {
             o.check = check.map(String::from);
             let mut app = App::new(out.clone(), (cols, rows), router, o, tx);
             // Programs of this computer do not count in tests.
-            app.places = vec![dir.join("bin")];
+            app.places = Some(apps::Places { folders: vec![dir.join("bin")], open: vec![] });
             app.start(None);
             let mut b =
                 Bed { app, rx, out, term: vt100::Parser::new(size(rows), size(cols), 500), dir, fake };
@@ -4495,6 +4496,36 @@ for line in sys.stdin:
         assert!(!b.dir.join("home/mcp.json").exists());
         b.runs("and now?");
         assert!(!b.fake.chats()[3]["tools"].to_string().contains("mcp__blender"));
+    }
+
+    /// All of it can be read at once in a small window: where Blender was not found, and without a key.
+    #[test]
+    fn the_questions_of_connections_fit_a_small_window() {
+        let mut b = Bed::sized("small", vec![], Mode::Ask, None, (80, 24));
+        let bin = b.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for p in ["uvx", "node", "npx", "git", "ffmpeg", "ffprobe"] {
+            std::fs::write(bin.join(p), "#!/bin/sh\necho v22.20.0\n").unwrap();
+            let all = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(bin.join(p), all).unwrap();
+        }
+        let places = apps::Places { folders: vec![bin.clone()], open: vec![] };
+        let home = Home(b.dir.join("home"));
+        for a in apps::APPS {
+            let mut q = a.offer(&home, &places, false).unwrap();
+            // As long as they are for real.
+            q.detail = q.detail.replace(&bin.display().to_string(), "/opt/homebrew/bin");
+            q.detail = q.detail.replace(&home.0.display().to_string(), "~/.config/touchdown");
+            let missing = "Blender was not found. You need 3.0 or newer: www.blender.org/download";
+            if a.id == "blender" && !q.detail.contains(missing) {
+                q.detail += &format!("\n{missing}");
+            }
+            b.app.handle(Msg::Ask(q, mpsc::channel().0));
+            b.app.draw();
+            let s = b.see();
+            assert!(s.contains("Set up") && !s.contains("more lines are not shown"), "{s}");
+            b.app.asking.clear();
+        }
     }
 
     #[test]

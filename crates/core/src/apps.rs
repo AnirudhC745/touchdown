@@ -6,24 +6,27 @@
 use crate::config::{Home, user_home};
 use crate::fetch::{self, Found};
 use crate::mcp::{Server, ServerConfig};
+use crate::sandbox::Limits;
 use crate::skills::{self, Skill};
 use crate::trust::fingerprint;
-use crate::{Question, Result};
+use crate::{Question, Result, shell};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use touchdown_models::Cancel;
 
 const NOTES: &str = "apps.json";
+/// What connections bring along in our folder. The sandbox never lets a command write there.
+pub(crate) const FOLDER: &str = "apps";
 /// The first start downloads the server, which can take longer than any later one.
 const FIRST: Duration = Duration::from_secs(180);
 const EMPTY: &str = "{\n  \"mcpServers\": {}\n}\n";
 const NODE: (u32, u32) = (22, 19);
 
 const BLENDER: &str = "mcp-for-blender@2.7.1";
+const PYTHON: &str = "3.11";
 const HYPERFRAMES: Pinned = Pinned {
     from: "https://github.com/heygen-com/hyperframes",
     tag: "v0.10.81",
@@ -84,10 +87,24 @@ pub const APPS: &[App] = &[
     },
 ];
 
-/// Where programs are looked for: the folders of `PATH`. A project cannot add to them.
-pub fn places() -> Vec<PathBuf> {
+/// Where programs are looked for.
+#[derive(Clone, Debug, Default)]
+pub struct Places {
+    pub folders: Vec<PathBuf>,
+    /// Commands of the agent can write here, so a program from here could be anything.
+    pub open: Vec<PathBuf>,
+}
+
+/// The folders of `PATH`, without what the agent can change when it works in `root`.
+pub fn places(root: &Path) -> Places {
     let all = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&all).filter(|p| p.is_absolute()).collect()
+    let mut open = Limits::project(root, false, false).write;
+    open.iter_mut().for_each(|p| *p = real(p));
+    Places { folders: std::env::split_paths(&all).filter(|p| p.is_absolute()).collect(), open }
+}
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.into())
 }
 
 pub fn find(id: &str) -> Result<&'static App> {
@@ -98,28 +115,54 @@ pub fn find(id: &str) -> Result<&'static App> {
     })
 }
 
-fn program(name: &str, places: &[PathBuf]) -> Option<PathBuf> {
-    places.iter().map(|p| p.join(name)).find(|p| {
-        #[cfg(unix)]
-        let runs = |m: fs::Metadata| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
-        #[cfg(not(unix))]
-        let runs = |_: fs::Metadata| true;
-        fs::metadata(p).is_ok_and(|m| m.is_file() && runs(m))
-    })
+impl Places {
+    /// The first program with this name that the agent cannot change.
+    fn find(&self, name: &str) -> Option<PathBuf> {
+        self.all(name).find(|p| !self.is_open(p))
+    }
+
+    /// One that is not used, to say why.
+    fn refused(&self, name: &str) -> Option<PathBuf> {
+        self.all(name).find(|p| self.is_open(p))
+    }
+
+    /// By the folder it is in, and by where a link leads.
+    fn is_open(&self, p: &Path) -> bool {
+        let folder = real(p.parent().unwrap_or(p));
+        // An activated Python environment belongs to some project, if not to this one.
+        if folder.parent().is_some_and(|f| f.join("pyvenv.cfg").exists()) {
+            return true;
+        }
+        self.open.iter().any(|o| folder.starts_with(o) || real(p).starts_with(o))
+    }
+
+    fn all(&self, name: &str) -> impl Iterator<Item = PathBuf> {
+        let all = self.folders.iter().map(|p| p.join(name)).collect::<Vec<_>>();
+        all.into_iter().filter(|p| is_program(p))
+    }
+}
+
+fn is_program(p: &Path) -> bool {
+    #[cfg(unix)]
+    let runs = |m: fs::Metadata| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = |_: fs::Metadata| true;
+    fs::metadata(p).is_ok_and(|m| m.is_file() && runs(m))
 }
 
 /// `v22.20.0` is `(22, 20)`.
 fn node_version(node: &Path) -> Option<(u32, u32)> {
-    let o = Command::new(node).arg("--version").output().ok()?;
-    let text = String::from_utf8(o.stdout).ok()?;
-    let mut parts = text.trim().strip_prefix('v')?.split('.');
+    let mut c = Command::new(node);
+    c.arg("--version");
+    let o = shell::run(c, None, Duration::from_secs(5), &Cancel::default(), &mut |_| {}).ok()?;
+    let mut parts = o.text.trim().strip_prefix('v')?.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// Whether Blender is where people usually have it. It can be anywhere, so a no is only a hint.
-fn has_blender(places: &[PathBuf]) -> bool {
+fn has_blender(places: &Places) -> bool {
     let apps = [PathBuf::from("/Applications"), user_home().join("Applications")];
-    program("blender", places).is_some() || apps.iter().any(|a| a.join("Blender.app").exists())
+    places.all("blender").next().is_some() || apps.iter().any(|a| a.join("Blender.app").exists())
 }
 
 /// `~/.config/…`, as people know it.
@@ -141,11 +184,20 @@ fn get(what: &str, brew: &str, else_at: &str) -> String {
 
 impl App {
     /// Programs that it cannot do without, each with how to get it.
-    fn missing(&self, places: &[PathBuf]) -> Vec<String> {
+    fn missing(&self, places: &Places) -> Vec<String> {
         let mut out = vec![];
-        let has = |n: &str| program(n, places).is_some();
+        let has = |n: &str| places.find(n).is_some();
+        // Without these words, people who have it would not understand.
+        let get = |names: &[&str], what: &str, brew: &str, at: &str| {
+            let there = names.iter().filter(|n| !has(n)).find_map(|n| places.refused(n));
+            let why = there.map_or(String::new(), |p| {
+                format!(". The one at {} is not used, because the agent's commands can change it", shown(&p))
+            });
+            get(what, brew, at) + &why
+        };
         match self.kind {
             Kind::Blender if !has("uvx") => out.push(get(
+                &["uvx"],
                 "uv, which starts the tool server",
                 "uv",
                 "https://docs.astral.sh/uv/getting-started/installation/",
@@ -153,21 +205,26 @@ impl App {
             Kind::Blender => {}
             Kind::HyperFrames => {
                 let (a, b) = NODE;
-                let node = program("node", places);
+                let node = places.find("node");
                 let version = node.as_deref().and_then(node_version);
                 if version.is_none_or(|v| v < NODE) || !has("npx") {
                     let now = version.map_or(String::new(), |v| format!(" (you have {}.{})", v.0, v.1));
                     let what = format!("Node.js {a}.{b} or newer, with npx{now}");
-                    out.push(get(&what, "node", "https://nodejs.org/en/download"));
+                    out.push(get(&["node", "npx"], &what, "node", "https://nodejs.org/en/download"));
                 }
                 if !has("git") {
-                    out.push(get("git", "git", "https://git-scm.com/downloads"));
+                    out.push(get(&["git"], "git", "git", "https://git-scm.com/downloads"));
                 }
             }
             Kind::Editing => {}
         }
         if self.kind != Kind::Blender && !(has("ffmpeg") && has("ffprobe")) {
-            out.push(get("ffmpeg, with ffprobe", "ffmpeg", "https://ffmpeg.org/download.html"));
+            out.push(get(
+                &["ffmpeg", "ffprobe"],
+                "ffmpeg, with ffprobe",
+                "ffmpeg",
+                "https://ffmpeg.org/download.html",
+            ));
         }
         out
     }
@@ -181,7 +238,7 @@ impl App {
     }
 
     /// The question before anything is changed. An error says what is in the way.
-    pub fn offer(&self, home: &Home, places: &[PathBuf], media: bool) -> Result<Question> {
+    pub fn offer(&self, home: &Home, places: &Places, media: bool) -> Result<Question> {
         if self.is_on(home) {
             return Err(format!(
                 "{} is set up already. To take it away: `touchdown apps remove {}`",
@@ -201,18 +258,20 @@ impl App {
         let mut t: Vec<String> = vec![];
         match self.kind {
             Kind::Blender => {
+                let uvx = places.find("uvx").ok_or("uvx is gone")?;
                 t.push("The agent can run Python code in Blender, outside Touchdown's sandbox. Such code can read, change and delete your files and use the internet. While Blender listens, any program on this computer can send it code.".into());
                 t.push(format!(
-                    "Sets up: tool server `{SERVER}` in {}. It starts `uvx {BLENDER}`, downloaded from pypi.org now. That version is fixed, the packages it needs are not.",
+                    "Starts now and with every start of Touchdown: `{} {BLENDER}`. That version is fixed, the packages it needs are not. They and Python are downloaded to {}.",
+                    shown(&uvx),
+                    shown(&own_folder(home))
+                ));
+                t.push(format!(
+                    "Sets up: tool server `{SERVER}` in {}. On: its check of code, which is no sandbox. Off: its usage reports.",
                     shown(&home.path("mcp.json"))
                 ));
-                t.push(
-                    "On: its check of code before it runs, which is no sandbox. Off: its usage reports."
-                        .into(),
-                );
                 t.push("From: github.com/ahujasid/mcp-for-blender (GPL-3.0). Other people's project, not made by Blender. We are not partners.".into());
                 if !has_blender(places) {
-                    t.push("Blender was not found in the usual places. You need 3.0 or newer: https://www.blender.org/download/".into());
+                    t.push("Blender was not found. You need 3.0 or newer: www.blender.org/download".into());
                 }
             }
             Kind::HyperFrames => {
@@ -228,7 +287,7 @@ impl App {
                 t.push("From: github.com/heygen-com/hyperframes (Apache-2.0). Other people's project. We are not partners.".into());
             }
             Kind::Editing => {
-                t.push("The agent learns to edit videos with the ffmpeg on this computer. It runs in Touchdown's sandbox, if this computer has one. Results go to a folder `edit/`; your own files stay as they are.".into());
+                t.push("The agent learns to edit videos with the ffmpeg on this computer. It runs in Touchdown's sandbox, if this computer has one. Results go to a new folder in your project; your own files stay as they are.".into());
                 t.push(format!("Sets up: one skill, `video-editing`, in {}.", shown(&home.path("skills"))));
                 t.push("From: Touchdown. ffmpeg is other people's project. We are not partners.".into());
             }
@@ -283,8 +342,12 @@ impl App {
             }
             return Ok(());
         }
-        let mine = skills::own(home, None);
         let wanted = self.skills();
+        // The folder counts, whatever its skill calls itself, or if it is no skill at all.
+        for name in wanted {
+            taken(home, name)?;
+        }
+        let mine = skills::own(home, None);
         match mine.iter().find(|k| wanted.contains(&k.name.as_str())) {
             None => Ok(()),
             Some(k) => Err(format!(
@@ -304,7 +367,7 @@ impl App {
     }
 
     /// Sets it up. Call it only after the user agreed to `offer`. Returns what to do next.
-    pub fn add(&self, home: &Home, places: &[PathBuf], root: &Path, cancel: &Cancel) -> Result<String> {
+    pub fn add(&self, home: &Home, places: &Places, root: &Path, cancel: &Cancel) -> Result<String> {
         match self.kind {
             Kind::Blender => self.add_server(home, places, root, cancel)?,
             Kind::HyperFrames => {
@@ -317,7 +380,8 @@ impl App {
         }
         Ok(match self.kind {
             Kind::Blender => format!(
-                "Blender is connected. Two steps are left, once:\n1. In a terminal: uvx {BLENDER} install-addon\n2. In Blender: Edit > Preferences > Add-ons, turn on \"MCP for Blender\".\nKeep Blender open while the agent works in it, and save your work first."
+                "Blender is connected. Two steps are left, once:\n1. In a terminal: sh {}\n2. In Blender: Edit > Preferences > Add-ons, turn on \"MCP for Blender\".\nKeep Blender open while the agent works in it, and save your work first.",
+                shown(&own_folder(home).join(ADDON))
             ),
             Kind::HyperFrames => {
                 "HyperFrames is ready. Describe the video you want, or type /hyperframes.".into()
@@ -329,14 +393,41 @@ impl App {
         })
     }
 
-    fn add_server(&self, home: &Home, places: &[PathBuf], root: &Path, cancel: &Cancel) -> Result<()> {
+    fn add_server(&self, home: &Home, places: &Places, root: &Path, cancel: &Cancel) -> Result<()> {
         // With its full address, so that a program of the same name in another place never runs instead.
-        let uvx = program("uvx", places).ok_or("uvx is gone")?;
-        let server = json!({
-            "command": uvx.to_string_lossy(),
-            "args": [BLENDER],
-            "env": {"BLENDER_MCP_SAFE_MODE": "1", "DISABLE_TELEMETRY": "true", "BLENDERMCP_NO_UPDATE_CHECK": "1"}
-        });
+        let uvx = places.find("uvx").ok_or("uvx is gone")?;
+        let folder = own_folder(home);
+        let r = self.add_server_in(&folder, &uvx, home, root, cancel);
+        if r.is_err() && !notes(home).is_ok_and(|n| n.contains_key(self.id)) {
+            let _ = fs::remove_dir_all(&folder);
+            let _ = fs::remove_dir(home.path(FOLDER));
+        }
+        r
+    }
+
+    fn add_server_in(
+        &self,
+        folder: &Path,
+        uvx: &Path,
+        home: &Home,
+        root: &Path,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        home.create()?;
+        let mut env = uv_env(folder);
+        env.extend(
+            [
+                ("BLENDER_MCP_SAFE_MODE", "1"),
+                ("DISABLE_TELEMETRY", "true"),
+                ("BLENDERMCP_NO_UPDATE_CHECK", "1"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        fs::create_dir_all(folder)
+            .and_then(|_| fs::write(folder.join(ADDON), addon_script(uvx, folder)))
+            .map_err(|e| format!("could not write {}: {e}", folder.display()))?;
+        let env: Map<String, Value> = env.into_iter().map(|(k, v)| (k, v.into())).collect();
+        let server = json!({"command": uvx.to_string_lossy(), "args": [BLENDER], "env": env});
         // Before anything is written: a server that does not start would only slow down every start.
         first_start(&server, home, root, cancel)?;
         let _one = home.lock("apps.lock")?;
@@ -361,8 +452,12 @@ impl App {
         let mut all = notes(home)?;
         self.free(home)?;
         let mut prints = Map::new();
+        // Only what was not there before, so that a failure takes nothing of the user's away.
+        let mut made = vec![];
         let mut done = || -> Result<()> {
             for k in &found.skills {
+                taken(home, &k.name)?;
+                made.push(home.path("skills").join(&k.name));
                 let k = fetch::install(home, k)?;
                 prints.insert(k.name, fingerprint(&[&k.folder]).into());
             }
@@ -373,10 +468,7 @@ impl App {
             note(home, &all)
         });
         if r.is_err() {
-            // `free` made sure that all of them are ours.
-            for k in &found.skills {
-                let _ = fs::remove_dir_all(home.path("skills").join(&k.name));
-            }
+            made.iter().for_each(|f| drop(fs::remove_dir_all(f)));
         }
         r
     }
@@ -402,6 +494,16 @@ impl App {
                 }
                 Some(_) => left.push(format!("the tool server `{SERVER}` in {}", path.display())),
                 None => {}
+            }
+            // An entry that stays may still use it.
+            if left.is_empty() {
+                let folder = own_folder(home);
+                if folder.symlink_metadata().is_ok() {
+                    fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+                }
+                let _ = fs::remove_dir(home.path(FOLDER));
+            } else {
+                left.push(format!("what it downloaded to {}", own_folder(home).display()));
             }
         }
         let mine: Vec<Skill> = ours(home, &n).collect();
@@ -436,13 +538,19 @@ impl App {
 
 const SERVER: &str = "blender";
 
-/// Variables for the agent's commands: they hold HyperFrames at the version that the user agreed to.
-pub(crate) fn variables(home: &Home, boxed: bool) -> Vec<(&'static str, &'static str)> {
-    if !home.path(NOTES).exists() || !notes(home).is_ok_and(|n| n.contains_key("hyperframes")) {
-        return vec![];
+/// Variables for the agent's commands: they hold HyperFrames at the version that the user agreed to. `set`
+/// says what the user has set. That wins, but for the version. An error if our notes cannot be read.
+pub(crate) fn variables(
+    home: &Home,
+    boxed: bool,
+    set: impl Fn(&str) -> bool,
+) -> Result<Vec<(&'static str, &'static str)>> {
+    if !notes(home)?.contains_key("hyperframes") {
+        return Ok(vec![]);
     }
+    const VERSION: &str = "HYPERFRAMES_STANDALONE_CLI_VERSION";
     let mut v = vec![
-        ("HYPERFRAMES_STANDALONE_CLI_VERSION", &HYPERFRAMES.tag[1..]),
+        (VERSION, &HYPERFRAMES.tag[1..]),
         ("HYPERFRAMES_SKIP_SKILLS", "1"),
         ("HYPERFRAMES_NO_UPDATE_CHECK", "1"),
         ("HYPERFRAMES_NO_TELEMETRY", "1"),
@@ -451,7 +559,61 @@ pub(crate) fn variables(home: &Home, boxed: bool) -> Vec<(&'static str, &'static
         // A browser cannot make its own sandbox inside ours, and ends at once if it has to.
         v.push(("HYPERFRAMES_CHROME_SANDBOX", "0"));
     }
-    v
+    v.retain(|(k, _)| *k == VERSION || !set(k));
+    Ok(v)
+}
+
+/// The Blender server and all that uv gets for it. Commands in the sandbox may change uv's usual places,
+/// such as `~/.cache/uv`, and this server runs outside.
+fn own_folder(home: &Home) -> PathBuf {
+    let home = std::path::absolute(&home.0).unwrap_or_else(|_| home.0.clone());
+    home.join(FOLDER).join(SERVER)
+}
+
+const ADDON: &str = "install-addon";
+
+/// uv takes nothing from its usual places: not the packages, no installed tool, and not the Python either.
+fn uv_env(folder: &Path) -> Vec<(String, String)> {
+    let place = |n: &str| folder.join("uv").join(n).to_string_lossy().into_owned();
+    vec![
+        ("UV_CACHE_DIR".into(), place("cache")),
+        ("UV_TOOL_DIR".into(), place("tools")),
+        ("UV_PYTHON_INSTALL_DIR".into(), place("python")),
+        ("UV_PYTHON_PREFERENCE".into(), "only-managed".into()),
+        ("UV_PYTHON".into(), PYTHON.into()),
+    ]
+}
+
+/// Puts the add-on into Blender with the same files. A line to copy would be long, and easy to shorten to
+/// one that uses the usual places.
+fn addon_script(uvx: &Path, folder: &Path) -> String {
+    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let set: String = uv_env(folder).iter().map(|(k, v)| format!("export {k}={}\n", q(v))).collect();
+    format!(
+        "#!/bin/sh\n# Written by Touchdown.\n{set}exec {} {BLENDER} install-addon\n",
+        q(&uvx.to_string_lossy())
+    )
+}
+
+/// Errors if there is anything at the place of this skill.
+fn taken(home: &Home, name: &str) -> Result<()> {
+    let folder = home.path("skills").join(name);
+    match folder.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!(
+            "There is already something at {}. Touchdown did not put it there for this, so nothing was changed. Move it away first.",
+            folder.display()
+        )),
+    }
+}
+
+/// A fingerprint leaves out `.git`, and we never put one there.
+fn has_git(dir: &Path) -> bool {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| e.file_name() == ".git" || e.file_type().is_ok_and(|t| t.is_dir()) && has_git(&e.path()))
 }
 
 /// The skills of this note that are still as we put them there.
@@ -463,6 +625,7 @@ fn ours(home: &Home, note: &Value) -> impl Iterator<Item = Skill> {
             !p.is_empty()
                 && k.folder.file_name().is_some_and(|f| *f == *k.name)
                 && p == fingerprint(&[&k.folder])
+                && !has_git(&k.folder)
         })
     })
 }
@@ -477,23 +640,12 @@ fn first_start(server: &Value, home: &Home, root: &Path, cancel: &Cancel) -> Res
         env: server["env"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect(),
         ..Default::default()
     };
-    let (tx, rx) = mpsc::channel();
-    let (home, root) = (Home(home.0.clone()), root.to_path_buf());
-    // Waiting for a server cannot be cut short. After a stop this goes on unseen until the server answers.
-    std::thread::spawn(move || drop(tx.send(Server::start(&c, &root, &home, FIRST).map(|_| ()))));
-    let since = Instant::now();
-    loop {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(e)) => {
-                return Err(format!(
-                    "Nothing was set up, because the tool server did not start. {e}\nIt has to be downloaded once, so check that this computer is online. `uvx {BLENDER}` in a terminal shows more."
-                ));
-            }
-            Err(_) if cancel.is_stopped() => return Err("Stopped. Nothing was set up.".into()),
-            Err(mpsc::RecvTimeoutError::Timeout) if since.elapsed() < FIRST * 2 => {}
-            Err(_) => return Err("Nothing was set up, because the tool server did not answer.".into()),
-        }
+    match Server::start(&c, root, home, FIRST, cancel) {
+        Ok(_) => Ok(()),
+        Err(_) if cancel.is_stopped() => Err("Stopped. Nothing was set up.".into()),
+        Err(e) => Err(format!(
+            "Nothing was set up, because the tool server did not start. {e}\nIt has to be downloaded once, so check that this computer is online."
+        )),
     }
 }
 
@@ -637,7 +789,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    struct Bed(PathBuf, Home, Vec<PathBuf>);
+    struct Bed(PathBuf, Home, Places);
     impl Drop for Bed {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
@@ -647,7 +799,7 @@ mod tests {
     /// A tool server that says hello and nothing more.
     const SERVES: &str = r#"#!/usr/bin/env python3
 import sys, json, os
-open(os.path.join(os.path.dirname(__file__), 'started'), 'a').write(' '.join(sys.argv[1:]) + ' ' + os.environ.get('BLENDER_MCP_SAFE_MODE', '') + '\n')
+open(os.path.join(os.path.dirname(__file__), 'started'), 'a').write(' '.join(sys.argv[1:]) + ' ' + ' '.join(os.environ.get(k, '-') for k in ['BLENDER_MCP_SAFE_MODE', 'UV_CACHE_DIR', 'UV_TOOL_DIR', 'UV_PYTHON_INSTALL_DIR', 'UV_PYTHON_PREFERENCE', 'UV_PYTHON']) + '\n')
 for line in sys.stdin:
     m = json.loads(line)
     if 'id' not in m: continue
@@ -662,7 +814,7 @@ for line in sys.stdin:
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("bin")).unwrap();
             fs::create_dir_all(dir.join("home")).unwrap();
-            let bin = vec![dir.join("bin")];
+            let bin = Places { folders: vec![dir.join("bin")], open: vec![] };
             Bed(dir.clone(), Home(dir.join("home")), bin)
         }
         fn program(&self, name: &str, text: &str) {
@@ -717,7 +869,14 @@ for line in sys.stdin:
         b.program("uvx", SERVES);
         let app = find("blender").unwrap();
         let q = app.offer(&b.1, &b.2, true).unwrap();
-        for w in ["outside Touchdown's sandbox", "2.7.1", "GPL-3.0", "not made by Blender", "cost money"] {
+        for w in [
+            "outside Touchdown's sandbox",
+            "2.7.1",
+            "GPL-3.0",
+            "not made by Blender",
+            "cost money",
+            "Starts now and with every start",
+        ] {
             assert!(q.detail.contains(w), "{w}: {}", q.detail);
         }
         // Files that people really have: their own spacing, other settings, no list, an empty list, a list in
@@ -740,7 +899,26 @@ for line in sys.stdin:
             assert!(!app.is_on(&b.1) && b.files() == ["mcp.json"]);
         }
         let started = fs::read_to_string(b.0.join("bin/started")).unwrap();
-        assert_eq!(started.lines().next(), Some("mcp-for-blender@2.7.1 1"));
+        // The sandbox lets commands write uv's usual places, so it uses none of them. None is named again when
+        // the add-on is put into Blender.
+        let uv = b.1.path("apps/blender/uv");
+        let uv = uv.display();
+        let own = format!("{uv}/cache {uv}/tools {uv}/python only-managed 3.11");
+        assert_eq!(started.lines().next(), Some(&*format!("mcp-for-blender@2.7.1 1 {own}")));
+        fs::remove_file(b.0.join("bin/started")).unwrap();
+        let t = b.add("blender").unwrap();
+        let script = b.1.path("apps/blender/install-addon");
+        assert!(t.contains(&format!("sh {}", script.display())) && !t.contains("uvx"), "{t}");
+        fs::remove_file(b.0.join("bin/started")).unwrap();
+        assert!(
+            Command::new("sh").arg(&script).stdin(std::process::Stdio::null()).status().unwrap().success()
+        );
+        let started = fs::read_to_string(b.0.join("bin/started")).unwrap();
+        assert_eq!(started, format!("mcp-for-blender@2.7.1 install-addon - {own}\n"));
+        // What was downloaded goes too.
+        fs::create_dir_all(b.1.path("apps/blender/uv/cache/x")).unwrap();
+        app.remove(&b.1).unwrap();
+        assert!(!b.1.path("apps").exists());
         // A file without the list gets one, and keeps the rest.
         fs::write(b.1.path("mcp.json"), "{\"a\": 1}").unwrap();
         b.add("blender").unwrap();
@@ -783,6 +961,8 @@ for line in sys.stdin:
         assert!(!app.is_on(&b.1));
         assert!(app.remove(&b.1).unwrap().contains("yours and stays: the tool server `blender`"));
         assert_eq!(b.mcp(), changed);
+        // It still uses what was downloaded.
+        assert!(b.1.path("apps/blender").exists());
         fs::remove_file(&path).unwrap();
         b.add("blender").unwrap();
         let mut v: Value = serde_json::from_str(&b.mcp()).unwrap();
@@ -817,7 +997,7 @@ for line in sys.stdin:
         b.program("uvx", "#!/bin/sh\nexec sleep 5\n");
         let cancel = Cancel::default();
         cancel.stop();
-        let since = Instant::now();
+        let since = std::time::Instant::now();
         let e = find("blender").unwrap().add(&b.1, &b.2, &b.0, &cancel).unwrap_err();
         assert!(e.starts_with("Stopped") && since.elapsed() < Duration::from_secs(4), "{e}");
         assert_eq!(b.files(), Vec::<String>::new());
@@ -860,16 +1040,26 @@ for line in sys.stdin:
         assert_eq!(fs::read_dir(b.1.path("skills")).unwrap().count(), 0);
 
         let found = get(&commit).unwrap();
+        let env = |boxed| variables(&b.1, boxed, |_| false).unwrap();
         let project = found.skills[0].folder.parent().unwrap().parent().unwrap();
         assert!(!project.join("large.bin").exists() && !project.join("skills/three").exists());
-        assert!(variables(&b.1, true).is_empty());
+        assert!(env(true).is_empty());
         app.add_skills(&b.1, found).unwrap();
         let names = || skills::find(&b.1.path("skills")).into_iter().map(|k| k.name).collect::<Vec<_>>();
         assert_eq!(names(), ["one", "two"]);
         assert!(app.is_on(&b.1) && b.1.path("skills/two/scripts/a.mjs").exists());
         // Its program stays at the version that was agreed to.
-        assert!(variables(&b.1, false).contains(&("HYPERFRAMES_STANDALONE_CLI_VERSION", "0.10.81")));
-        assert_eq!(variables(&b.1, true).len(), variables(&b.1, false).len() + 1);
+        assert!(env(false).contains(&("HYPERFRAMES_STANDALONE_CLI_VERSION", "0.10.81")));
+        assert_eq!(env(true).len(), env(false).len() + 1);
+        // What the user set wins, but for the version.
+        let mine = variables(&b.1, true, |k| k != "HYPERFRAMES_SKIP_SKILLS").unwrap();
+        let left: Vec<&str> = mine.iter().map(|v| v.0).collect();
+        assert_eq!(left, ["HYPERFRAMES_STANDALONE_CLI_VERSION", "HYPERFRAMES_SKIP_SKILLS"]);
+        // Notes that cannot be read are not the same as none.
+        let notes = fs::read_to_string(b.1.path(NOTES)).unwrap();
+        fs::write(b.1.path(NOTES), "{").unwrap();
+        assert!(variables(&b.1, true, |_| false).unwrap_err().contains("apps.json cannot be read"));
+        fs::write(b.1.path(NOTES), notes).unwrap();
 
         // One that the user changed stays.
         fs::write(b.1.path("skills/two/mine.md"), "x").unwrap();
@@ -878,7 +1068,7 @@ for line in sys.stdin:
         assert!(app.farewell(&b.1).unwrap().detail.contains("one, two"));
         assert!(app.remove(&b.1).unwrap().contains("yours and stays: the skill `two`"));
         assert_eq!(names(), ["own", "two"]);
-        assert!(!app.is_on(&b.1) && variables(&b.1, true).is_empty());
+        assert!(!app.is_on(&b.1) && env(true).is_empty());
     }
 
     #[test]
@@ -888,7 +1078,12 @@ for line in sys.stdin:
         let mine = b.1.path("skills/video-editing/SKILL.md");
         fs::create_dir_all(mine.parent().unwrap()).unwrap();
         fs::write(&mine, "---\nname: video-editing\n---\nmine").unwrap();
+        assert!(b.add("video-editing").unwrap_err().contains("already something at"));
+        // The same name in a folder that is called something else.
+        let other = b.1.path("skills/cuts");
+        fs::rename(mine.parent().unwrap(), &other).unwrap();
         assert!(b.add("video-editing").unwrap_err().contains("already have a skill `video-editing`"));
+        fs::rename(&other, mine.parent().unwrap()).unwrap();
         assert!(fs::read_to_string(&mine).unwrap().ends_with("mine"));
         fs::remove_dir_all(mine.parent().unwrap()).unwrap();
         assert!(b.add("video-editing").unwrap().contains("/video-editing"));
@@ -899,17 +1094,111 @@ for line in sys.stdin:
         assert!(!mine.exists() && b.files() == ["skills"]);
     }
 
+    #[test]
+    fn a_folder_of_the_user_is_never_replaced() {
+        let b = Bed::new("folder");
+        ["ffmpeg", "ffprobe"].iter().for_each(|p| b.program(p, "#!/bin/sh\n"));
+        let place = b.1.path("skills/video-editing");
+        fs::create_dir_all(&place).unwrap();
+        // With another name inside, or no skill at all, or a link that leads nowhere.
+        fs::write(place.join("notes.txt"), "mine").unwrap();
+        for head in ["---\nname: my-cuts\n---\n", ""] {
+            fs::write(place.join("SKILL.md"), head).unwrap();
+            assert!(b.add("video-editing").unwrap_err().contains("already something at"));
+            let e = find("video-editing").unwrap().add(&b.1, &b.2, &b.0, &Cancel::default()).unwrap_err();
+            assert!(e.contains("nothing was changed"), "{e}");
+            assert_eq!(fs::read_to_string(place.join("notes.txt")).unwrap(), "mine");
+        }
+        fs::remove_dir_all(&place).unwrap();
+        symlink(b.0.join("gone"), &place).unwrap();
+        assert!(b.add("video-editing").is_err() && place.is_symlink());
+
+        // A failure in the middle takes back the first skill, and not the folder that was in the way.
+        let (from, commit) = project(&b, "v1");
+        let found = fetch::pinned(&b.1, &from, "v1", &commit, &["one", "two"], &Cancel::default()).unwrap();
+        fs::create_dir_all(b.1.path("skills/two")).unwrap();
+        fs::write(b.1.path("skills/two/notes.txt"), "mine").unwrap();
+        assert!(find("hyperframes").unwrap().add_skills(&b.1, found).is_err());
+        assert!(!b.1.path("skills/one").exists() && !b.1.path(NOTES).exists());
+        assert_eq!(fs::read_to_string(b.1.path("skills/two/notes.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_git_folder_that_the_user_made_in_a_skill_is_kept() {
+        let b = Bed::new("git");
+        ["ffmpeg", "ffprobe"].iter().for_each(|p| b.program(p, "#!/bin/sh\n"));
+        b.add("video-editing").unwrap();
+        let git = b.1.path("skills/video-editing/.git");
+        fs::create_dir_all(&git).unwrap();
+        let t = find("video-editing").unwrap().remove(&b.1).unwrap();
+        assert!(t.contains("yours and stays") && git.exists(), "{t}");
+    }
+
+    #[test]
+    fn a_program_that_the_agent_can_change_is_not_used() {
+        let mut b = Bed::new("open");
+        b.program("uvx", SERVES);
+        let venv = b.0.join("app/.venv/bin");
+        fs::create_dir_all(&venv).unwrap();
+        fs::copy(b.0.join("bin/uvx"), venv.join("uvx")).unwrap();
+        // A folder outside whose program is a link into the project.
+        fs::create_dir_all(b.0.join("links")).unwrap();
+        symlink(venv.join("uvx"), b.0.join("links/uvx")).unwrap();
+        b.2.open = vec![real(&b.0.join("app"))];
+        b.2.folders = vec![venv.clone(), b.0.join("links")];
+        let e = b.add("blender").unwrap_err();
+        assert!(e.contains(&format!("The one at {} is not used", venv.join("uvx").display())), "{e}");
+        // Nor one in the environment of another project.
+        let other = b.0.join("other/venv");
+        fs::create_dir_all(other.join("bin")).unwrap();
+        fs::copy(b.0.join("bin/uvx"), other.join("bin/uvx")).unwrap();
+        fs::write(other.join("pyvenv.cfg"), "").unwrap();
+        b.2.folders = vec![other.join("bin"), venv.clone(), b.0.join("links")];
+        assert!(b.add("blender").unwrap_err().contains("is not used"));
+        b.2.folders.push(b.0.join("bin"));
+        let q = find("blender").unwrap().offer(&b.1, &b.2, true).unwrap();
+        assert!(
+            q.detail.contains(&format!("`{} mcp-for-blender", b.0.join("bin/uvx").display())),
+            "{}",
+            q.detail
+        );
+        b.add("blender").unwrap();
+        assert!(b.mcp().contains(&format!("\"command\": \"{}\"", b.0.join("bin/uvx").display())));
+
+        // The real list has the project and all that the sandbox may write.
+        let all = places(&b.0.join("app"));
+        for p in [b.0.join("app"), user_home().join(".cache"), std::env::temp_dir()] {
+            assert!(all.open.contains(&real(&p)), "{p:?} {:?}", all.open);
+        }
+    }
+
+    #[test]
+    fn a_node_that_never_answers_does_not_hold_anybody_up() {
+        let b = Bed::new("node");
+        b.program("node", "#!/bin/sh\nexec sleep 60\n");
+        let since = std::time::Instant::now();
+        assert_eq!(node_version(&b.0.join("bin/node")), None);
+        assert!(since.elapsed() < Duration::from_secs(20));
+    }
+
     /// Runs every command of our own skill, in its order, on clips made here. It needs the real ffmpeg.
     #[test]
     fn the_commands_of_the_editing_skill_work() {
-        if program("ffmpeg", &places()).is_none() || program("ffprobe", &places()).is_none() {
+        let here = places(Path::new("/"));
+        let here = Places { open: vec![], ..here };
+        if !["ffmpeg", "ffprobe"].iter().all(|p| here.find(p).is_some()) {
             return eprintln!("skipped: no ffmpeg");
         }
         let b = Bed::new("ffmpeg");
+        let try_it = |line: &str| {
+            let mut c = Command::new("bash");
+            c.args(["-ec", line]).current_dir(&b.0).stdin(std::process::Stdio::null());
+            let o = c.output().unwrap();
+            (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
+        };
         let run = |line: &str| {
-            let o = Command::new("bash").args(["-ec", line]).current_dir(&b.0).output().unwrap();
-            let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
-            assert!(o.status.success(), "{line}\n{text}");
+            let (ok, text) = try_it(line);
+            assert!(ok, "{line}\n{text}");
             text
         };
         // Six seconds with a tone in seconds 0 to 2 and 3 to 6, a silent clip of another shape, and sounds.
@@ -920,6 +1209,15 @@ for line in sys.stdin:
         let can_draw = run("ffmpeg -hide_banner -filters 2>/dev/null").contains(" subtitles ");
         let mut said = String::new();
         let mut blocks = 0;
+        let prints = || {
+            let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(b.0.join("edit"))
+                .unwrap()
+                .flatten()
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
         for part in EDITING.split("```").skip(1).step_by(2) {
             if let Some(line) = part.strip_prefix("sh\n") {
                 blocks += 1;
@@ -931,6 +1229,19 @@ for line in sys.stdin:
             }
         }
         assert_eq!(blocks, 14);
+        // A second time changes nothing that is there: a file with that name is never written over.
+        let before = prints();
+        assert!(before.len() > 10);
+        for part in EDITING.split("```").skip(1).step_by(2).filter_map(|p| p.strip_prefix("sh\n")) {
+            if !can_draw && part.contains("captioned.mp4") {
+                continue;
+            }
+            let (ok, text) = try_it(part);
+            // It ends without an error code, so the skill tells the agent to look for these words.
+            assert!(!part.contains(" -n ") || text.contains("already exists"), "{part}\n{text}");
+            assert!(!ok || !part.contains("mkdir"), "{part}\n{text}");
+        }
+        assert!(prints() == before);
         assert!(said.contains("silence_start: 2") && said.contains("silence_end: 3"), "{said}");
         let length = |f: &str| {
             let t = run(&format!("ffprobe -v error -show_entries format=duration -of csv=p=0 edit/{f}"));

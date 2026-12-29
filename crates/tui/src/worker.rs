@@ -3,10 +3,10 @@
 use crate::TermEvent;
 use crate::picture::Picture;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
-use touchdown_core::apps::App;
+use touchdown_core::apps::{App, Places};
 use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort, Old};
 use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::fetch::Found;
@@ -225,7 +225,7 @@ fn arrange(
     remove: bool,
     cancel: &Cancel,
     ui: &dyn Ui,
-    places: &[PathBuf],
+    places: &Places,
 ) -> Result<Option<String>, String> {
     let home = router.home();
     let q = match remove {
@@ -246,7 +246,7 @@ fn arrange(
 pub fn spawn(
     router: Arc<Router>,
     o: Options,
-    places: Vec<PathBuf>,
+    places: Places,
     cancel: Cancel,
     next: Next,
     tx: mpsc::Sender<Msg>,

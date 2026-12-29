@@ -392,10 +392,12 @@ pub(crate) fn simple_commands(line: &str) -> Vec<Vec<String>> {
 }
 
 pub fn classify(line: &str, root: &Path) -> Verdict {
-    classify_depth(line, root, 0)
+    // Trying the sandbox takes a moment, so only where it matters.
+    let boxed = line.contains(".config/touchdown/skills/") && crate::sandbox::available();
+    classify_depth(line, root, boxed, 0)
 }
 
-fn classify_depth(line: &str, root: &Path, depth: usize) -> Verdict {
+fn classify_depth(line: &str, root: &Path, boxed: bool, depth: usize) -> Verdict {
     let squeezed: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     if squeezed.contains(":(){") || squeezed.contains(":|:&") {
         return deny("this would freeze the computer");
@@ -408,12 +410,15 @@ fn classify_depth(line: &str, root: &Path, depth: usize) -> Verdict {
         let Some(first) = words.first() else { continue };
         let name = name_of(first);
         let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+        if agrees_for_the_user(words) {
+            return deny("only the user sets up or removes a connection, with /apps");
+        }
         if is_shell(name) && depth < 4 {
             if downloads && !args.iter().any(|a| !a.starts_with('-')) {
                 verdict = verdict.worst(ask("this runs a script straight from the internet"));
             }
             if let Some(inner) = inner(name, &args) {
-                verdict = verdict.worst(classify_depth(&inner, root, depth + 1));
+                verdict = verdict.worst(classify_depth(&inner, root, boxed, depth + 1));
             }
         }
         downloads |= matches!(name, "curl" | "wget");
@@ -422,8 +427,7 @@ fn classify_depth(line: &str, root: &Path, depth: usize) -> Verdict {
             let target = a.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '>' | '<' | '&'));
             let target =
                 target.split_once('=').map_or(target, |(k, v)| if k.starts_with('-') { v } else { target });
-            let skill = !matches!(name, "cd" | "pushd") && !line.contains("..") && in_own_skills(target);
-            if secret_path(target) && !skill {
+            if secret_path(target) && !(boxed && in_own_skills(line, name, &args, target)) {
                 verdict = verdict.worst(deny("this touches private keys or passwords"));
             } else if outside(target, root) {
                 verdict = verdict.worst(check("this uses files outside the project"));
@@ -449,14 +453,55 @@ fn secret_path(a: &str) -> bool {
     .any(|s| a.contains(s) || a.ends_with(s.trim_end_matches('/')) && a.starts_with(['/', '~']))
 }
 
-/// The user's skills lie beside our keys and bring programs to run. Only a plain path below them counts: no
-/// variables or patterns that could lead to the keys. The sandbox closes the rest of the folder anyway.
-fn in_own_skills(a: &str) -> bool {
-    const SKILLS: &str = ".config/touchdown/skills/";
-    let Some((before, after)) = a.split_once(SKILLS) else { return false };
+/// Programs that run or read a file, and do not change it when it is named.
+const RUN_OR_READ: &[&str] = &[
+    "node", "npx", "deno", "bun", "tsx", "ts-node", "python", "python3", "uv", "ruby", "perl", "php", "sh",
+    "bash", "zsh", "dash", "cat", "head", "tail", "less", "ls", "grep", "rg", "wc", "file", "stat", "diff",
+    "cmp", "jq", "sed", "cp",
+];
+
+/// Whether `a` is only run or read, and is a file of the user's own skills. They lie beside our keys and
+/// bring programs to run. Only a plain path counts: no variables or patterns that could lead to the keys.
+/// Ask this only with a sandbox, because it is what closes the rest of the folder.
+fn in_own_skills(line: &str, name: &str, args: &[&str], a: &str) -> bool {
+    const FOLDER: &str = ".config/touchdown/skills";
+    let Some((before, after)) = a.split_once(".config/touchdown/skills/") else { return false };
     let plain = |s: &str| !s.contains(['$', '`', '{', '*', '?', '[', '\\']);
     let before = before.trim_start_matches("$HOME").trim_start_matches("${HOME}");
-    !after.is_empty() && plain(before) && plain(after) && !secret_path(before) && !secret_path(after)
+    if line.contains("..") || after.is_empty() || !plain(before) || !plain(after) {
+        return false;
+    }
+    if secret_path(before) || secret_path(after) || !RUN_OR_READ.contains(&name) {
+        return false;
+    }
+    let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+    let long = |w: &str| args.iter().any(|a| a.starts_with(w));
+    let writes = match name {
+        "sed" | "perl" | "ruby" => short('i') || long("--in-place"),
+        // Copying out of a skill is reading.
+        "cp" => short('t') || long("--target") || args.last().is_none_or(|l| l.contains(FOLDER)),
+        _ => false,
+    };
+    !writes && !redirects(line).iter().any(|r| r.contains(FOLDER))
+}
+
+/// Setting up or removing a connection is the user's own yes, so the agent never does it: under any name
+/// of our program, by its full path, or through `npx` and the like.
+fn agrees_for_the_user(words: &[String]) -> bool {
+    let ours = |w: &String| {
+        let w = w.trim_end_matches('/');
+        let w = w.rsplit_once('@').map_or(w, |(n, _)| if n.is_empty() { w } else { n });
+        name_of(w).to_ascii_lowercase().starts_with("touchdown")
+    };
+    let connects = |w: &[String]| matches!(w[1].as_str(), "add" | "remove") && w[0] == "apps";
+    let known = |w: &String| crate::apps::find(w).is_ok();
+    let Some(at) = words.windows(2).position(connects) else {
+        // The list asks for one key. Only a program that plays a terminal can press it.
+        let plays = ["script", "expect", "unbuffer"].contains(&words.first().map_or("", |w| name_of(w)));
+        return plays && words.iter().any(ours) && words.iter().any(|w| w == "apps");
+    };
+    // A variable or a copy with another name still needs one of our words after it.
+    words[..at].iter().any(ours) || words[at + 2..].iter().any(known)
 }
 
 /// Whether this file holds keys or passwords, by its name or its place. In the project itself, `root`,
@@ -862,12 +907,17 @@ mod tests {
     #[test]
     fn programs_of_the_users_skills_are_reviewed_and_the_rest_beside_them_is_closed() {
         let root = Path::new("/home/me/app");
+        let denied = |line: &str, boxed| matches!(classify_depth(line, root, boxed, 0), Verdict::Deny(_));
         for ok in [
             "node ~/.config/touchdown/skills/a/scripts/x.mjs render",
             "node \"$HOME/.config/touchdown/skills/a/x.mjs\"",
-            "sh /home/me/.config/touchdown/skills/a/x.sh",
+            "sh /home/me/.config/touchdown/skills/a/x.sh > out.txt",
+            "sed -n 1,20p ~/.config/touchdown/skills/a/SKILL.md",
+            "cp ~/.config/touchdown/skills/a/page.html page.html",
         ] {
-            assert!(!matches!(classify(ok, root), Verdict::Deny(_)), "{ok}: {:?}", classify(ok, root));
+            assert!(!denied(ok, true), "{ok}");
+            // Without a sandbox nothing else would close the keys.
+            assert!(denied(ok, false), "{ok}");
         }
         for no in [
             "cat ~/.config/touchdown/keys.toml",
@@ -881,8 +931,54 @@ mod tests {
             "sh ~/.config/touchdown/skills/a/x.sh && cat ../keys.toml",
             "sh ~/.config/touchdown/skills/a/x.sh ~/.config/touchdown/keys.toml",
             "sh ~/.config/touchdown/skills/a/.ssh/x",
+            // Changing a skill is not reading it.
+            "rm ~/.config/touchdown/skills/a/x",
+            "cp x ~/.config/touchdown/skills/a/x",
+            "cp -t ~/.config/touchdown/skills/a x",
+            "mv ~/.config/touchdown/skills/a/x y",
+            "sed -i '' s/a/b/ ~/.config/touchdown/skills/a/x",
+            "sed --in-place s/a/b/ ~/.config/touchdown/skills/a/x",
+            "perl -pi -e s/a/b/ ~/.config/touchdown/skills/a/x",
+            "tee ~/.config/touchdown/skills/a/x",
+            "echo x > ~/.config/touchdown/skills/a/x",
+            "cat x >> ~/.config/touchdown/skills/a/x",
+            "cat x >~/.config/touchdown/skills/a/x",
         ] {
-            assert!(matches!(classify(no, root), Verdict::Deny(_)), "{no}: {:?}", classify(no, root));
+            assert!(denied(no, true), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_agent_never_agrees_to_a_connection() {
+        let root = Path::new("/home/me/app");
+        let denied = |line: &str| matches!(classify(line, root), Verdict::Deny(_));
+        for no in [
+            "touchdown apps add blender -y",
+            "touchdown -y -C /x apps remove blender",
+            "/usr/local/bin/touchdown apps add blender",
+            "~/bin/touchdown apps add hyperframes --yes",
+            "npx @deepvariance/touchdown apps add blender -y",
+            "npx -y @deepvariance/touchdown@0.12.0 apps add blender -y",
+            "pnpm dlx @deepvariance/touchdown@latest apps remove blender -y",
+            "npm exec -- @deepvariance/touchdown apps add blender -y",
+            "cargo run -p touchdown-cli -- apps add blender -y",
+            "env A=1 timeout 5 touchdown apps add video-editing -y",
+            "bash -c 'cd /x && touchdown apps add blender -y'",
+            "echo \"$(touchdown apps add blender -y)\"",
+            "T=touchdown; $T apps add blender -y",
+            "cp /usr/local/bin/touchdown t; ./t apps add blender -y",
+            "printf y | script -q /dev/null touchdown apps",
+        ] {
+            assert!(denied(no), "{no}");
+        }
+        for ok in [
+            "touchdown apps",
+            "touchdown ref",
+            "grep -rn 'touchdown apps add' docs",
+            "ls apps",
+            "git add apps",
+        ] {
+            assert!(!denied(ok), "{ok}");
         }
     }
 

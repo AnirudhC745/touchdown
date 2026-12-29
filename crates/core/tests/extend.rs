@@ -727,3 +727,20 @@ fn text_that_moves_to_another_file_asks_again() {
     fs::rename(b.project.join("AGENTS.md"), b.project.join(".mcp.json")).unwrap();
     assert_ne!(before.print, project_extras(&b.project).unwrap().print);
 }
+
+#[test]
+fn notes_about_connections_that_cannot_be_read_are_not_passed_over() {
+    let run = |n: u8| {
+        let line = format!("echo {n} \"v=$HYPERFRAMES_STANDALONE_CLI_VERSION.\"");
+        Reply::call("shell", json!({"command": line}))
+    };
+    let b = Bed::script(&[("a.txt", "x")], vec![run(1), run(2), Reply::text("ok")]);
+    fs::create_dir_all(&b.home.0).unwrap();
+    fs::write(b.home.path("apps.json"), "{").unwrap();
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("v=.") && r[1].contains("v=."), "{r:?}");
+    let events = b.ui.events.lock().unwrap();
+    let said = |e: &&Event| matches!(e, Event::Notice(n) if n.contains("apps.json cannot be read"));
+    assert_eq!(events.iter().filter(said).count(), 1);
+}

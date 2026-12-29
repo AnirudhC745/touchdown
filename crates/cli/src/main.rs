@@ -899,14 +899,15 @@ fn apps(router: &Router, dir: &Path, a: &Args) -> Res {
         println!("{}", clean(&app.remove(home)?));
         return ok();
     }
-    let places = places();
+    let root = config::project_root(dir).unwrap_or(home.0.clone());
+    let places = places(&root);
     if !agrees(&app.offer(home, &places, router.tensorfactory().key.is_some())?) {
         return Err("Nothing was set up.".into());
     }
     let cancel = Cancel::default();
     stop_on(&cancel, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
     println!("{}", dim("Setting it up. If it has to be downloaded, this can take a few minutes."));
-    println!("{} {}", green("✓"), clean(&app.add(home, &places, dir, &cancel)?));
+    println!("{} {}", green("✓"), clean(&app.add(home, &places, &root, &cancel)?));
     println!("{}", dim("A conversation that is open already sees it after a restart."));
     ok()
 }
