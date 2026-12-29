@@ -307,11 +307,11 @@ Below that it says why there was no call. The oldest commit comes first.
 
 **What is compared.** Each commit with the one before it. A merge counts as one commit, compared with the state of the branch before the merge. The commits that it brought in are not listed. Your open changes count for nothing: every commit is tested in a clean copy, also the last one, and your files, branches, stash and index stay as they are.
 
-**When it says `NO GOOD`.** A test failed that this commit did not touch and that passed one commit earlier, and both happened twice. Or the code cannot be read or built any more. Below it stands the first later commit where all tests pass again, if these tests are still there and not skipped.
+**When it says `NO GOOD`.** A test failed that this commit did not touch and that passed one commit earlier, and both happened at least three times. If the same test turns out to be flaky at another of these commits, no commit is blamed for it. Or the code cannot be read or built any more. Below it stands the first later commit where all tests pass again, if these tests are still there and not skipped.
 
 **When it says `NO CALL`.** The packages on your computer are those of today. A commit that asks for other packages, or for a newer Node or Python than yours, is not judged. The same goes for a failure in a commit that changed packages, for a new or changed test that fails, for a failure that another one may have hidden before, for flaky tests, for tests that need the internet or a file that git ignores, for a commit with another test command, and for a commit whose tests take too long. After two that take too long, it does not try the older ones. With `--check` the same command runs everywhere.
 
-**It takes a while.** Every commit runs your tests once, and a break three times or more. It says how much time is left. Commits with the same files are tested once.
+**It takes a while.** Every commit runs your tests once, and what looks like a break six times or more in all, so that chance blames nobody. It says how much time is left. Commits with the same files are tested once.
 
 **No names.** The record says what happened to the code, and not who did it. It leaves out authors, also from the line that GitHub writes for a merge. The rest of a message is shown as it was written, so read it before you share it.
 
