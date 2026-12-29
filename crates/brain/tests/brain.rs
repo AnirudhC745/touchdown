@@ -352,6 +352,25 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_maven_wrapper() {
+    let t = temp("maven");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("pom.xml", "<project/>\n"), ("mvnw", "#!/bin/sh\n")], Some("./mvnw -q test")),
+        (&[("pom.xml", "<project/>\n")], Some("mvn -q test")),
+        (&[("mvnw", "#!/bin/sh\n")], None),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_composer() {
     let t = temp("composer");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);

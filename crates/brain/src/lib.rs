@@ -11,7 +11,8 @@ mod map;
 mod symbols;
 
 pub use detect::{
-    build_command, cargo_default, check_command, has_cmake_tests, has_jvm_tests, pytest_list, without_pytest,
+    build_command, cargo_default, check_command, has_cmake_tests, has_jvm_tests, is_jvm_check, pytest_list,
+    without_pytest,
 };
 pub use map::{FileInfo, Map};
 pub use symbols::{Definition, language};

@@ -382,7 +382,7 @@ impl Game {
                 ..Verdict::new(Call::NoCall, "A program that the tests need is not installed.")
             });
         }
-        let jvm = self.line.contains("gradlew test") || self.line.starts_with("mvn ");
+        let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
             return no_call("No tests ran.");
         }
