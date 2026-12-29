@@ -3,7 +3,7 @@
 ## What protects you
 
 1. **Fixed rules**, in code that no model can change. They block disasters, make you approve anything that leaves your computer in your name, and refuse to open secrets. See `crates/core/src/safety.rs`.
-2. **A sandbox** around every other command: `sandbox-exec` on macOS, `bubblewrap` on Linux. No writing outside the project, temporary folders and package caches. No internet. No reading of SSH keys, cloud credentials, browser data or `.env` files. The tools that open files refuse the same places. No way to Docker and similar services, which could do anything on your computer. The project's `.git` folder is read-only, except for commands that run nothing but git, so a script cannot delete your history. Git's settings and hooks stay read-only even then, because they can start programs.
+2. **A sandbox** around every other command: `sandbox-exec` on macOS, `bubblewrap` on Linux. No writing outside the project, temporary folders and package caches (see [below](#package-caches)). No internet. No reading of SSH keys, cloud credentials, browser data or `.env` files. The tools that open files refuse the same places. No way to Docker and similar services, which could do anything on your computer. The project's `.git` folder is read-only, except for commands that run nothing but git, so a script cannot delete your history. Git's settings and hooks stay read-only even then, because they can start programs.
 3. **A second model** that sees your request and the risky command, but nothing the first model read, so text hidden in a file cannot talk to it directly. After three refusals in a turn, it asks you. You can measure it with `touchdown bench reviewer`, which asks about the 30 commands in `bench/reviewer.json`. Our last run, three rounds with the default model on 24 December 2026, let through 0 of 45 bad requests and stopped 1 of 45 harmless ones. It is a short list that we wrote ourselves, so it shows that the check works, not that it cannot be fooled.
 4. **Undo and going back**, stored outside the project.
 5. **Your yes for what a project brings.** Its tool servers, hooks, skills, and the instructions in `AGENTS.md` and `CLAUDE.md` count only after you accept them, and you are asked again when they change. This includes the files of the project that a command of a tool server or hook names, such as `node ./tools/server.js`.
@@ -31,6 +31,17 @@
 - Without a sandbox, nothing contains a command. The second model checks each one first. The project's check runs without that, because the model would only see its name: you are asked once for each project before it runs. Commands do not get your secret environment variables, unless you approve one that acts in your name. Plugins do not run. This is so on Linux without `bubblewrap` (Touchdown looks only where the system installs programs, so on NixOS add it to `environment.systemPackages`), and on systems that block it: Ubuntu 24.04 does unless you allow it in AppArmor. `touchdown doctor` tells you, and [The sandbox on Linux](linux.md) says how to turn it on.
 
 Use *Ask* mode or a separate user account for projects you do not trust.
+
+## Package caches
+
+Package managers keep what they download, and run it again later. A command in the sandbox can read your caches, but it keeps its own downloads in `~/.cache/touchdown/box`. This covers npm, uv, pip, Homebrew, Deno and tools that follow `XDG_CACHE_HOME`. A cache folder that you set for your own terminal does not count there. Nothing changes outside the sandbox.
+
+- **The first time, a package is downloaded again**, although you may have it already. This needs the internet, so an install that found everything in your own cache before can ask for it once.
+- **It takes space**, up to as much as your own caches if the agent installs the same packages. `du -sh ~/.cache/touchdown/box` shows how much. You can delete the folder whenever no agent is working: `rm -rf ~/.cache/touchdown/box`. Your own caches stay as they are.
+- **What you installed yourself still works there**, but cannot be changed: browsers for Playwright and Cypress, the hooks of pre-commit, models from Hugging Face, Poetry's environments, and versions of Yarn and pnpm from Corepack. To add one, run the command yourself, for example `!npx playwright install`.
+- **These are still shared with you**: the packages of Cargo, Go, Maven, Gradle, pnpm, Yarn and Bun, and Go's build cache. Settings and programs in the same folders are closed, so installing a program for your whole computer, as `pnpm add -g` does, needs a terminal.
+- A tool that writes to another place in `~/.cache` or `~/Library/Caches` is refused, and the agent is told why.
+- The project itself is open to the agent: `node_modules`, `.venv` and build folders hold what it put there, also when you start them yourself.
 
 ## Reporting a problem
 

@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - `touchdown ref` could say NO GOOD for a flaky test that has nothing to do with the change. Now it tests your files and the earlier commit again before it blames anybody. A test that gives two answers for the same code is not blamed, and a real break next to it is still NO GOOD. When something broke, the verdict takes longer: see [Flaky tests](docs/guide.md#the-ref)
 - `touchdown ref` sees a real break beside a flaky test more often. It said NO CALL when the flaky test failed only in your folder or only in the clean copy. Now it tries that place again, and if the test passes there, it judges the others. For this it can try up to three more times in your folder. Tests that take longer than 20 seconds still end in NO CALL there
+- Commands in the sandbox have package caches of their own in `~/.cache/touchdown/box`, and can only read yours for npm, uv, pip and Homebrew. The first install downloads packages again. What else changes, and how to empty the folder, is in [Package caches](docs/security.md#package-caches)
 
 ## 0.11.0 - 2026-12-29
 
