@@ -36,12 +36,12 @@ pub fn check_command(root: &Path) -> Option<String> {
         return Some("mix test".into());
     }
     if has("gradlew") {
-        return Some("./gradlew test".into());
+        return Some(wrapper(root, "gradlew", "test"));
     }
     if has("pom.xml") {
         // A project with its own Maven wrapper runs its tests without a Maven install.
         if has("mvnw") {
-            return Some("./mvnw -q test".into());
+            return Some(wrapper(root, "mvnw", "-q test"));
         }
         return Some("mvn -q test".into());
     }
@@ -172,9 +172,27 @@ pub fn has_cmake_tests(root: &Path) -> bool {
         .any(|l| ["enable_testing", "add_test", "include(ctest"].iter().any(|w| l.starts_with(w)))
 }
 
+/// How to start a project's own wrapper script. A wrapper committed from Windows may not be
+/// executable; it is a shell script, so `sh` can still start it. When the mode cannot be
+/// read, stay with starting it directly.
+fn wrapper(root: &Path, name: &str, args: &str) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join(name)).map(|m| m.permissions().mode());
+        if mode.is_ok_and(|m| m & 0o111 == 0) {
+            return format!("sh ./{name} {args}");
+        }
+    }
+    format!("./{name} {args}")
+}
+
 /// Whether a check command runs a Java or Kotlin project's tests with Gradle or Maven.
 pub fn is_jvm_check(line: &str) -> bool {
-    line.contains("gradlew test") || line.starts_with("mvn ") || line.starts_with("./mvnw ")
+    line.contains("gradlew test")
+        || line.starts_with("mvn ")
+        || line.starts_with("./mvnw ")
+        || line.starts_with("sh ./mvnw ")
 }
 
 /// Whether a Java or Kotlin project has any tests. Its tools say nothing when it has none.

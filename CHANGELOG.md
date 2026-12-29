@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In PHP projects, Touchdown uses the `test` script of `composer.json` when the packages are installed. Before, it started Pest or PHPUnit directly and missed the options in that script. Thanks to @jay23606
 - `composer test` counts as running tests and not as a download, and Composer no longer ends it after five minutes
 - A provider with one model is "ready: 1 model" now, not "1 models"
+- A Java project whose `gradlew` or `mvnw` is not executable, as happens when it was committed from Windows, is checked by starting the wrapper with `sh` instead of failing with "Permission denied"
 
 ## 0.10.0 - 2026-12-28
 
