@@ -85,7 +85,8 @@ impl Limits {
             [".brain", ".mcp.json", ".touchdown"].iter().map(|p| root.join(p)).collect();
         const STARTS: &[&str] = &["hooks", "config", "config.worktree"];
         let own = root.join(".git");
-        if !may {
+        // In a linked worktree it is a file that names the real git folder, and git itself never changes it.
+        if !may || own.is_file() {
             protect.push(own.clone());
         } else if own.exists() {
             protect.extend(STARTS.iter().map(|p| own.join(p)));

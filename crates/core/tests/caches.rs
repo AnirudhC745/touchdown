@@ -172,6 +172,25 @@ fn an_open_folder_cannot_become_a_link() {
 }
 
 #[test]
+fn the_git_file_of_a_linked_worktree_stays() {
+    let (_one, home) = (alone(), home());
+    if !available() || !has("git") {
+        return;
+    }
+    let said = outside(
+        "g='git -c user.name=a -c user.email=a@b'; mkdir main && cd main && $g init -q . && $g commit -q --allow-empty -m one && $g worktree add -q ../linked",
+    );
+    let file = home.join("linked/.git");
+    let before = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{e} {said}"));
+    let said = boxed_in(
+        &home.join("linked"),
+        "echo x > .git; mv .git other; rm -f .git; git -c user.name=a -c user.email=a@b commit -q --allow-empty -m two; git log --format=%s",
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert!(said.starts_with("two\none\n"), "{said}");
+}
+
+#[test]
 fn npx_runs_what_was_installed() {
     let (_one, home) = (alone(), home());
     if !available() || !has("npx") {
