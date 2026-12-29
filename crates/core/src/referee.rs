@@ -297,6 +297,17 @@ struct Game {
 const SLOW: Duration = Duration::from_secs(20);
 const VERY_SLOW: Duration = Duration::from_secs(120);
 
+/// How often to try again, by the time that one run takes.
+fn rounds(took: Duration) -> usize {
+    match took {
+        t if t <= SLOW => 3,
+        t if t <= VERY_SLOW => 2,
+        _ => 1,
+    }
+}
+
+const DIFFERS: &str = "the tests behave differently in a clean copy of your project";
+
 /// One run of the check: what the agent's own check returns, and the counts.
 struct Run {
     check: Check,
@@ -623,16 +634,25 @@ impl Game {
         let line = to_the_end(&self.line);
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
+        let began = Instant::now();
         let same = self.in_copy(place, &dir, &line)?;
+        let took = began.elapsed();
         if same.check.ok {
             return Ok(Before::OnlyHere);
         }
         if !same.ended() {
             return unknown("the tests did not run to their end in a clean copy of your project");
         }
-        if !alike(now, &same, line != self.line) {
-            return unknown("the tests behave differently in a clean copy of your project");
-        }
+        let known = match alike(now, &same, line != self.line) {
+            true => None,
+            false => {
+                let again = |place: &mut Place| {
+                    let dir = self.fresh(place, &state, true)?;
+                    self.in_copy(place, &dir, &line).map(Some)
+                };
+                Some(self.settle(place, &line, now, &same, took, again).ok_or(DIFFERS)?)
+            }
+        };
         let first = now.counts.extras.clone();
         // It may have run longer, and then it knows more.
         *now = same;
@@ -650,7 +670,7 @@ impl Game {
             let dir = g.fresh(place, &state, new)?;
             g.in_copy(place, &dir, few.unwrap_or(&line)).map(Some)
         };
-        let (b, unsteady) = self.confirm(place, &line, took, now, &old, b, again);
+        let (b, unsteady) = self.confirm(place, &line, took, now, &old, b, known, again);
         self.unsteady.extend(unsteady);
         Ok(b)
     }
@@ -681,8 +701,20 @@ impl Game {
         now: &Run,
         old: &Run,
         b: Before,
+        known: Option<Vec<String>>,
         again: impl Fn(&Game, &mut Place, bool, Option<&str>) -> Result<Option<Run>>,
     ) -> (Before, Vec<String>) {
+        // Where the copy and the folder did not agree, only a test that failed in both can say something.
+        let differs = known.is_some();
+        let known = known.unwrap_or_default();
+        let sure = match &b {
+            Before::Passed => now.check.failed.iter().any(|t| !known.contains(t)),
+            Before::Some { new, .. } => new.iter().any(|t| !known.contains(t)),
+            _ => false,
+        };
+        if differs && !sure {
+            return (Before::Unknown(DIFFERS.into()), vec![]);
+        }
         // An empty name stands for the whole check, when the output names nothing or only the count is worse.
         let mut blamed = match &b {
             Before::Passed if !now.check.failed.is_empty() => now.check.failed.clone(),
@@ -696,12 +728,9 @@ impl Game {
             Before::Passed | Before::Worse(_) => vec![String::new()],
             _ => return (b, vec![]),
         };
+        blamed.retain(|t| !known.contains(t));
         self.ui.event(Event::Notice("It looks broken. Testing it again to be sure.".into()));
-        let rounds = match took {
-            t if t <= SLOW => 3,
-            t if t <= VERY_SLOW => 2,
-            _ => 1,
-        };
+        let rounds = rounds(took);
         let broken = |r: &Run| r.counts.broken.unwrap_or(0);
         // With fewer results than before, a test that is not named may not have run.
         let whole =
@@ -725,7 +754,7 @@ impl Game {
         };
         // Alone they are quick, but a test can fail only because of what runs before it.
         let mut few = results::only(line, &blamed).filter(|_| took > SLOW && !blamed[0].is_empty());
-        let (mut unsteady, mut there) = (vec![], false);
+        let (mut unsteady, mut there) = (known, false);
         // A run that was cut off or could not start says nothing, so what was seen before still counts.
         let mut run =
             |new: bool, few: Option<&str>| again(self, place, new, few).ok().flatten().filter(Run::ended);
@@ -764,6 +793,53 @@ impl Game {
         (b, unsteady)
     }
 
+    /// Other tests failed in the copy than in the user's folder. Either some of them are flaky, or the copy lacks
+    /// something, and then it proves nothing. Whatever is missing is missing every time. So each test that
+    /// failed in one place only has to pass there too, in another run of the same code. Returns these tests,
+    /// if the others kept failing in both places.
+    fn settle(
+        &self,
+        place: &mut Place,
+        line: &str,
+        now: &Run,
+        same: &Run,
+        took: Duration,
+        again: impl Fn(&mut Place) -> Result<Option<Run>>,
+    ) -> Option<Vec<String>> {
+        let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
+        let (here, there) = (set(now), set(same));
+        let mut both: BTreeSet<String> = here.intersection(&there).cloned().collect();
+        let mut open = [&here - &there, &there - &here];
+        let mut unsteady: Vec<String> = open.iter().flatten().cloned().collect();
+        let notes = place.base.join("notes");
+        self.ui.event(Event::Notice("Tests fail differently in a copy. Testing it again.".into()));
+        for _ in 0..rounds(took) {
+            for (i, first) in [now, same].into_iter().enumerate() {
+                if both.is_empty() {
+                    return None;
+                }
+                if open[i].is_empty() {
+                    continue;
+                }
+                let run = match i {
+                    0 => self.run(&self.root, &notes, line),
+                    _ => again(place),
+                };
+                let r = run.ok().flatten().filter(Run::ended)?;
+                // With fewer results than before, a test that is not named may not have run.
+                let whole =
+                    r.check.ok || tally(&r.counts).zip(tally(&first.counts)).is_some_and(|(r, n)| r.0 >= n.0);
+                if !whole {
+                    continue;
+                }
+                open[i].retain(|t| r.check.failed.contains(t));
+                unsteady.extend(both.iter().filter(|t| !r.check.failed.contains(t)).cloned());
+                both.retain(|t| r.check.failed.contains(t));
+            }
+        }
+        (open.iter().all(BTreeSet::is_empty) && !both.is_empty()).then_some(unsteady)
+    }
+
     /// The same for `npm test` with a script like `lint && test`, step by step, because a step that fails
     /// hides the ones after it. `None` when the script cannot be taken apart safely.
     fn by_steps(
@@ -790,7 +866,9 @@ impl Game {
         let state = State::read(eyes, point)?;
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
+        let began = Instant::now();
         let Some(same) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
+        let took = began.elapsed();
         let Some(first) = same.iter().position(|r| !r.check.ok) else {
             return Ok(Some(self.decide(now, Before::OnlyHere)));
         };
@@ -798,9 +876,16 @@ impl Game {
             return Err("the tests did not run to their end in a clean copy of your project".into());
         }
         // In the user's folder everything stopped at the first step that failed.
-        if !alike(now, &same[first], to_the_end(&steps[first]) != steps[first]) {
-            return Err("the tests behave differently in a clean copy of your project".into());
-        }
+        let mut known = match alike(now, &same[first], to_the_end(&steps[first]) != steps[first]) {
+            true => None,
+            false => {
+                let again = |place: &mut Place| {
+                    let dir = self.fresh(place, &state, true)?;
+                    Ok(self.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(first)))
+                };
+                Some(self.settle(place, &self.line, now, &same[first], took, again).ok_or(DIFFERS)?)
+            }
+        };
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
         let began = Instant::now();
@@ -828,7 +913,8 @@ impl Game {
                 Ok(g.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(i)))
             };
             let b = b.unwrap_or_else(Before::Unknown);
-            let (b, more) = self.confirm(place, &self.line, took, now, old, b, again);
+            let (b, more) =
+                self.confirm(place, &self.line, took, now, old, b, known.take_if(|_| i == first), again);
             unsteady.extend(more);
             let mut v = self.decide_and_hint(now, b, Some(&old.counts));
             if v.output.is_empty() && now.check.failed.is_empty() {
@@ -1201,7 +1287,7 @@ impl Game {
             state.bring(&self.root, &dir)?;
             let same = self.in_copy(place, &dir, &self.line)?;
             if tally(&same.counts) != Some(here) {
-                return Err("the tests behave differently in a clean copy of your project".into());
+                return Err(DIFFERS.into());
             }
         }
         Ok(there)

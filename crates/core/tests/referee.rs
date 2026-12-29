@@ -1718,3 +1718,71 @@ fn cargo_never_tests_the_code_of_another_copy() {
     let v = judge_with(&b, |_| {});
     assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["adds".to_string()][..]), "{v:?}");
 }
+
+/// The flaky test fails in the project and passes in the copy, or the other way round. In another run at the
+/// same place it passes, so the copy is not to blame, and `real` failed everywhere.
+#[test]
+fn a_break_is_seen_beside_a_test_that_fails_in_one_place_by_chance() {
+    for check in ["sh run.sh", "npm test"] {
+        if check == "npm test" && std::process::Command::new("npm").arg("--version").output().is_err() {
+            continue;
+        }
+        for after in ["xx.", "..xx."] {
+            let b = planned(".", after, "new bad\n", true);
+            let v = judge(&b, check);
+            assert_eq!(
+                (v.call, &v.failed[..]),
+                (Call::NoGood, &["a.py::real".to_string()][..]),
+                "{after}: {v:?}"
+            );
+            assert!(v.notes.iter().any(|n| n.contains("two answers: `a.py::luck`")), "{v:?}");
+        }
+    }
+}
+
+/// `luck` did not pass again where it failed, so nobody knows whether the copy lacks something.
+#[test]
+fn a_test_that_keeps_failing_in_one_place_only_ends_the_comparison() {
+    let b = planned(".", "..x", "new bad\n", true);
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains("behave differently in a clean copy"), "{v:?}");
+}
+
+/// Something is missing in the copy, or only there in the project. Then the copy proves nothing, also not about
+/// the test that fails in both, and a flaky test beside it is no excuse.
+#[test]
+fn a_copy_that_lacks_something_still_blames_nobody() {
+    let missing = "[ -e data ] || add needs";
+    let only_here = "[ ! -e data ] || add local";
+    let away = "case $PWD in *touchdown-ref-*) add place;; esac";
+    for (odd, luck) in [missing, only_here, away].into_iter().flat_map(|o| [(o, false), (o, true)]) {
+        let b = planned(".", if luck { "..xx." } else { "." }, "old\n", true);
+        let run = fs::read_to_string(b.project.join("run.sh")).unwrap();
+        let add = format!("bad=0\nadd() {{ bad=$((bad+1)); echo \"FAILED a.py::$1\"; }}\n{odd}\n");
+        put(
+            &b,
+            "run.sh",
+            &run.replace("bad=0\n", &add).replace("3 passed", "4 passed").replace("$((3-bad))", "$((4-bad))"),
+        );
+        put(&b, ".gitignore", "data\n");
+        git(&b.project, &["add", "-A"]);
+        commit_at(&b, "third", -3);
+        put(&b, "data", "x");
+        put(&b, "code", "new bad\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!(v.call, Call::NoCall, "{odd} {luck}: {v:?}");
+        assert!(v.reason.contains("behave differently in a clean copy"), "{odd} {luck}: {v:?}");
+    }
+}
+
+/// The flaky test may be new, so the old failure beside it does not acquit the change.
+#[test]
+fn an_old_failure_beside_a_flaky_test_is_no_call() {
+    let b = planned(".", "xx.", "old bad\n", true);
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "third", -3);
+    put(&b, "code", "new bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
