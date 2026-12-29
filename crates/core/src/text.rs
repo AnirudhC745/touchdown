@@ -46,8 +46,7 @@ pub fn quote(s: &str) -> String {
 
 /// Words back into one line a shell would read the same way.
 pub fn join_words(words: &[String]) -> String {
-    let plain =
-        |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_./:=@%+,~$<>&".contains(c));
+    let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "-_./:=@%+,".contains(c));
     words.iter().map(|w| if plain(w) { w.clone() } else { quote(w) }).collect::<Vec<_>>().join(" ")
 }
 
@@ -78,8 +77,14 @@ pub(crate) fn move_paths(text: &str, from: &std::path::Path, to: &std::path::Pat
 
 #[cfg(test)]
 mod tests {
-    use super::move_paths;
+    use super::{join_words, move_paths};
     use std::path::Path;
+
+    #[test]
+    fn shell_metacharacters_stay_literal() {
+        let words = ["echo", "a&b", "$HOME/x", "a<b", "a>b", "~/x"].map(String::from);
+        assert_eq!(join_words(&words), "echo 'a&b' '$HOME/x' 'a<b' 'a>b' '~/x'");
+    }
 
     #[test]
     fn moves_a_folder_and_not_its_neighbours() {

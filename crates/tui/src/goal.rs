@@ -83,6 +83,9 @@ impl Goal {
 
     /// Each test that had to be fixed, the open ones first.
     pub fn tests(&self, max: usize) -> Vec<String> {
+        if max == 0 {
+            return vec![];
+        }
         let Some(l) = &self.last else { return vec![] };
         let (open, done): (Vec<_>, Vec<_>) = self.needs.iter().partition(|n| l.failed.contains(n));
         let open = open.iter().map(|n| format!("{} {}", red("✗"), clean(short(n))));
@@ -247,6 +250,14 @@ mod tests {
         assert_eq!(g.words(), "tests fail");
         g.see(run(false, &["a", "b", "c", "d"]));
         assert_eq!(g.tests(3).len(), 3);
+    }
+
+    #[test]
+    fn tests_fit_even_when_only_the_summary_has_room() {
+        let mut g = Goal::default();
+        g.see(run(false, &["a", "b"]));
+        assert!(g.tests(0).is_empty());
+        assert_eq!(g.tests(1), [dim("2 more")]);
     }
 
     #[test]
