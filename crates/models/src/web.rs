@@ -132,19 +132,28 @@ pub fn this_computer(url: &str) -> bool {
 }
 
 pub(crate) fn join(base: &str, to: &str) -> String {
-    if to.contains("://") {
+    fn scheme_of(s: &str) -> Option<&str> {
+        let (scheme, _) = s.split_once("://")?;
+        let valid = scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+        valid.then_some(scheme)
+    }
+    if scheme_of(to).is_some() {
         return to.into();
     }
-    let scheme = base.split("://").next().unwrap_or("https");
+    let path = &base[..base.find(['?', '#']).unwrap_or(base.len())];
+    let Some(scheme) = scheme_of(path) else { return to.into() };
     if let Some(rest) = to.strip_prefix("//") {
         return format!("{scheme}://{rest}");
     }
     let after = scheme.len() + 3;
-    let root = base[after..].find('/').map_or(base.len(), |i| i + after);
+    let root = path[after..].find('/').map_or(path.len(), |i| i + after);
     if to.starts_with('/') {
-        return format!("{}{to}", &base[..root]);
+        return format!("{}{to}", &path[..root]);
     }
-    let path = &base[..base.find(['?', '#']).unwrap_or(base.len())];
+    if to.starts_with('?') {
+        return format!("{path}{to}");
+    }
     match path[after..].rfind('/') {
         Some(i) => format!("{}/{to}", &path[..i + after]),
         None => format!("{path}/{to}"),
@@ -536,6 +545,26 @@ mod tests {
         for bad in ["ftp://a.b", "https://good.com@evil.com/", "file:///etc/passwd", "https://", "x"] {
             assert_eq!(host(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn links_without_a_base_keep_their_targets() {
+        assert_eq!(page_text("<a href=x>hi</a>", "").1, "hi (x)");
+        assert_eq!(page_text("<a href=/x>hi</a>", "").1, "hi (/x)");
+        assert_eq!(join("docs/index.html", "x"), "x");
+        assert_eq!(join("docs?next=https://e.com", "x"), "x");
+        assert_eq!(join("https://e.com?q=1", "/x"), "https://e.com/x");
+        assert_eq!(join("https://e.com?q=/z", "/x"), "https://e.com/x");
+        assert_eq!(join("https://e.com#top", "/x"), "https://e.com/x");
+        assert_eq!(
+            join("https://e.com/a", "/login?next=https://e.com/b"),
+            "https://e.com/login?next=https://e.com/b"
+        );
+        assert_eq!(
+            join("https://e.com/a", "//f.com/y?next=https://e.com"),
+            "https://f.com/y?next=https://e.com"
+        );
+        assert_eq!(join("https://e.com/docs/page?p=1", "?p=2"), "https://e.com/docs/page?p=2");
     }
 
     #[test]
