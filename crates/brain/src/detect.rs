@@ -260,7 +260,20 @@ fn package_tool(root: &Path) -> &'static str {
 }
 
 fn just_target(root: &Path, target: &str) -> bool {
-    fs::read_to_string(root.join("justfile")).is_ok_and(|text| {
+    // `just` accepts `justfile` or `.justfile` with any capitalization, and refuses when more than one exists.
+    let Ok(entries) = fs::read_dir(root) else { return false };
+    let mut found = entries.flatten().filter_map(|e| {
+        let name = e.file_name();
+        let s = name.to_str()?;
+        let is_just = s.eq_ignore_ascii_case("justfile") || s.eq_ignore_ascii_case(".justfile");
+        let path = e.path();
+        (is_just && path.is_file()).then_some(path)
+    });
+    let Some(path) = found.next() else { return false };
+    if found.next().is_some() {
+        return false;
+    }
+    fs::read_to_string(path).is_ok_and(|text| {
         text.lines().any(|line| {
             // Recipes start at column zero. An optional @ suppresses command echo.
             let line = line.strip_prefix('@').unwrap_or(line);

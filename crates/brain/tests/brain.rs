@@ -308,8 +308,6 @@ fn notes_carry_a_date_and_the_brief_counts_what_it_drops() {
 #[test]
 fn detects_just() {
     let t = temp("just");
-    let p = t.join("p");
-    let file = p.join("justfile");
     let cases = [
         ("build:\n    echo build\n", None),
         ("test := \"x\"\n", None),
@@ -320,10 +318,27 @@ fn detects_just() {
         ("test *args:\n    cargo test\n", Some("just test")),
         ("@test:\n    cargo test\n", Some("just test")),
     ];
-    for (contents, expected) in cases {
-        fs::write(&file, contents).unwrap();
-        assert_eq!(check_command(&p).as_deref(), expected, "{contents}");
+    for (i, name) in ["justfile", "Justfile", "JUSTFILE", ".justfile", ".Justfile"].iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        fs::create_dir_all(&p).unwrap();
+        let file = p.join(name);
+        for (contents, expected) in cases {
+            fs::write(&file, contents).unwrap();
+            assert_eq!(check_command(&p).as_deref(), expected, "{name}: {contents}");
+        }
     }
+
+    // A directory named `justfile` is ignored, while two candidate files make `just` refuse to run.
+    let dir_case = t.join("dir");
+    fs::create_dir_all(dir_case.join("justfile")).unwrap();
+    fs::write(dir_case.join(".justfile"), "test:\n    cargo test\n").unwrap();
+    assert_eq!(check_command(&dir_case).as_deref(), Some("just test"));
+
+    let both = t.join("both");
+    fs::create_dir_all(&both).unwrap();
+    fs::write(both.join("justfile"), "test:\n    cargo test\n").unwrap();
+    fs::write(both.join(".justfile"), "build:\n    echo build\n").unwrap();
+    assert_eq!(check_command(&both), None);
 }
 
 #[test]
