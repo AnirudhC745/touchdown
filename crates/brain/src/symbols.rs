@@ -92,6 +92,11 @@ const RULES: &[Rules] = &[
         extensions: &["ex", "exs"],
         pattern: r"^\s*(?:defp?|defmodule|defmacro)\s+([A-Za-z_][\w.?!]*)",
     },
+    Rules {
+        name: "Haskell",
+        extensions: &["hs"],
+        pattern: r"^(?:data|newtype|type|class(?:\s+[^=-]+=>)?)\s+([A-Z][\w']*)|^([a-z_][\w']*)\s*::",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -243,7 +248,21 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let mut out: Vec<Definition> = vec![];
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
+    let mut in_record = false;
     for (n, line) in lines.iter().enumerate() {
+        if RULES[i].name == "Haskell" {
+            // Inside record braces, a field can start in column one just like a function signature.
+            let code = line.split_once("--").map_or(*line, |(code, _)| code);
+            if in_record {
+                in_record = !code.contains('}');
+                continue;
+            }
+            if let Some((head, fields)) = code.split_once('{') {
+                let constructor = head.split_whitespace().next_back();
+                in_record = !fields.contains('}')
+                    && constructor.is_none_or(|name| name.starts_with(char::is_uppercase));
+            }
+        }
         if line.len() > 400 || line.trim().is_empty() {
             continue;
         }
@@ -493,6 +512,47 @@ switch (x) {}
                 "main"
             ]
         );
+    }
+
+    #[test]
+    fn haskell() {
+        let text = r#"
+module Shop.Cart where
+
+data Item = Item { itemName :: String, price :: Int }
+newtype Total = Total Int
+type Cart = [Item]
+
+class Priced a where
+  cost :: a -> Int
+
+total :: Cart -> Total
+total = Total . sum . map price
+"#;
+        assert_eq!(language(Path::new("Cart.hs")), Some("Haskell"));
+        assert_eq!(names("Cart.hs", text), ["Item", "Total", "Cart", "Priced", "total"]);
+
+        let text = r#"
+-- data Ignored = Ignored
+-- skipped :: Int
+data Row = Row {
+first :: Int,
+-- the closing } is below
+second :: Int
+}
+
+newtype Label = Label
+  {
+    label :: String
+  }
+
+class Eq a => Keyed a where
+  key :: a -> Int
+
+go' :: Row -> Int
+go' = first
+"#;
+        assert_eq!(names("Row.hs", text), ["Row", "Label", "Keyed", "go'"]);
     }
 
     #[test]
