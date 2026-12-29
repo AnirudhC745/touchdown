@@ -163,7 +163,7 @@ fn real(p: &Path) -> PathBuf {
 }
 
 /// The links on the way to `p`, each in the folder where it really is, and the place at the end, there or not.
-fn way(p: &Path) -> (Vec<PathBuf>, PathBuf) {
+pub(crate) fn way(p: &Path) -> (Vec<PathBuf>, PathBuf) {
     let parts = |p: &Path| p.components().rev().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>();
     let (mut left, mut at, mut links) = (parts(p), PathBuf::new(), vec![]);
     while let Some(part) = left.pop() {
@@ -378,8 +378,15 @@ fn linux_args(l: &Limits) -> Vec<String> {
     for p in folders_above(existing.into_iter(), &l.write) {
         a.extend(["--bind".into(), s(&p), s(&p)]);
     }
+    // The same for the folders around what a protected link leads through. The link itself cannot be held by a
+    // mount, and neither can what is not there: `entries` looks at those when the command is over.
+    let ways = l.protect.iter().map(|p| way(p)).filter(|(links, _)| !links.is_empty());
+    let ways: Vec<PathBuf> = ways.flat_map(|(links, end)| links.into_iter().chain([end])).collect();
+    for p in folders_above(ways.iter(), &l.write).iter().filter(|p| p.exists()) {
+        a.extend(["--bind".into(), s(p), s(p)]);
+    }
     for p in l.protect.iter().filter(|p| p.exists()) {
-        a.extend(["--ro-bind".into(), s(p), s(p)]);
+        a.extend(["--ro-bind".into(), s(&real(p)), s(&real(p))]);
     }
     // `/var/run` is often a link, and a mount through a link fails.
     let mut doors: Vec<PathBuf> = DOORS.iter().filter_map(|d| Path::new(d).canonicalize().ok()).collect();
@@ -557,6 +564,38 @@ mod tests {
             assert_eq!(text, "ok\n");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn on_linux_what_a_protected_link_leads_to_is_closed() {
+        let d = std::env::temp_dir().join(format!("td-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("app/sub/git")).unwrap();
+        std::fs::create_dir_all(d.join("out/git")).unwrap();
+        let d = d.canonicalize().unwrap();
+        let app = d.join("app");
+        for (to, end) in [("sub/git".into(), "app/sub/git"), (d.join("out/git"), "out/git")] {
+            std::os::unix::fs::symlink(to, app.join(".git")).unwrap();
+            let args = linux_args(&Limits {
+                write: vec![app.clone()],
+                protect: vec![app.join(".git"), app.join(".brain")],
+                ..Default::default()
+            });
+            let at = |how: &str, p: &Path| {
+                let p = p.to_string_lossy();
+                args.windows(3).position(|w| w[0] == how && w[1] == p && w[2] == p)
+            };
+            // The place itself, because no mount can be made at a link, and after the folder that is around it.
+            let closed = at("--ro-bind", &d.join(end)).unwrap();
+            assert!(at("--ro-bind", &app.join(".git")).is_none(), "{args:?}");
+            if end.starts_with("app") {
+                assert!(at("--bind", &app.join("sub")).unwrap() < closed, "{args:?}");
+            }
+            // Nothing is made for what is not there.
+            assert!(!args.iter().any(|a| a.contains(".brain")), "{args:?}");
+            std::fs::remove_file(app.join(".git")).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

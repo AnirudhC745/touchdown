@@ -156,7 +156,7 @@ impl Group {
         Ok((cmd.spawn()?, group))
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         #[cfg(unix)]
         self.signal(libc::SIGKILL);
     }
@@ -272,6 +272,45 @@ impl Output {
     }
 }
 
+/// The sandbox on Linux has processes of its own, which are not in our group. The system ends them when the
+/// sandbox ends, but a moment later, and until then they can still write.
+pub(crate) struct World {
+    boxed: bool,
+    first: Option<String>,
+}
+
+impl World {
+    pub(crate) fn of(cmd: &Command) -> World {
+        let boxed = cfg!(target_os = "linux")
+            && std::path::Path::new(cmd.get_program()).file_name().is_some_and(|n| n == "bwrap");
+        World { boxed, first: None }
+    }
+
+    /// Notes the first process in there. Everything else in there ends before it does.
+    pub(crate) fn see(&mut self, sandbox: &Child) {
+        if self.boxed && self.first.is_none() {
+            let id = sandbox.id();
+            let all = std::fs::read_to_string(format!("/proc/{id}/task/{id}/children")).unwrap_or_default();
+            self.first = all.split_whitespace().next().map(String::from);
+        }
+    }
+
+    /// Once the sandbox has ended: until nothing in there runs any more.
+    pub(crate) fn wait(&self) {
+        let Some(first) = &self.first else { return };
+        let at = std::path::Path::new("/proc").join(first).join("stat");
+        // In a container it can stay in the list for ever, as ended. The name stands in brackets.
+        let runs = || {
+            let stat = std::fs::read_to_string(&at).unwrap_or_default();
+            stat.rsplit_once(") ").is_some_and(|(_, s)| !s.starts_with(['Z', 'X']))
+        };
+        let end = Instant::now() + Duration::from_secs(1);
+        while runs() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
         self.stop();
@@ -292,6 +331,7 @@ pub fn run(
     let (mut reader, writer) = std::io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut world = World::of(&cmd);
     let (mut child, group) = Group::spawn(&mut cmd)?;
     // Holds the write end of the pipe; the reader would never finish otherwise.
     drop(cmd);
@@ -310,6 +350,7 @@ pub fn run(
     let mut shown = Instant::now();
     let mut pause = 1;
     let code = loop {
+        world.see(&child);
         if let Some(status) = child.try_wait()? {
             break status.code();
         }
@@ -347,6 +388,7 @@ pub fn run(
     }
     // Also when nothing holds the pipe: a program that writes to a file would go on unseen.
     drop(group);
+    world.wait();
     let kept = std::mem::take(&mut *kept.lock().unwrap());
     let whole = (!kept.more).then(|| String::from_utf8_lossy(&kept.whole).into_owned());
     Ok(Output { text: kept.text(), whole, code, timed_out, took: started.elapsed(), left })

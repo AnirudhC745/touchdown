@@ -1,6 +1,7 @@
 //! Hooks: the user's own programs that run at fixed moments. Each gets one JSON object on stdin and may
 //! answer with another. The format is the one of the Agent Plugins specification.
 
+use crate::entries::{Act, Before};
 use crate::sandbox::{self, Limits};
 use crate::shell;
 use crate::text::{head, one_line};
@@ -80,6 +81,8 @@ pub struct Hooks {
     pub list: Vec<Hook>,
     pub session: Mutex<String>,
     pub root: PathBuf,
+    /// What changed in the project behind their back, for the user and the model.
+    pub(crate) told: Mutex<Vec<String>>,
 }
 
 impl Hooks {
@@ -144,9 +147,13 @@ impl Hooks {
         for (k, _) in std::env::vars_os().filter(|(k, _)| crate::redact::secret_env(&k.to_string_lossy())) {
             cmd.env_remove(k);
         }
+        let before = h.boxed.then(|| Before::note(&self.root, false));
         let o =
-            shell::run(cmd, Some(input.as_bytes().to_vec()), Duration::from_secs(30), cancel, &mut |_| {})
-                .map_err(|e| e.to_string())?;
+            shell::run(cmd, Some(input.as_bytes().to_vec()), Duration::from_secs(30), cancel, &mut |_| {});
+        if let Some(mut b) = before {
+            self.told.lock().unwrap().extend(b.compare(Act::Repair));
+        }
+        let o = o.map_err(|e| e.to_string())?;
         let text = o.text.trim();
         match o.code {
             Some(0) if text.is_empty() => Ok(Value::Null),

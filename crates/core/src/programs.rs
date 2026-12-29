@@ -1,7 +1,8 @@
 //! Apps and servers that the agent started for the user and that stay after the command: until they end,
 //! somebody stops them, or Touchdown ends.
 
-use crate::shell::Group;
+use crate::entries::{Act, Before};
+use crate::shell::{Group, World};
 use crate::text::{one_line, tail};
 use crate::ui::{Event, Ui};
 use crate::{Result, agent};
@@ -36,6 +37,12 @@ struct Inner {
     closed: bool,
 }
 
+impl Inner {
+    fn tell(&mut self, found: Vec<String>) {
+        self.news.extend(found.into_iter().map(|f| f + "\n"));
+    }
+}
+
 struct Program {
     id: usize,
     name: String,
@@ -44,22 +51,37 @@ struct Program {
     /// With an open input, because many servers end when theirs closes.
     child: Child,
     group: Group,
+    /// The entries of the project that it may not change, if it runs in the sandbox.
+    before: Option<Before>,
+    world: World,
+    ui: Arc<dyn Ui>,
 }
 
 impl Program {
     /// Also when only something that it started goes on.
     fn runs(&mut self) -> bool {
+        self.world.see(&self.child);
         matches!(self.child.try_wait(), Ok(None)) || !self.group.others().is_empty()
     }
 
-    fn end(mut self) {
+    /// Tells the user what changed in the project, and returns it for the model.
+    fn look(&mut self, act: Act) -> Vec<String> {
+        let said = self.before.as_mut().map_or(vec![], |b| b.compare(act));
+        said.iter().for_each(|s| self.ui.event(Event::Notice(s.clone())));
+        said
+    }
+
+    /// Returns what the last look found.
+    fn end(mut self, act: Act) -> Vec<String> {
         self.group.ask_to_end();
         let end = Instant::now() + LAST;
         while self.runs() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
         }
-        drop(self.group);
+        self.group.stop();
         let _ = self.child.wait();
+        self.world.wait();
+        self.look(act)
     }
 
     /// How it ended, once it has.
@@ -93,6 +115,7 @@ impl Programs {
         line: &str,
         cancel: &Cancel,
         ui: &Arc<dyn Ui>,
+        before: Option<Before>,
     ) -> Result<Started> {
         self.room()?;
         let (id, log) = {
@@ -108,14 +131,26 @@ impl Programs {
         let file = File::create_new(&log).map_err(failed)?;
         let (from, to) = std::io::pipe().map_err(failed)?;
         cmd.stdin(Stdio::piped()).stdout(to.try_clone().map_err(failed)?).stderr(to);
+        let world = World::of(&cmd);
         let (child, group) = Group::spawn(&mut cmd).map_err(failed)?;
         drop(cmd);
         let writing = std::thread::spawn(move || copy(from, file));
         let pid = child.id();
-        let mut p = Program { id, name: one_line(line, 100), log, since: Instant::now(), child, group };
+        let mut p = Program {
+            id,
+            name: one_line(line, 100),
+            log,
+            since: Instant::now(),
+            child,
+            group,
+            before,
+            world,
+            ui: ui.clone(),
+        };
         while p.runs() {
             if cancel.is_stopped() {
-                p.end();
+                let found = p.end(Act::Repair);
+                self.0.lock().unwrap().tell(found);
                 return Err("Stopped by the user.".into());
             }
             if p.since.elapsed() > FIRST {
@@ -123,7 +158,7 @@ impl Programs {
                 let mut all = self.0.lock().unwrap();
                 if all.closed {
                     drop(all);
-                    p.end();
+                    p.end(Act::Repair);
                     return Err("Touchdown is ending.".into());
                 }
                 all.list.push(p);
@@ -135,6 +170,9 @@ impl Programs {
         }
         // Everything has ended, so the rest of its words is there in a moment.
         let _ = writing.join();
+        p.world.wait();
+        let found = p.look(Act::Repair);
+        self.0.lock().unwrap().tell(found);
         let ended = Started::Ended { how: p.how(), said: p.said() };
         let _ = std::fs::remove_file(&p.log);
         Ok(ended)
@@ -149,7 +187,20 @@ impl Programs {
                 let Some(all) = weak.upgrade() else { return };
                 let mut all = all.0.lock().unwrap();
                 let Some(at) = all.list.iter().position(|p| p.id == id) else { return };
-                if all.list[at].runs() {
+                let p = &mut all.list[at];
+                let runs = p.runs();
+                if !runs {
+                    p.world.wait();
+                }
+                let found = p.before.as_mut().map_or(vec![], |b| b.compare(Act::Tell));
+                if !found.is_empty() {
+                    all.tell(found.clone());
+                    // Whoever shows it may ask for the list of programs. If it has ended, the next look says so.
+                    drop(all);
+                    found.into_iter().for_each(|f| ui.event(Event::Notice(f)));
+                    continue;
+                }
+                if runs {
                     continue;
                 }
                 let mut p = all.list.remove(at);
@@ -192,7 +243,11 @@ impl Programs {
         };
         let names = ended.iter().map(|p| format!("{}: {}", p.id, p.name)).collect();
         // At the same time, so that several take no longer than one.
-        std::thread::scope(|s| ended.into_iter().for_each(|p| drop(s.spawn(|| p.end()))));
+        let found: Vec<String> = std::thread::scope(|s| {
+            let jobs: Vec<_> = ended.into_iter().map(|p| s.spawn(|| p.end(Act::Tell))).collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+        });
+        self.0.lock().unwrap().tell(found);
         names
     }
 
@@ -267,7 +322,7 @@ mod tests {
     fn sh(all: &Arc<Programs>, line: &str) -> Result<Started> {
         let mut c = Command::new("sh");
         c.args(["-c", line]);
-        all.start(c, line, &Cancel::default(), &(Arc::new(Silent) as Arc<dyn Ui>))
+        all.start(c, line, &Cancel::default(), &(Arc::new(Silent) as Arc<dyn Ui>), None)
     }
 
     fn there(pid: &str) -> bool {
@@ -353,7 +408,8 @@ mod tests {
                 },
                 "sleep 30",
                 &cancel,
-                &ui
+                &ui,
+                None
             )
             .is_err()
         );

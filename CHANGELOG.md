@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - The code map finds types, classes and functions with type signatures in Haskell files (`.hs`)
-- On macOS, a command in the sandbox can no longer replace `.git`, `.brain`, `.mcp.json` or `.touchdown` in your project when that entry is a link, or a link that it leads through
+- After each command in the sandbox, Touchdown looks whether `.git`, `.brain`, `.mcp.json` or `.touchdown` appeared in your project or, if it is a link, was replaced. It puts a link back, moves a `.git` that could start programs into a folder called `moved-by-touchdown-…`, deletes nothing, and tells you. On macOS the sandbox already refuses such changes, now also for links. See [What protects you](docs/security.md#what-protects-you)
 
 ## 0.11.1 - 2026-12-29
 

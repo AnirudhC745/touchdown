@@ -5,6 +5,7 @@ use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
 use crate::edit::{loose_replace, not_found, places};
+use crate::entries::{Act, Before, Meant};
 use crate::hooks::Hooks;
 use crate::programs::{Programs, Started};
 use crate::redact::{Redactor, is_secret_file, secret_env};
@@ -108,6 +109,8 @@ pub struct Tools {
     pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
     pub hooks: Hooks,
+    /// Changes to the entries that the sandbox protects, which the model has not heard of yet.
+    pub(crate) entry_news: Mutex<Vec<String>>,
     /// In a helper: the user's own words to the agent that started it.
     pub lead: Option<String>,
     /// The model or preset of the agent, for its helpers.
@@ -463,6 +466,7 @@ impl Tools {
             confirmed: Default::default(),
             refused: Default::default(),
             hooks: s.hooks,
+            entry_news: Default::default(),
             rules: s.rules,
             protected,
             locked,
@@ -657,7 +661,14 @@ impl Tools {
         json!({"tool_use_id": call.id, "tool_name": call.name, "tool_input": args})
     }
 
+    /// For the user now, and for the model with the next message.
+    fn tell(&self, said: Vec<String>) {
+        said.iter().for_each(|s| self.ui.event(Event::Notice(self.redactor.clean(s))));
+        self.entry_news.lock().unwrap().extend(said);
+    }
+
     pub fn hook_failures(&self, failed: Vec<String>) {
+        self.tell(std::mem::take(&mut *self.hooks.told.lock().unwrap()));
         failed.into_iter().for_each(|f| self.ui.event(Event::Notice(self.redactor.clean(&f))));
     }
 
@@ -1097,6 +1108,7 @@ impl Tools {
     fn edit(&self, a: &Value) -> Result<Out> {
         let (p, old, new) = (text_arg(a, "path")?, text_arg(a, "old")?, text_arg(a, "new")?);
         let full = self.path(p, true)?;
+        let _meant = Meant::by(&self.root);
         let text = fs::read(&full).map_err(|e| self.missing(p, &e))?;
         let text = String::from_utf8(text).map_err(|_| format!("{p} is not a text file"))?;
         if old.is_empty() {
@@ -1144,6 +1156,7 @@ impl Tools {
     fn write(&self, a: &Value) -> Result<Out> {
         let (p, content) = (text_arg(a, "path")?, text_arg(a, "content")?);
         let full = self.path(p, true)?;
+        let _meant = Meant::by(&self.root);
         let mut new_file = false;
         let mut bytes = None;
         let old = match fs::read(&full) {
@@ -1482,7 +1495,8 @@ impl Tools {
             ),
             false => limits.into(),
         };
-        match programs.start(cmd, &clean(line), &self.cancel, &self.ui)? {
+        let before = how.boxed.then(|| Before::note(&self.root, how.git));
+        match programs.start(cmd, &clean(line), &self.cancel, &self.ui, before)? {
             Started::Runs { id, pid, log, said } => out(
                 middle_cut(
                     &clean(&format!(
@@ -1517,7 +1531,14 @@ impl Tools {
 
     fn execute(&self, id: u64, line: &str, how: How, secs: u64, mark: Option<&str>) -> Result<shell::Output> {
         let cmd = self.command(line, how, mark)?;
-        self.watch(id, cmd, Duration::from_secs(secs))
+        // Outside the sandbox, or with git's permission, a change is meant.
+        let _meant = (!how.boxed || how.git).then(|| Meant::by(&self.root));
+        let before = how.boxed.then(|| Before::note(&self.root, how.git));
+        let done = self.watch(id, cmd, Duration::from_secs(secs));
+        if let Some(mut b) = before {
+            self.tell(b.compare(Act::Repair));
+        }
+        done
     }
 
     /// With a `mark`, the output ends with a report of what the command leaves behind.
@@ -1593,7 +1614,9 @@ impl Tools {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Running {}", self.redactor.clean(&one_line(line, 200)));
         self.ui.event(Event::ToolStart { id, title, name: "shell".into(), path: None });
+        let meant = Meant::by(&self.root);
         let o = self.watch(id, cmd, Duration::MAX)?;
+        drop(meant);
         let mut text = shell::plain(&o.text).trim_end().to_string();
         let mut end = match o.code {
             Some(0) if text.trim().is_empty() => "(no output)".into(),
@@ -2212,10 +2235,12 @@ impl Tools {
                 )?;
                 self.unchecked.store(true, Ordering::Relaxed);
             }
-            return out(
-                middle_cut(&p.call(&t.name, a.clone(), &self.root, &self.cancel)?, MAX_OUTPUT),
-                "done",
-            );
+            let before = p.permissions.write_project.then(|| Before::note(&self.root, false));
+            let said = p.call(&t.name, a.clone(), &self.root, &self.cancel);
+            if let Some(mut b) = before {
+                self.tell(b.compare(Act::Repair));
+            }
+            return out(middle_cut(&said?, MAX_OUTPUT), "done");
         }
         Err(format!("there is no tool `{name}`"))
     }
