@@ -32,7 +32,7 @@ impl Runs {
 
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
-    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit];
+    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, phpunit];
     tools.iter().filter_map(|t| t(&lines)).collect()
 }
 
@@ -286,6 +286,77 @@ fn exunit(lines: &[&str]) -> Option<Runs> {
     let place = re!(r"^     \S+\.exs?:\d+$");
     let failed = lines.windows(2).filter(|w| place.is_match(w[1])).filter_map(|w| name.captures(w[0]));
     out.failed = failed.map(|c| c[1].to_string()).collect();
+    Some(out)
+}
+
+fn phpunit(lines: &[&str]) -> Option<Runs> {
+    let ok = re!(r"^OK \((\d+) tests?, \d+ assertions?\)$");
+    let sum = re!(r"^Tests: (\d+), Assertions: \d+((?:, [A-Za-z ]+: \d+)*)\.$");
+    let part = re!(r", ([A-Za-z ]+): (\d+)");
+    let mut out: Option<Runs> = None;
+    for &l in lines {
+        if let Some([ran]) = numbers::<1>(ok, l) {
+            let run = out.get_or_insert(Runs::default());
+            run.passed = run.passed.saturating_add(ran);
+        } else if let Some(c) = sum.captures(l) {
+            let ran: u32 = c[1].parse().ok()?;
+            let (mut broken, mut skipped) = (0u32, 0u32);
+            for p in part.captures_iter(&c[2]) {
+                let n: u32 = p[2].parse().ok()?;
+                match &p[1] {
+                    "Errors" | "Failures" => broken = broken.saturating_add(n),
+                    "Skipped" | "Incomplete" => skipped = skipped.saturating_add(n),
+                    _ => {}
+                }
+            }
+            let passed = ran.saturating_sub(broken.saturating_add(skipped));
+            let run = out.get_or_insert(Runs::default());
+            run.passed = run.passed.saturating_add(passed);
+            run.skipped = run.skipped.saturating_add(skipped);
+            run.broken = run.broken.saturating_add(broken);
+        }
+    }
+    let mut out = out?;
+    let want = re!(r"^There (?:was (1) (?:error|failure)|were (\d+) (?:errors|failures)):$");
+    let section = re!(r"^There (?:was|were) \d+ .+:$");
+    let footer = re!(r"^(?:FAILURES!|ERRORS!|WARNINGS!|OK, but .+!)$");
+    let numbered = re!(r"^(\d+)\) (\S.*)$");
+    let test_name = re!(r"^(?:[\w\\]+::\S+(?: with data set .+)?|\S+\.phpt)$");
+    let mut expect: Option<(u32, u32)> = None;
+    let mut boundary = false;
+    for &l in lines {
+        if let Some(c) = want.captures(l) {
+            let count: u32 = c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?;
+            expect = Some((1, count));
+            boundary = true;
+        } else if section.is_match(l)
+            || footer.is_match(l)
+            || ok.is_match(l)
+            || sum.is_match(l)
+            || (boundary && l == "--")
+        {
+            expect = None;
+            boundary = false;
+        } else if l.is_empty() {
+            boundary = true;
+        } else if let Some((next, max)) = expect {
+            if boundary {
+                if let Some(c) = numbered.captures(l) {
+                    let n: u32 = c[1].parse().unwrap_or(0);
+                    let rest = c[2].trim();
+                    if test_name.is_match(rest) {
+                        if n == next && next <= max {
+                            out.failed.push(rest.to_string());
+                            expect = Some((next + 1, max));
+                        } else if n > max {
+                            out.failed.push(rest.to_string());
+                        }
+                    }
+                }
+            }
+            boundary = false;
+        }
+    }
     Some(out)
 }
 
@@ -751,6 +822,86 @@ ERROR tests/test_cli.py
         assert_eq!((c.failed, c.broken), (vec!["tests/test_cli.py".to_string()], Some(1)));
         // A line of a log is not a test.
         assert!(read(false, "ERROR tools/build.py - no\n1 failed in 0.1s\n").failed.is_empty());
+    }
+
+    #[test]
+    fn phpunit() {
+        let text = "\
+PHPUnit 11.5.0 by Sebastian Bergmann and contributors.
+
+There was 1 error:
+
+1) App\\Tests\\CartTest::testLoadsCatalog
+RuntimeException: catalog file missing
+
+--
+
+There were 2 failures:
+
+1) App\\Tests\\CartTest::testAddsAnItem
+Failed asserting that two strings are equal.
+--- Expected
++++ Actual
+@@ @@
+--
+-'two'
++'one'
+
+2) Plain message line that is not a test name
+
+2) App\\Tests\\CartTest::testRemovesAnItem with data set #0
+Failed asserting that 1 matches expected 0.
+
+--
+
+There was 1 risky test:
+
+1) App\\Tests\\CartTest::testRisky
+This test did not perform any assertions
+
+There was 1 incomplete test:
+
+1) App\\Tests\\CartTest::testIncomplete
+Not implemented yet.
+
+There was 1 skipped test:
+
+1) App\\Tests\\CartTest::testSkipped
+Needs database.
+
+ERRORS!
+Tests: 9, Assertions: 12, Errors: 1, Failures: 2, Risky: 1, Skipped: 1, Incomplete: 1.
+";
+        let names = [
+            "App\\Tests\\CartTest::testLoadsCatalog",
+            "App\\Tests\\CartTest::testAddsAnItem",
+            "App\\Tests\\CartTest::testRemovesAnItem with data set #0",
+        ];
+        reads(text, 4, 3, 2, &names);
+        all_or_none(text, "2) App\\Tests\\CartTest::testRemovesAnItem with data set #0\n");
+
+        // All passing.
+        let ok = read(true, "PHPUnit 11.5.0\n\nOK (5 tests, 7 assertions)\n");
+        assert_eq!((ok.failed.len(), numbers(&ok)), (0, [Some(5), None, Some(0)]));
+
+        // Passing with skipped/incomplete tests.
+        let partial = read(
+            true,
+            "OK, but incomplete, skipped, or risky tests!\nTests: 5, Assertions: 7, Skipped: 2, Incomplete: 1.\n",
+        );
+        assert_eq!((partial.failed.len(), numbers(&partial)), (0, [Some(2), None, Some(3)]));
+
+        // Class setup error where Tests: 0 < Errors: 1.
+        let setup_err = "\
+There was 1 error:
+
+1) App\\Tests\\DbTest::setUpBeforeClass
+RuntimeException: cannot connect
+
+ERRORS!
+Tests: 0, Assertions: 0, Errors: 1.
+";
+        reads(setup_err, 0, 1, 0, &["App\\Tests\\DbTest::setUpBeforeClass"]);
     }
 
     #[test]
