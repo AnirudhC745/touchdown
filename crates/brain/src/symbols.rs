@@ -245,7 +245,10 @@ fn method<'a>((start, end): &(Regex, Regex), lines: &[&'a str]) -> Option<&'a st
 /// `} | Single {` ends one record and opens the next.
 fn haskell_field(line: &str, in_record: &mut bool) -> bool {
     let inside = *in_record;
-    let code = line.split_once("--").map_or(line, |(code, _)| code);
+    // Cutting at `--` first would leave a bare `{` at the start of a comment banner.
+    static COMMENTS: OnceLock<Regex> = OnceLock::new();
+    let comments = COMMENTS.get_or_init(|| compile(r"\{-.*?(?:-\}|$)|--.*"));
+    let code = comments.replace_all(line, " ");
     if let Some((head, fields)) = code.rsplit_once('{') {
         let constructor = head.rsplit([' ', '\t', '=', '|']).find(|s| !s.is_empty());
         let opens = constructor.is_none_or(|name| name.starts_with(char::is_uppercase));
@@ -536,6 +539,16 @@ total = Total . sum . map price
 "#;
         assert_eq!(language(Path::new("Cart.hs")), Some("Haskell"));
         assert_eq!(names("Cart.hs", text), ["Item", "Total", "Cart", "Priced", "total"]);
+
+        let banner = r#"
+one :: Int
+{---------------
+  Section
+---------------}
+two :: Int
+three :: Int
+"#;
+        assert_eq!(names("Banner.hs", banner), ["one", "two", "three"]);
     }
 
     #[test]
@@ -556,13 +569,15 @@ newtype Label = Label
 label :: String
   }
 
+data Packed = Packed { size :: {-# UNPACK #-} !Int }
+
 class Eq a => Keyed a where
   key :: a -> Int
 
 go' :: Row -> Int
 go' = first
 "#;
-        assert_eq!(names("Row.hs", text), ["Row", "Label", "Keyed", "go'"]);
+        assert_eq!(names("Row.hs", text), ["Row", "Label", "Packed", "Keyed", "go'"]);
     }
 
     #[test]
