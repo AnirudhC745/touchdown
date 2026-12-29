@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `composer test` counts as running tests and not as a download, and Composer no longer ends it after five minutes
 - In Java projects with their own Maven (`mvnw`), Touchdown runs the tests with it, so Maven does not have to be installed. Thanks to @jay23606
 - A Java project whose `gradlew` or `mvnw` is not executable, as happens when it was committed from Windows, is checked by starting the wrapper with `sh` instead of failing with "Permission denied". Thanks to @sarthakshetty94
+- Projects with a [Taskfile](https://taskfile.dev) are checked with `task test` when it has a `test` task. Thanks to @wndi1130-dot. The ref does not read the steps in it, so when a test failed before too, it makes no call
 - A provider with one model is "ready: 1 model" now, not "1 models". Thanks to @sarthakshetty94
 
 ## 0.10.0 - 2026-12-28
