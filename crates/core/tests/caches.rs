@@ -154,6 +154,23 @@ fn a_tool_can_keep_its_packages_on_the_first_use() {
     assert!(home.join(".gradle/caches/9").exists() && !home.join(".gradle/init.gradle").exists());
 }
 
+/// Otherwise the next command could write wherever that link leads.
+#[test]
+fn an_open_folder_cannot_become_a_link() {
+    let (_one, home) = (alone(), home());
+    if !available() {
+        return;
+    }
+    std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+    for d in [".m2/repository", ".yarn/berry", ".cache/touchdown/box"] {
+        std::fs::create_dir_all(home.join(d).parent().unwrap()).unwrap();
+        boxed(&format!("rm -rf ~/{d}; ln -s ~/elsewhere ~/{d}; ln -s ~/elsewhere link; mv link ~/{d}"));
+        assert!(!home.join(d).is_symlink(), "{d}");
+        boxed(&format!("touch ~/{d}/new"));
+        assert!(!home.join("elsewhere/new").exists(), "{d}");
+    }
+}
+
 #[test]
 fn npx_runs_what_was_installed() {
     let (_one, home) = (alone(), home());

@@ -256,6 +256,13 @@ fn mac_profile(l: &Limits) -> String {
     if !l.write.is_empty() {
         s += &format!("(allow file-write* {})\n", subs(&l.write));
     }
+    // A link in the place of one of these folders would open the place where it leads, from the next command on.
+    for p in &l.write {
+        s += &format!(
+            "(deny file-write-unlink (literal {0}))\n(deny file-write-create (require-all (literal {0}) (vnode-type SYMLINK)))\n",
+            q(p)
+        );
+    }
     if !l.protect.is_empty() {
         s += &format!("(deny file-write* {})\n", subs(&l.protect));
     }
