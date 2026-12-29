@@ -1429,6 +1429,8 @@ impl Tools {
             text += "\n(Git's settings are read-only here, so what git wanted to note there, such as the upstream of a branch, is not saved. The rest may have worked: look with git status. If the setting matters, set it with a `git config` command of its own; the user is then asked.)";
         } else if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
             text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own. What stood before them in this line may have run already, so do not repeat it.)";
+        } else if let Some(why) = crate::caches::refused(&text).filter(|_| how.boxed && o.code != Some(0)) {
+            text += &format!("\n{why}");
         } else if how.boxed && !how.network && o.code != Some(0) && no_internet(&text) {
             text += "\n(This ran without internet. If it needs the internet, run it again with network set to true.)";
         }
@@ -1700,6 +1702,9 @@ impl Tools {
         let mut text = done.text;
         if no_internet(&text) && !done.ok {
             text += "\n(The check runs without internet.)";
+        }
+        if let Some(why) = crate::caches::refused(&text).filter(|_| self.boxed && !done.ok) {
+            text += &format!("\n{why}");
         }
         let text = middle_cut(&self.redactor.clean(&text), 12_000);
         let output = text.clone();

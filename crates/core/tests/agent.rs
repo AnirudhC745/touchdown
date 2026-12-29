@@ -261,6 +261,21 @@ fn a_script_cannot_destroy_the_history() {
 }
 
 #[test]
+fn a_tool_that_cannot_use_the_users_cache_is_told_why() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let line = "python3 -c \"import os; os.makedirs(os.path.expanduser('~/.gradle/touchdown-test'))\"";
+    let b = Bed::script(
+        &[("a.py", "1\n")],
+        vec![Reply::call("shell", json!({"command": line})), Reply::text("ok")],
+    );
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(r[0].contains("have their own in ~/.cache/touchdown/box"), "{r:#?}");
+}
+
+#[test]
 fn without_a_sandbox_the_check_needs_a_yes_and_never_gets_keys() {
     let check = "echo \"key: $TD_FAKE_TOKEN.\"; touch ran; test -n \"$HOME\"";
     let script = || {
