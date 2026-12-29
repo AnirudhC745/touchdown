@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - The code map finds types, classes and functions with type signatures in Haskell files (`.hs`)
+- On macOS, a command in the sandbox can no longer replace `.git`, `.brain`, `.mcp.json` or `.touchdown` in your project when that entry is a link, or a link that it leads through
 
 ## 0.11.1 - 2026-12-29
 

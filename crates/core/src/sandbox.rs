@@ -86,7 +86,8 @@ impl Limits {
         const STARTS: &[&str] = &["hooks", "config", "config.worktree"];
         let own = root.join(".git");
         // In a linked worktree it is a file that names the real git folder, and git itself never changes it.
-        if !may || own.is_file() {
+        // A link that leads nowhere is no git folder either, and must not become one.
+        if !may || own.is_file() || (own.is_symlink() && !own.exists()) {
             protect.push(own.clone());
         } else if own.exists() {
             protect.extend(STARTS.iter().map(|p| own.join(p)));
@@ -161,6 +162,28 @@ fn real(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// The links on the way to `p`, each in the folder where it really is, and the place at the end, there or not.
+fn way(p: &Path) -> (Vec<PathBuf>, PathBuf) {
+    let parts = |p: &Path| p.components().rev().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>();
+    let (mut left, mut at, mut links) = (parts(p), PathBuf::new(), vec![]);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        match std::fs::read_link(&next) {
+            // Links can lead in a circle.
+            Ok(to) if links.len() < 40 => {
+                left.extend(parts(&to));
+                links.push(next);
+            }
+            _ => at = real(&next),
+        }
+    }
+    (links, at)
+}
+
 /// Only places that the administrator fills, the last one on NixOS. This program guards all others, so
 /// `PATH` and the environment have no say: a project can change both.
 fn bwrap(top: &Path) -> Option<PathBuf> {
@@ -233,11 +256,11 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
     Some(c)
 }
 
-/// The folders above these places that a command could rename, the outer ones first.
+/// The folders above these places that a command could rename, the outer ones first. The places are real ones.
 fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf]) -> Vec<PathBuf> {
     let write: Vec<PathBuf> = write.iter().map(|p| real(p)).collect();
     let mut above: Vec<PathBuf> = places
-        .flat_map(|p| real(p).ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
+        .flat_map(|p| p.ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
         .filter(|a| write.iter().any(|w| a.starts_with(w)))
         .collect();
     above.sort();
@@ -247,8 +270,8 @@ fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf
 
 fn mac_profile(l: &Limits) -> String {
     let home = real(&user_home());
-    let q =
-        |p: &Path| format!("\"{}\"", real(p).to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    let named = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    let q = |p: &Path| named(&real(p));
     let sub = |p: &Path| format!("(subpath {})", q(p));
     let subs = |v: &[PathBuf]| v.iter().map(|p| sub(p)).collect::<Vec<_>>().join(" ");
     let mut s = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
@@ -264,8 +287,15 @@ fn mac_profile(l: &Limits) -> String {
             q(p)
         );
     }
-    if !l.protect.is_empty() {
-        s += &format!("(deny file-write* {})\n", subs(&l.protect));
+    // Git and we follow links, so a new one in the place of an old one would lead to other files.
+    let (links, protect): (Vec<_>, Vec<_>) = l.protect.iter().map(|p| way(p)).unzip();
+    let links = links.concat();
+    if !protect.is_empty() {
+        s += &format!("(deny file-write* {})\n", subs(&protect));
+    }
+    if !links.is_empty() {
+        let links: Vec<String> = links.iter().map(|p| format!("(literal {})", named(p))).collect();
+        s += &format!("(deny file-write* {})\n", links.join(" "));
     }
     if let Some(only) = &l.read_only_these {
         let mut ok = only.clone();
@@ -275,7 +305,8 @@ fn mac_profile(l: &Limits) -> String {
     let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
     s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
     // The rules go by path, so the folders above a closed place keep their names.
-    let above = folders_above(secret.iter().chain(&l.protect), &l.write);
+    let closed: Vec<PathBuf> = secret.iter().map(|p| real(p)).chain(protect).chain(links).collect();
+    let above = folders_above(closed.iter(), &l.write);
     if !above.is_empty() {
         let above: Vec<String> = above.iter().map(|p| format!("(literal {})", q(p))).collect();
         s += &format!("(deny file-write-unlink {})\n", above.join(" "));
