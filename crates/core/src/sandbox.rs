@@ -48,21 +48,6 @@ pub(crate) const SECRET_FOLDERS: &[&str] = &[
     ".mozilla",
     ".config/google-chrome",
 ];
-const CACHES: &[&str] = &[
-    ".cargo/registry",
-    ".cargo/git",
-    ".npm",
-    ".cache",
-    ".pnpm-store",
-    ".bun/install",
-    ".gradle",
-    ".m2",
-    "go/pkg",
-    "Library/Caches",
-    "Library/pnpm",
-    ".local/share/pnpm",
-    ".yarn",
-];
 const TOOLCHAINS: &[&str] = &[
     ".cargo",
     ".rustup",
@@ -93,15 +78,15 @@ impl Limits {
     /// For the agent's own shell commands. With `may` they can write to the project's `.git` folder,
     /// except to what makes git start programs.
     pub fn project(root: &Path, network: bool, may: bool) -> Limits {
-        let home = user_home();
         let mut write = vec![root.to_path_buf(), PathBuf::from("/private/tmp"), PathBuf::from("/tmp")];
         write.push(std::env::temp_dir());
-        write.extend(CACHES.iter().map(|c| home.join(c)));
+        write.extend(crate::caches::writable());
         let mut protect: Vec<PathBuf> =
             [".brain", ".mcp.json", ".touchdown"].iter().map(|p| root.join(p)).collect();
         const STARTS: &[&str] = &["hooks", "config", "config.worktree"];
         let own = root.join(".git");
-        if !may {
+        // In a linked worktree it is a file that names the real git folder, and git itself never changes it.
+        if !may || own.is_file() {
             protect.push(own.clone());
         } else if own.exists() {
             protect.extend(STARTS.iter().map(|p| own.join(p)));
@@ -232,17 +217,20 @@ fn advice_for(top: &Path, linux: bool) -> String {
 
 /// A command that runs `argv` inside the limits, or `None` if this system has no sandbox.
 pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
-    if cfg!(target_os = "macos") {
+    crate::caches::prepare(&limits.write);
+    let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p").arg(mac_profile(limits)).args(argv);
-        Some(c)
+        c
     } else if cfg!(target_os = "linux") {
         let mut c = Command::new(bwrap(Path::new("/"))?);
         c.args(linux_args(limits)).args(argv);
-        Some(c)
+        c
     } else {
-        None
-    }
+        return None;
+    };
+    crate::caches::point(&mut c, &limits.write);
+    Some(c)
 }
 
 /// The folders above these places that a command could rename, the outer ones first.
@@ -268,6 +256,13 @@ fn mac_profile(l: &Limits) -> String {
           (literal \"/dev/dtracehelper\") (regex #\"^/dev/(ttys|fd/|std)\"))\n";
     if !l.write.is_empty() {
         s += &format!("(allow file-write* {})\n", subs(&l.write));
+    }
+    // A link in the place of one of these folders would open the place where it leads, from the next command on.
+    for p in &l.write {
+        s += &format!(
+            "(deny file-write-unlink (literal {0}))\n(deny file-write-create (require-all (literal {0}) (vnode-type SYMLINK)))\n",
+            q(p)
+        );
     }
     if !l.protect.is_empty() {
         s += &format!("(deny file-write* {})\n", subs(&l.protect));
