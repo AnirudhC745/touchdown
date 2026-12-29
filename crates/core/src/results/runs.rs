@@ -32,7 +32,7 @@ impl Runs {
 
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
-    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit];
+    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, rspec];
     tools.iter().filter_map(|t| t(&lines)).collect()
 }
 
@@ -287,6 +287,31 @@ fn exunit(lines: &[&str]) -> Option<Runs> {
     let failed = lines.windows(2).filter(|w| place.is_match(w[1])).filter_map(|w| name.captures(w[0]));
     out.failed = failed.map(|c| c[1].to_string()).collect();
     Some(out)
+}
+
+fn rspec(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(
+        r"^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?(?:, (\d+) errors? occurred outside of examples)?$"
+    );
+    let [ran, failures, skipped, outside] = total(sum, lines)?;
+    let passed = failures.checked_add(skipped).and_then(|n| ran.checked_sub(n))?;
+    let broken = failures.saturating_add(outside);
+    let item = re!(r#"^rspec (?:'[^']+'|"[^"]+"|\S+(?:\\ \S+)*) # (\S.*)$"#);
+    let mut failed = vec![];
+    let (mut in_failed, mut listed) = (false, false);
+    for &l in lines {
+        if l == "Failed examples:" {
+            (in_failed, listed) = (true, false);
+        } else if in_failed {
+            if let Some(c) = item.captures(l) {
+                failed.push(c[1].trim_end().to_string());
+                listed = true;
+            } else if !(l.is_empty() && !listed) {
+                in_failed = false;
+            }
+        }
+    }
+    Some(Runs { passed, skipped, broken, failed, places: vec![] })
 }
 
 /// Headings of Jest that are about no single test.
@@ -754,14 +779,55 @@ ERROR tests/test_cli.py
     }
 
     #[test]
+    fn rspec() {
+        let text = "\
+Failures:
+
+  1) Cart adds an item
+     Failure/Error: expect(cart.count).to eq(1)
+
+  2) Cart removes an item
+     Failure/Error: expect(cart.count).to eq(0)
+
+Finished in 0.04 seconds (files took 0.21 seconds to load)
+9 examples, 2 failures, 1 pending
+
+Failed examples:
+
+rspec ./spec/cart_spec.rb:12 # Cart adds an item
+rspec './spec/cart_spec.rb[1:2:1]' # Cart removes an item
+
+rspec ./spec/ignored_spec.rb:9 # Outside the failed list
+";
+        let names = ["Cart adds an item", "Cart removes an item"];
+        reads(text, 6, 2, 1, &names);
+        all_or_none(text, "rspec './spec/cart_spec.rb[1:2:1]' # Cart removes an item\n");
+
+        // All passing.
+        let ok = read(true, "Finished in 0.01 seconds\n5 examples, 0 failures\n");
+        assert_eq!((ok.failed.len(), numbers(&ok)), (0, [Some(5), None, Some(0)]));
+
+        // Errors outside examples have no names, so they raise `broken` and withhold names.
+        reads("0 examples, 0 failures, 1 error occurred outside of examples\n", 0, 1, 0, &[]);
+        let mixed = "\
+5 examples, 1 failure, 1 error occurred outside of examples
+
+Failed examples:
+
+rspec ./spec/cart_spec.rb:12 # Cart adds an item
+";
+        reads(mixed, 4, 2, 0, &[]);
+    }
+
+    #[test]
     fn leaves_other_tools_alone() {
-        // rails/thor, with RSpec. Its names are not read yet.
+        // rails/thor, with RSpec: no `Failed examples:` list, so names stay empty while passed is counted.
         let rspec = "  1) Thor::Group#invoke allows to invoke a class from the class binding
      Failure/Error: expect(@content).to match(/1\\n2\\n3\\n4\\n5\\n/)
 
 910 examples, 20 failures
 ";
-        assert_eq!((read(false, rspec).failed.len(), read(false, rspec).passed), (0, None));
+        assert_eq!((read(false, rspec).failed.len(), read(false, rspec).passed), (0, Some(890)));
         // Go has names with a `/` for the parts of a test. Only there the outer name goes.
         let go = "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/big (0.00s)\nFAIL\tx 0.1s\n";
         assert_eq!(read(false, go).failed, ["TestA/big"]);
