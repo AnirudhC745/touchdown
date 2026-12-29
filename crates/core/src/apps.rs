@@ -1473,7 +1473,9 @@ done
         }
         assert!(c.status().unwrap().success());
         let left = fs::read_to_string(b.0.join("bin/uvx.env")).unwrap();
-        let names: Vec<&str> = left.lines().filter_map(|l| Some(l.split_once('=')?.0)).collect();
+        let mut names: Vec<&str> = left.lines().filter_map(|l| Some(l.split_once('=')?.0)).collect();
+        // `sort` puts them in another order on some computers.
+        names.sort();
         assert_eq!(
             names,
             ["UV_CACHE_DIR", "UV_PYTHON", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_PREFERENCE", "UV_TOOL_DIR"]
