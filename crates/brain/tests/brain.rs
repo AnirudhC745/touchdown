@@ -327,6 +327,60 @@ fn detects_just() {
 }
 
 #[test]
+fn detects_task() {
+    let t = temp("task");
+    let p = t.join("p");
+    let cases = [
+        ("version: '3'\ntasks:\n  test:\n    cmds:\n      - cargo test\n", Some("task test")),
+        (
+            "tasks: # jobs\r\n\r\n  # comment\r\n    \"test\": # run\r\n        - go test\r\n",
+            Some("task test"),
+        ),
+        ("tasks:\n   build:\n     cmds: [build]\n   'test': echo ok", Some("task test")),
+        ("\u{feff}tasks:\n build:ci: echo build\n test: echo ok # run\n", Some("task test")),
+        ("tasks : # jobs\n \t# ignored\n\t \n  test : echo ok\n", Some("task test")),
+        ("\"tasks\":\n  \"build\":\n  - echo build\n  \"test\":\n  - echo test\n", Some("task test")),
+        ("tasks:\n  build: echo build\n", None),
+        ("vars:\n  test: value\ntasks:\n  build: echo build\n", None),
+        ("tasks:\n  build: echo build\nvars:\n  test: value\n", None),
+        ("vars:\n  tasks:\n    test: value\n", None),
+        ("tasks:\n  build:\n    cmds:\n      test: echo nested\n", None),
+        ("tasks:\n    build:ci:\n      test: echo nested\n", None),
+        ("tasks:\n    build: echo build\n  test: echo misaligned\n", None),
+        ("tasks: |\n  test: text\n", None),
+        ("tasks:#archived:\n  test: echo wrong\n", None),
+        ("tasks:\n  # test: ignored\n  test:unit: echo unit\n  tests: echo tests\n", None),
+        ("tasks:\ntest: echo outside\n", None),
+        ("tasks:\n  broken\n  test: echo invalid\n", None),
+        ("{ broken", None),
+        ("", None),
+    ];
+    for name in ["Taskfile.yml", "Taskfile.yaml"] {
+        let file = p.join(name);
+        for (contents, expected) in cases {
+            fs::write(&file, contents).unwrap();
+            assert_eq!(check_command(&p).as_deref(), expected, "{name}: {contents:?}");
+        }
+        fs::remove_file(file).unwrap();
+    }
+}
+
+#[test]
+fn detects_task_among_other_tools() {
+    let t = temp("task-tools");
+    let p = t.join("p");
+    fs::write(p.join("Makefile"), "test:\n").unwrap();
+    fs::create_dir(p.join("Taskfile.yml")).unwrap();
+    fs::write(p.join("Taskfile.yaml"), b"tasks:\n  test: echo \xff\n").unwrap();
+    assert_eq!(check_command(&p).as_deref(), Some("make test"));
+
+    fs::write(p.join("Taskfile.yaml"), "tasks:\n  test: echo ok\n").unwrap();
+    assert_eq!(check_command(&p).as_deref(), Some("task test"));
+    fs::write(p.join("justfile"), "test:\n").unwrap();
+    assert_eq!(check_command(&p).as_deref(), Some("just test"));
+}
+
+#[test]
 fn detects_haskell() {
     let t = temp("haskell");
     const SUITE: &str = "name: app\nTest-Suite unit\n";

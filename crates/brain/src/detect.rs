@@ -48,6 +48,13 @@ pub fn check_command(root: &Path) -> Option<String> {
     if just_target(root, "test") {
         return Some("just test".into());
     }
+    if ["Taskfile.yml", "Taskfile.yaml"]
+        .iter()
+        .find(|f| root.join(f).is_file())
+        .is_some_and(|f| has_task_test(&read(f)))
+    {
+        return Some("task test".into());
+    }
     // The tests are programs, and `ctest` alone would run them as they were built last time. The Makefile next
     // to it often has a small `test` of its own.
     let ctest = "cmake --build build && ctest --test-dir build --output-on-failure";
@@ -267,6 +274,47 @@ fn just_target(root: &Path, target: &str) -> bool {
                 && words.all(|arg| arg.starts_with('*') || arg.contains('='))
         })
     })
+}
+
+fn has_task_test(text: &str) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim_end);
+    let header = |line: &str| {
+        let Some((key, value)) = line.split_once(':') else { return false };
+        let comment = value.starts_with(char::is_whitespace) && value.trim_start().starts_with('#');
+        matches!(key.trim_end(), "tasks" | "'tasks'" | "\"tasks\"") && (value.is_empty() || comment)
+    };
+    if !lines.any(header) {
+        return false;
+    }
+    // The first task sets the indentation. Deeper keys belong to a task, not to the task list.
+    let mut indent = None;
+    let mut in_block_task = false;
+    for line in lines {
+        if line.is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let task = line.trim_start_matches(' ');
+        let depth = line.len() - task.len();
+        let level = *indent.get_or_insert(depth);
+        if depth == 0 || depth < level {
+            break;
+        }
+        if depth == level {
+            if in_block_task && (task == "-" || task.starts_with("- ") || task.starts_with("-\t")) {
+                continue;
+            }
+            let Some((key, value)) = task.split_once(':') else { break };
+            // A colon can also be part of a name like `test:unit`.
+            let comment = value.starts_with(char::is_whitespace) && value.trim_start().starts_with('#');
+            in_block_task = value.is_empty() || comment;
+            if matches!(key.trim_end(), "test" | "'test'" | "\"test\"")
+                && (value.is_empty() || value.starts_with(char::is_whitespace))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn haskell_tests(root: &Path) -> Option<&'static str> {
