@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `touchdown ref` could say NO GOOD for a flaky test that has nothing to do with the change. Now it tests your files and the earlier commit again before it blames anybody. A test that gives two answers for the same code is not blamed, and a real break next to it is still NO GOOD. When something broke, the verdict takes longer: see [Flaky tests](docs/guide.md#the-ref)
+
 ## 0.11.0 - 2026-12-29
 
 - `touchdown ref --last 20` tests each of the last 20 commits and shows the record: which ones broke a test, which commit repaired it, and the most commits in a row where all tests passed. It names no authors. See [The record of the last commits](docs/guide.md#the-record-of-the-last-commits)
