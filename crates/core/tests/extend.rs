@@ -100,6 +100,8 @@ print(json.dumps({'text': ' '.join(out)}))
         p.permissions.list() == ["read this project's files"]
     })
     .unwrap();
+    // It has to be there, or "no" would prove nothing.
+    fs::create_dir_all(touchdown_core::config::user_home().join("Desktop")).unwrap();
     if touchdown_core::sandbox::available() {
         b.agent().turn("go").unwrap();
         assert_eq!(b.tool_results()[0], "n=3 read=yes talk=no write=no home=no net=no");
