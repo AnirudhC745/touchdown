@@ -297,15 +297,6 @@ struct Game {
 const SLOW: Duration = Duration::from_secs(20);
 const VERY_SLOW: Duration = Duration::from_secs(120);
 
-/// How often to try again, by the time that one run takes.
-fn rounds(took: Duration) -> usize {
-    match took {
-        t if t <= SLOW => 3,
-        t if t <= VERY_SLOW => 2,
-        _ => 1,
-    }
-}
-
 const DIFFERS: &str = "the tests behave differently in a clean copy of your project";
 
 /// One run of the check: what the agent's own check returns, and the counts.
@@ -730,7 +721,13 @@ impl Game {
         };
         blamed.retain(|t| !known.contains(t));
         self.ui.event(Event::Notice("It looks broken. Testing it again to be sure.".into()));
-        let rounds = rounds(took);
+        let rounds = match took {
+            // Here some tests are flaky for sure, so a failure that keeps coming proves less.
+            _ if differs => 6,
+            t if t <= SLOW => 3,
+            t if t <= VERY_SLOW => 2,
+            _ => 1,
+        };
         let broken = |r: &Run| r.counts.broken.unwrap_or(0);
         // With fewer results than before, a test that is not named may not have run.
         let whole =
@@ -806,6 +803,10 @@ impl Game {
         took: Duration,
         again: impl Fn(&mut Place) -> Result<Option<Run>>,
     ) -> Option<Vec<String>> {
+        // It can take twenty runs until this is sure, which is too long for a slow check.
+        if took > SLOW {
+            return None;
+        }
         let set = |r: &Run| r.check.failed.iter().cloned().collect::<BTreeSet<_>>();
         let (here, there) = (set(now), set(same));
         let mut both: BTreeSet<String> = here.intersection(&there).cloned().collect();
@@ -813,7 +814,7 @@ impl Game {
         let mut unsteady: Vec<String> = open.iter().flatten().cloned().collect();
         let notes = place.base.join("notes");
         self.ui.event(Event::Notice("Tests fail differently in a copy. Testing it again.".into()));
-        for _ in 0..rounds(took) {
+        for _ in 0..3 {
             for (i, first) in [now, same].into_iter().enumerate() {
                 if both.is_empty() {
                     return None;

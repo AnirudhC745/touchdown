@@ -1736,6 +1736,8 @@ fn a_break_is_seen_beside_a_test_that_fails_in_one_place_by_chance() {
                 "{after}: {v:?}"
             );
             assert!(v.notes.iter().any(|n| n.contains("two answers: `a.py::luck`")), "{v:?}");
+            // One flaky test is known by now, so the commit had to pass seven times and not four.
+            assert_eq!(runs(&b, "old"), 7, "{after}");
         }
     }
 }
