@@ -1097,7 +1097,7 @@ impl Agent {
         // `cargo test` and others are happy with no tests at all.
         let none =
             self.tools.last_check.lock().unwrap().as_ref().is_some_and(|c| c.ok && c.passed == Some(0));
-        let jvm = |c: &String| c.contains("gradlew test") || c.starts_with("mvn ");
+        let jvm = |c: &String| touchdown_brain::is_jvm_check(c);
         let none = none
             || self.tools.check.as_ref().is_some_and(jvm)
                 && !touchdown_brain::has_jvm_tests(&self.tools.root);

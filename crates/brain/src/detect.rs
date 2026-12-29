@@ -39,6 +39,10 @@ pub fn check_command(root: &Path) -> Option<String> {
         return Some("./gradlew test".into());
     }
     if has("pom.xml") {
+        // A project with its own Maven wrapper runs its tests without a Maven install.
+        if has("mvnw") {
+            return Some("./mvnw -q test".into());
+        }
         return Some("mvn -q test".into());
     }
     if just_target(root, "test") {
@@ -166,6 +170,11 @@ pub fn has_cmake_tests(root: &Path) -> bool {
     text.lines()
         .map(str::trim_start)
         .any(|l| ["enable_testing", "add_test", "include(ctest"].iter().any(|w| l.starts_with(w)))
+}
+
+/// Whether a check command runs a Java or Kotlin project's tests with Gradle or Maven.
+pub fn is_jvm_check(line: &str) -> bool {
+    line.contains("gradlew test") || line.starts_with("mvn ") || line.starts_with("./mvnw ")
 }
 
 /// Whether a Java or Kotlin project has any tests. Its tools say nothing when it has none.
