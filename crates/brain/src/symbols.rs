@@ -89,6 +89,11 @@ const RULES: &[Rules] = &[
     },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
+        name: "GraphQL",
+        extensions: &["graphql", "gql"],
+        pattern: r"^\s*(?:type|interface|input|enum|union|scalar)\s+([A-Za-z_]\w*)\s*(?:\{|implements\b|=|@|#|$)|^\s*fragment\s+([A-Za-z_]\w*)\s+on\b|^\s*(?:query|mutation|subscription)\s+([A-Za-z_]\w*)\s*(?:\(|\{|@|#|$)",
+    },
+    Rules {
         name: "SQL",
         extensions: &["sql"],
         pattern: r#"(?i)^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure|index|type)\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)"#,
@@ -483,6 +488,60 @@ switch (x) {}
                 "main"
             ]
         );
+    }
+
+    #[test]
+    fn graphql() {
+        let text = r#"
+# type Commented { id: ID! }
+type Order implements Node {
+  id: ID!
+  type: String
+  input : String
+}
+interface Node { id: ID! }
+input OrderInput { id: ID! }
+enum State { OPEN }
+union Result = Order | Error
+scalar DateTime
+extend type Query {
+  order(id: ID!): Order
+  query(id: ID!): Order
+}
+fragment OrderFields on Order {
+  id
+}
+query GetOrder($id: ID!) {
+  order(id: $id) { id }
+}
+query {
+  order(id: "1") { id }
+}
+mutation CreateOrder($in: OrderInput!) {
+  createOrder(input: $in) { id }
+}
+subscription OnOrder {
+  orderAdded { id }
+}
+"#;
+        assert_eq!(language(Path::new("schema.graphql")), Some("GraphQL"));
+        assert_eq!(language(Path::new("ops.gql")), Some("GraphQL"));
+        assert_eq!(
+            names("schema.graphql", text),
+            [
+                "Order",
+                "Node",
+                "OrderInput",
+                "State",
+                "Result",
+                "DateTime",
+                "OrderFields",
+                "GetOrder",
+                "CreateOrder",
+                "OnOrder",
+            ]
+        );
+        assert_eq!(names("ops.gql", "query GetOrder($id: ID!) {\n  id\n}\n"), ["GetOrder"]);
     }
 
     #[test]
