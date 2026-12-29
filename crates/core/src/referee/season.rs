@@ -154,6 +154,7 @@ pub fn season(
         small: false,
         point: Err(String::new()),
         repeated: true,
+        unsteady: vec![],
         same_tests: false,
         alone: false,
         no_pytest: false,
@@ -366,12 +367,7 @@ impl Season<'_> {
         let g = &self.game;
         let dir = self.place.copy(&g.root, &state, g.boxed, &g.cancel)?;
         state.bring_kept(&g.root, &dir)?;
-        // One copy at a time is enough, also on the disk.
-        for e in fs::read_dir(&self.place.base).into_iter().flatten().flatten() {
-            if e.file_name().to_string_lossy().starts_with("used-") {
-                let _ = fs::remove_dir_all(e.path());
-            }
-        }
+        self.place.tidy();
         Ok((state, dir))
     }
 

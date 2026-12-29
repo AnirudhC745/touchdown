@@ -228,11 +228,17 @@ pub fn call(
         allowed: false,
         now: None,
         then: None,
+        unsteady: vec![],
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
     let ours = o.check.is_none() && !set;
     if v.call == Call::NoCall && game.no_pytest && ours && !game.cancel.is_stopped() {
         v = game.without_pytest(&mut place, eyes.as_ref().ok(), v)?;
+    }
+    if v.call == Call::NoGood && !game.unsteady.is_empty() {
+        let names = game.unsteady.iter().map(|t| format!("`{}`", crate::text::one_line(t, 80)));
+        let names = redactor(&game.router, &game.root).clean(&names.collect::<Vec<_>>().join(", "));
+        v.notes.push(format!("Not counted, because the same code gave two answers: {names}"));
     }
     if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
         game.count(&mut place, eyes, &looked, &mut v);
@@ -283,7 +289,13 @@ struct Game {
     /// The counts in the user's folder, and at the commit.
     now: Option<Checked>,
     then: Option<Checked>,
+    /// Tests that looked broken, and then gave another answer for the same code.
+    unsteady: Vec<String>,
 }
+
+/// A suite that is slower than this is repeated less often.
+const SLOW: Duration = Duration::from_secs(20);
+const VERY_SLOW: Duration = Duration::from_secs(120);
 
 /// One run of the check: what the agent's own check returns, and the counts.
 struct Run {
@@ -627,11 +639,129 @@ impl Game {
         self.now = Some(now.counts.clone());
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
+        let began = Instant::now();
         let old = self.in_copy(place, &dir, &line)?;
+        let took = began.elapsed();
         self.then = old.ended().then(|| old.counts.clone());
         let b = self.compare(place, &dir, &line, point, &state, now, &old)?;
         let b = self.with_limits(&line, now, &old, b);
-        Ok(self.with_extras(&line, Some(&first), now, &old, b))
+        let b = self.with_extras(&line, Some(&first), now, &old, b);
+        let again = |g: &Game, place: &mut Place, new: bool, few: Option<&str>| {
+            let dir = g.fresh(place, &state, new)?;
+            g.in_copy(place, &dir, few.unwrap_or(&line)).map(Some)
+        };
+        let (b, unsteady) = self.confirm(place, &line, took, now, &old, b, again);
+        self.unsteady.extend(unsteady);
+        Ok(b)
+    }
+
+    /// A clean copy of the files as they are, or of the commit.
+    fn fresh(&self, place: &mut Place, state: &State, new: bool) -> Result<PathBuf> {
+        let dir = place.copy(&self.root, state, self.boxed, &self.cancel)?;
+        match new {
+            true => state.bring(&self.root, &dir)?,
+            false => state.bring_kept(&self.root, &dir)?,
+        }
+        place.tidy();
+        Ok(dir)
+    }
+
+    /// A test that fails only sometimes can fail with the changes and pass at the commit by chance. So before
+    /// anybody is blamed, both run again, each time in a new copy. Only another answer for the same code takes
+    /// the blame away, and only from the tests that gave it. Those come back too.
+    ///
+    /// A test that fails every other time gets through a round once in 8 times or less, and once in 4 if the
+    /// check is too slow to try a failure twice.
+    #[allow(clippy::too_many_arguments)]
+    fn confirm(
+        &self,
+        place: &mut Place,
+        line: &str,
+        took: Duration,
+        now: &Run,
+        old: &Run,
+        b: Before,
+        again: impl Fn(&Game, &mut Place, bool, Option<&str>) -> Result<Option<Run>>,
+    ) -> (Before, Vec<String>) {
+        // An empty name stands for the whole check, when the output names nothing or only the count is worse.
+        let mut blamed = match &b {
+            Before::Passed if !now.check.failed.is_empty() => now.check.failed.clone(),
+            Before::Some { new, .. } if !new.is_empty() => new.clone(),
+            // What a compiler says is no matter of chance.
+            Before::Passed | Before::Worse(_)
+                if now.check.failed.is_empty() && broken_code(&now.check.text) =>
+            {
+                return (b, vec![]);
+            }
+            Before::Passed | Before::Worse(_) => vec![String::new()],
+            _ => return (b, vec![]),
+        };
+        self.ui.event(Event::Notice("It looks broken. Testing it again to be sure.".into()));
+        let rounds = match took {
+            t if t <= SLOW => 3,
+            t if t <= VERY_SLOW => 2,
+            _ => 1,
+        };
+        let broken = |r: &Run| r.counts.broken.unwrap_or(0);
+        // With fewer results than before, a test that is not named may not have run.
+        let whole =
+            |r: &Run| r.check.ok || tally(&r.counts).zip(tally(&now.counts)).is_some_and(|(r, n)| r.0 >= n.0);
+        // Several tests can share a name, and one of them may have failed there all along.
+        let each = [now, old].iter().all(|r| r.counts.each.is_some());
+        let named = |r: &Run, t: &String| match &r.counts.each {
+            Some(all) if each => all.iter().filter(|n| *n == t).count(),
+            _ => usize::from(r.check.failed.contains(t)),
+        };
+        // Without all names there is only yes or no.
+        let least = |r: &Run, t: &String| if r.counts.each.is_some() { named(now, t) } else { 1 };
+        let passes = |r: &Run, t: &String| match t.is_empty() {
+            true => r.check.ok || whole(r) && broken(r) < broken(now),
+            false => named(r, t) < least(r, t) && whole(r),
+        };
+        let fails = |r: &Run, t: &String| match t.is_empty() {
+            true if old.check.ok => !r.check.ok || !r.counts.flaky.is_empty(),
+            true => broken(r) > broken(old) && broken(r) >= broken(now),
+            false => named(r, t) > named(old, t) || r.counts.flaky.contains(t),
+        };
+        // Alone they are quick, but a test can fail only because of what runs before it.
+        let mut few = results::only(line, &blamed).filter(|_| took > SLOW && !blamed[0].is_empty());
+        let (mut unsteady, mut there) = (vec![], false);
+        // A run that was cut off or could not start says nothing, so what was seen before still counts.
+        let mut run =
+            |new: bool, few: Option<&str>| again(self, place, new, few).ok().flatten().filter(Run::ended);
+        for _ in 0..rounds {
+            let mut r = run(true, few.as_deref());
+            if few.is_some() && r.as_ref().is_none_or(|r| blamed.iter().any(|t| named(r, t) < least(r, t))) {
+                few = None;
+                r = run(true, None);
+            }
+            let Some(r) = r else { break };
+            unsteady.extend(blamed.extract_if(.., |t| passes(&r, t)));
+            if blamed.is_empty() {
+                break;
+            }
+            let Some(r) = run(false, few.as_deref()) else { break };
+            let seen = unsteady.len();
+            unsteady.extend(blamed.extract_if(.., |t| fails(&r, t)));
+            there |= unsteady.len() > seen;
+            if blamed.is_empty() {
+                break;
+            }
+        }
+        let b = match b {
+            _ if unsteady.is_empty() => b,
+            _ if blamed.is_empty() && there => {
+                Before::Unknown("tests fail there too, but only sometimes".into())
+            }
+            _ if blamed.is_empty() => Before::Unknown(
+                "the same code failed and then passed. The tests are flaky, or the changes made them so"
+                    .into(),
+            ),
+            Before::Some { old, passed, .. } => Before::Some { old, new: blamed, passed },
+            _ => Before::Some { old: vec![], new: blamed, passed: true },
+        };
+        unsteady.retain(|t| !t.is_empty());
+        (b, unsteady)
     }
 
     /// The same for `npm test` with a script like `lint && test`, step by step, because a step that fails
@@ -673,12 +803,14 @@ impl Game {
         }
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
+        let began = Instant::now();
         let Some(old) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
+        let took = began.elapsed();
         let both = tally_steps(&same).zip(tally_steps(&old));
         (self.now, self.then) = both.map_or((None, None), |(a, b)| (Some(a), Some(b)));
         let seen = |i: usize| (i == first).then_some(&now.counts.extras);
         let fixed = |i: usize| (0..i).any(|k| same[k].check.ok && !old[k].check.ok);
-        let mut all = vec![];
+        let (mut all, mut unsteady) = (vec![], vec![]);
         for (i, step) in steps.iter().enumerate().filter(|(i, _)| !same[*i].check.ok) {
             let (now, old) = (&same[i], &old[i]);
             // What an earlier step did not prepare there can be the reason for other failures.
@@ -690,13 +822,21 @@ impl Game {
                     .map(|b| self.with_limits(step, now, old, b))
                     .map(|b| self.with_extras(step, seen(i), now, old, b)),
             };
+            // The steps before it may prepare something, so all of them run again.
+            let again = |g: &Game, place: &mut Place, new: bool, _: Option<&str>| {
+                let dir = g.fresh(place, &state, new)?;
+                Ok(g.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(i)))
+            };
             let b = b.unwrap_or_else(Before::Unknown);
+            let (b, more) = self.confirm(place, &self.line, took, now, old, b, again);
+            unsteady.extend(more);
             let mut v = self.decide_and_hint(now, b, Some(&old.counts));
             if v.output.is_empty() && now.check.failed.is_empty() {
                 v.output = end_of(&now.check.text);
             }
             all.push((redactor(&self.router, &self.root).clean(&crate::text::one_line(step, 60)), v));
         }
+        self.unsteady = unsteady;
         let mut v = together(all);
         v.passed = same.iter().filter_map(|r| r.counts.passed).reduce(u32::saturating_add);
         Ok(Some(v))
@@ -2263,6 +2403,10 @@ impl State {
                     std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
                 } else if kind.is_file() {
                     fs::copy(&from, &to)?;
+                    // On some systems the copy is as old as the file. Cargo would then take what it built from
+                    // another copy for newer, and test that.
+                    let now = |f: fs::File| f.set_modified(SystemTime::now());
+                    let _ = fs::File::options().write(true).open(&to).and_then(now);
                 } else {
                     return Err(std::io::Error::other("not a file"));
                 }
@@ -2306,6 +2450,15 @@ impl Place {
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(&base).map_err(|e| format!("{}: {e}", base.display()))?;
         Ok(Place { base, copies: 0 })
+    }
+
+    /// One copy at a time is enough on the disk.
+    fn tidy(&self) {
+        for e in fs::read_dir(&self.base).into_iter().flatten().flatten() {
+            if e.file_name().to_string_lossy().starts_with("used-") {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
     }
 
     /// The commit with the installed packages, under the project's own name. Always a new folder
