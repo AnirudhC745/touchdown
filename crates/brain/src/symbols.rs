@@ -241,6 +241,21 @@ fn method<'a>((start, end): &(Regex, Regex), lines: &[&'a str]) -> Option<&'a st
     end.is_match(after_bracket(lines, c.get(0)?.end())?).then_some(name.as_str())
 }
 
+/// A field can start in column one like a function signature. A line such as
+/// `} | Single {` ends one record and opens the next.
+fn haskell_field(line: &str, in_record: &mut bool) -> bool {
+    let inside = *in_record;
+    let code = line.split_once("--").map_or(line, |(code, _)| code);
+    if let Some((head, fields)) = code.rsplit_once('{') {
+        let constructor = head.rsplit([' ', '\t', '=', '|']).find(|s| !s.is_empty());
+        let opens = constructor.is_none_or(|name| name.starts_with(char::is_uppercase));
+        *in_record = opens && !fields.contains('}');
+    } else if code.contains('}') {
+        *in_record = false;
+    }
+    inside
+}
+
 pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let Some(i) = rule_for(path) else { return vec![] };
     let rules = compiled(i);
@@ -250,18 +265,8 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let mut around: Vec<(usize, bool)> = vec![];
     let mut in_record = false;
     for (n, line) in lines.iter().enumerate() {
-        if RULES[i].name == "Haskell" {
-            // Inside record braces, a field can start in column one just like a function signature.
-            let code = line.split_once("--").map_or(*line, |(code, _)| code);
-            if in_record {
-                in_record = !code.contains('}');
-                continue;
-            }
-            if let Some((head, fields)) = code.split_once('{') {
-                let constructor = head.split_whitespace().next_back();
-                in_record = !fields.contains('}')
-                    && constructor.is_none_or(|name| name.starts_with(char::is_uppercase));
-            }
+        if RULES[i].name == "Haskell" && haskell_field(line, &mut in_record) {
+            continue;
         }
         if line.len() > 400 || line.trim().is_empty() {
             continue;
@@ -531,7 +536,10 @@ total = Total . sum . map price
 "#;
         assert_eq!(language(Path::new("Cart.hs")), Some("Haskell"));
         assert_eq!(names("Cart.hs", text), ["Item", "Total", "Cart", "Priced", "total"]);
+    }
 
+    #[test]
+    fn haskell_skips_fields_even_in_the_first_column() {
         let text = r#"
 -- data Ignored = Ignored
 -- skipped :: Int
@@ -539,11 +547,13 @@ data Row = Row {
 first :: Int,
 -- the closing } is below
 second :: Int
+} | Single {
+only :: Int
 }
 
 newtype Label = Label
   {
-    label :: String
+label :: String
   }
 
 class Eq a => Keyed a where
