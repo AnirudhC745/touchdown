@@ -13,7 +13,40 @@ use touchdown_models::{Effort, Kind, Secret};
 #[derive(Clone, Debug)]
 pub struct Home(pub PathBuf);
 
+static MADE_UP_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// For tests: from now on this program takes a made-up folder, beside itself in the build folder, for the home
+/// of the user. So the sandbox makes no folders in the real one.
+#[doc(hidden)]
+pub fn use_made_up_home() -> &'static Path {
+    MADE_UP_HOME.get_or_init(|| {
+        let program = std::env::current_exe().and_then(|p| p.canonicalize()).expect("a program");
+        let home = program.with_extension("home");
+        fs::create_dir_all(&home).expect("a build folder that can be written");
+        home
+    })
+}
+
+/// The commands of the agent get the made-up home folder too, so that `~` means the same to them and to the
+/// sandbox. Only Cargo and Rust stay where they are, because tests build with them.
+pub(crate) fn pass_made_up_home(c: &mut std::process::Command) {
+    let Some(h) = MADE_UP_HOME.get() else { return };
+    let real = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    for (k, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        if std::env::var_os(k).is_none() {
+            c.env(k, real.join(folder));
+        }
+    }
+    c.env("HOME", h);
+}
+
 pub fn user_home() -> PathBuf {
+    if cfg!(test) {
+        use_made_up_home();
+    }
+    if let Some(h) = MADE_UP_HOME.get() {
+        return h.clone();
+    }
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
@@ -60,20 +93,33 @@ impl Home {
 
     /// Held while something is renewed; other Touchdown windows wait here.
     pub(crate) fn lock(&self, name: &str) -> Result<fs::File> {
+        Ok(self.lock_with(name, true)?.expect("it waits"))
+    }
+
+    /// The same without waiting. `None` if another one holds it.
+    pub(crate) fn try_lock(&self, name: &str) -> Result<Option<fs::File>> {
+        self.lock_with(name, false)
+    }
+
+    fn lock_with(&self, name: &str, wait: bool) -> Result<Option<fs::File>> {
         self.create()?;
         let f = fs::File::create(self.path(name)).map_err(|e| format!("could not open {name}: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             // Ends by itself when the file closes, also after a crash.
-            while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            let how = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
+            while unsafe { libc::flock(f.as_raw_fd(), how) } != 0 {
                 let e = std::io::Error::last_os_error();
+                if !wait && e.kind() == std::io::ErrorKind::WouldBlock {
+                    return Ok(None);
+                }
                 if e.kind() != std::io::ErrorKind::Interrupted {
                     return Err(format!("could not lock {name}: {e}"));
                 }
             }
         }
-        Ok(f)
+        Ok(Some(f))
     }
 
     fn keys(&self) -> BTreeMap<String, String> {

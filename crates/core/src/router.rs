@@ -89,6 +89,7 @@ impl Router {
     }
 
     pub fn for_test(home: Home, mut config: Config, provider: Provider) -> Router {
+        crate::config::use_made_up_home();
         config.presets.fast = "t/fast".into();
         config.presets.judge = "t/fast".into();
         config.presets.balanced = "t/balanced".into();

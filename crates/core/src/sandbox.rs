@@ -35,6 +35,9 @@ pub(crate) const SECRET_FOLDERS: &[&str] = &[
     ".azure",
     ".config/gcloud",
     ".config/gh",
+    // HeyGen's sign-in, which can spend money.
+    ".hyperframes/credentials",
+    ".hyperframes/dev/credentials",
     ".config/touchdown",
     ".config/tensorfactory",
     ".docker",
@@ -172,8 +175,12 @@ fn linked_files(dir: &Path, levels: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Where this place really is. What is not there yet counts from the nearest folder that is.
 fn real(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    p.canonicalize().unwrap_or_else(|_| match (p.parent(), p.file_name()) {
+        (Some(dir), Some(name)) if !dir.as_os_str().is_empty() => real(dir).join(name),
+        _ => p.to_path_buf(),
+    })
 }
 
 /// Only places that the administrator fills, the last one on NixOS. This program guards all others, so
@@ -335,7 +342,8 @@ fn mac_profile(l: &Limits, secret: &[PathBuf]) -> String {
 }
 
 fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
-    let home = user_home();
+    let user = user_home();
+    let home = real(&user);
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let mut a: Vec<String> = [
         "--die-with-parent",
@@ -359,14 +367,20 @@ fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
             a.extend(["--ro-bind".into(), "/dev/null".into(), s(p)]);
         }
     };
+    // A mount cannot be made at the end of a link with a full address. Where the home folder is replaced by an
+    // empty one, the links in it are gone too, so a place in there keeps its name.
+    let at = |p: &Path| match p.strip_prefix(&user).or_else(|_| p.strip_prefix(&home)) {
+        Ok(rest) if l.read_only_these.is_some() => home.join(rest),
+        _ => real(p),
+    };
     if let Some(only) = &l.read_only_these {
         hide(&mut a, &home);
         for p in only.iter().cloned().chain(TOOLCHAINS.iter().map(|t| home.join(t))).filter(|p| p.exists()) {
-            a.extend(["--ro-bind".into(), s(&p), s(&p)]);
+            a.extend(["--ro-bind".into(), s(&p), s(&at(&p))]);
         }
     }
     for p in l.write.iter().filter(|p| p.exists()) {
-        a.extend(["--bind".into(), s(p), s(p)]);
+        a.extend(["--bind".into(), s(&real(p)), s(&at(p))]);
     }
     // A folder above a closed place could be renamed, and the next command would find the place open under its
     // new name. A mount cannot be renamed. This comes first, because it covers what is mounted below it.
@@ -376,7 +390,7 @@ fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
         a.extend(["--bind".into(), s(&p), s(&p)]);
     }
     for p in l.protect.iter().filter(|p| p.exists()) {
-        a.extend(["--ro-bind".into(), s(p), s(p)]);
+        a.extend(["--ro-bind".into(), s(&real(p)), s(&at(p))]);
     }
     // `/var/run` is often a link, and a mount through a link fails.
     let mut doors: Vec<PathBuf> = DOORS.iter().filter_map(|d| Path::new(d).canonicalize().ok()).collect();
@@ -384,7 +398,7 @@ fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
     secret.iter().for_each(|p| hide(&mut a, p));
     // The last mount counts.
     for p in l.open.iter().filter(|p| p.exists()) {
-        a.extend(["--ro-bind".into(), s(p), s(p)]);
+        a.extend(["--ro-bind".into(), s(&real(p)), s(&at(p))]);
     }
     hidden.iter().chain(&doors).for_each(|p| hide(&mut a, p));
     // The project comes first in the list. Its parts may have `.env` files of their own.
@@ -407,7 +421,9 @@ fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
             let name = e.file_name().to_string_lossy();
             // It can be a link too, for example to the one of the main working copy.
             let at = real(e.path());
-            if name.starts_with(".env") && !crate::redact::is_example(&name) && !real(root).starts_with(&at) {
+            // A link to a folder would close all of it, and the Mac does not do that either.
+            let folder = e.path_is_symlink() && at.is_dir();
+            if name.starts_with(".env") && !folder && !crate::redact::is_example(&name) {
                 hide(&mut a, &at);
             }
         }
@@ -657,6 +673,44 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Else our own tests would make package caches in the home folder of whoever runs them.
+    #[test]
+    fn the_tests_use_a_made_up_home_folder() {
+        let h = user_home();
+        assert!(std::env::var_os("HOME").is_none_or(|real| h != Path::new(&real)), "{}", h.display());
+        let mut c = std::process::Command::new("sh");
+        crate::config::pass_made_up_home(&mut c);
+        assert!(c.get_envs().any(|(k, v)| k == "HOME" && v == Some(h.as_os_str())));
+    }
+
+    /// Bubblewrap cannot make a mount at the end of a link with a full address, and then no command runs at all.
+    #[test]
+    fn on_linux_no_mount_lies_behind_a_link() {
+        let d = std::env::temp_dir().join(format!("td-mounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("dot/touchdown/apps")).unwrap();
+        ["dot/touchdown/skills", "dot/cache/box", "app"]
+            .iter()
+            .for_each(|p| std::fs::create_dir_all(d.join(p)).unwrap());
+        let d = d.canonicalize().unwrap();
+        std::fs::write(d.join("dot/touchdown/keys.toml"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("dot"), d.join(".config")).unwrap();
+        let limits = Limits {
+            write: vec![d.join("app"), d.join(".config/cache/box")],
+            protect: vec![d.join(".config/touchdown/apps")],
+            open: vec![d.join(".config/touchdown/skills")],
+            hide: vec![d.join(".config/touchdown/keys.toml")],
+            ..Default::default()
+        };
+        let args = linux_args(&limits, &[real(&d.join(".config/touchdown"))]);
+        for p in ["cache/box", "touchdown/apps", "touchdown/skills", "touchdown/keys.toml", "touchdown"] {
+            let to = d.join("dot").join(p).to_string_lossy().into_owned();
+            assert!(args.contains(&to), "{p}: {args:?}");
+        }
+        assert!(!args.iter().any(|a| a.contains("/.config/")), "{args:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn on_linux_the_env_file_behind_a_link_is_closed() {
         let d = std::env::temp_dir().join(format!("td-env-link-{}", std::process::id()));
@@ -670,7 +724,10 @@ mod tests {
         let args = linux_args(&limits, &[]);
         let named = |p: &Path| args.iter().any(|a| Path::new(a) == p);
         assert!(named(&d.join("env")) && !named(&d.join("copy/.env")), "{args:?}");
-        // A link to a folder around the project would close the project.
+        // A link to a folder would close all in it, and one around the project the project.
+        std::fs::create_dir_all(d.join("shared")).unwrap();
+        std::os::unix::fs::symlink(d.join("shared"), d.join("copy/.env.d")).unwrap();
+        assert!(!linux_args(&limits, &[]).iter().any(|a| Path::new(a) == d.join("shared")));
         assert!(!named(&d) && !named(&d.join("copy/.env-all")), "{args:?}");
         if cfg!(target_os = "linux") && available() {
             let argv = ["sh", "-c", "echo works; cat \"$0\"", &d.join("copy/.env").to_string_lossy()]

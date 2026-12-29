@@ -85,7 +85,7 @@ Options for a task
       --session <id>    continue a conversation (with run); \"last\" for the newest
       --json            one JSON object per line (with run and ref)
   -q, --quiet           only the answer (with run and ref)
-  -y, --yes             skip price questions for media, and the question of apps add and remove
+  -y, --yes             skip price questions for media, and the question of apps remove
   -V, --version         show the version
 ";
 
@@ -890,7 +890,7 @@ fn apps(router: &Router, dir: &Path, a: &Args) -> Res {
         if !q.reason.is_empty() {
             println!("  {}\n", dim(&clean(&q.reason)));
         }
-        a.has("yes") || setup::yes(if remove { "Remove it?" } else { "Set it up?" }, false)
+        remove && a.has("yes") || setup::yes(if remove { "Remove it?" } else { "Set it up?" }, false)
     };
     if remove {
         if !agrees(&app.farewell(home)?) {
@@ -902,7 +902,11 @@ fn apps(router: &Router, dir: &Path, a: &Args) -> Res {
     let root = config::project_root(dir).unwrap_or(home.0.clone());
     let places = places(&root);
     if !agrees(&app.offer(home, &places, router.tensorfactory().key.is_some())?) {
-        return Err("Nothing was set up.".into());
+        return Err(match std::io::stdin().is_terminal() {
+            true => "Nothing was set up.".into(),
+            // It can bring programs that run outside the sandbox, so no script and no agent agrees to it.
+            false => "Nothing was set up. It needs your yes in a terminal, also with -y.".into(),
+        });
     }
     let cancel = Cancel::default();
     stop_on(&cancel, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);

@@ -221,9 +221,12 @@ EOF"#;
         &[(".env", "A=1")],
         vec![Reply::call("shell", json!({"command": py})), Reply::text("ok")],
     );
+    let ssh = touchdown_core::config::user_home().join(".ssh");
+    fs::create_dir_all(&ssh).unwrap();
+    fs::write(ssh.join("id_test"), "").unwrap();
     b.agent().turn("go").unwrap();
     let r = b.tool_results().remove(0);
-    let _ = fs::remove_file(touchdown_core::config::user_home().join("td_escape.txt"));
+    assert!(!touchdown_core::config::user_home().join("td_escape.txt").exists(), "{r}");
     assert!(!r.contains("WORKED"), "{r}");
     assert!(r.contains("local ok") && r.contains("project ok"), "{r}");
 }

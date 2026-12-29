@@ -488,20 +488,33 @@ fn in_own_skills(line: &str, name: &str, args: &[&str], a: &str) -> bool {
 /// Setting up or removing a connection is the user's own yes, so the agent never does it: under any name
 /// of our program, by its full path, or through `npx` and the like.
 fn agrees_for_the_user(words: &[String]) -> bool {
-    let ours = |w: &String| {
+    // Options can stand anywhere.
+    let words: Vec<&String> = words.iter().filter(|w| !w.starts_with('-')).collect();
+    let ours = |w: &str| {
         let w = w.trim_end_matches('/');
         let w = w.rsplit_once('@').map_or(w, |(n, _)| if n.is_empty() { w } else { n });
         name_of(w).to_ascii_lowercase().starts_with("touchdown")
     };
-    let connects = |w: &[String]| matches!(w[1].as_str(), "add" | "remove") && w[0] == "apps";
-    let known = |w: &String| crate::apps::find(w).is_ok();
-    let Some(at) = words.windows(2).position(connects) else {
-        // The list asks for one key. Only a program that plays a terminal can press it.
-        let plays = ["script", "expect", "unbuffer"].contains(&words.first().map_or("", |w| name_of(w)));
-        return plays && words.iter().any(ours) && words.iter().any(|w| w == "apps");
+    let program = words.first().map_or("", |w| name_of(w));
+    let us = words.iter().position(|w| ours(w));
+    // The list asks for one key. Only a program that plays a terminal can press it.
+    if ["script", "expect", "unbuffer"].contains(&program)
+        && us.is_some()
+        && words.iter().any(|w| *w == "apps")
+    {
+        return true;
+    }
+    // With the value of an option in between, as in `apps -C folder add blender`.
+    let Some(apps) = words.iter().position(|w| *w == "apps") else { return false };
+    let Some(does) = words[apps..].iter().position(|w| matches!(w.as_str(), "add" | "remove")) else {
+        return false;
     };
+    // A folder of the project can be called `apps`, and theirs can be called like us.
+    if matches!(program, "yarn" | "pnpm" | "npm" | "bun") {
+        return us.is_some_and(|us| us + 1 == apps);
+    }
     // A variable or a copy with another name still needs one of our words after it.
-    words[..at].iter().any(ours) || words[at + 2..].iter().any(known)
+    us.is_some_and(|us| us < apps) || words[apps + does..].iter().any(|w| crate::apps::find(w).is_ok())
 }
 
 /// Whether this file holds keys or passwords, by its name or its place. In the project itself, `root`,
@@ -968,6 +981,14 @@ mod tests {
             "T=touchdown; $T apps add blender -y",
             "cp /usr/local/bin/touchdown t; ./t apps add blender -y",
             "printf y | script -q /dev/null touchdown apps",
+            "script -q /dev/null touchdown apps -y add blender",
+            "touchdown apps -y add blender",
+            "touchdown apps -C /x add blender",
+            "touchdown apps add -y video-editing",
+            "T=touchdown; $T apps -y add blender",
+            "yarn touchdown apps add blender",
+            "pnpm exec touchdown apps -y remove blender",
+            "pnpm exec touchdown -y apps add blender",
         ] {
             assert!(denied(no), "{no}");
         }
@@ -977,6 +998,11 @@ mod tests {
             "grep -rn 'touchdown apps add' docs",
             "ls apps",
             "git add apps",
+            "yarn workspace apps add react",
+            "yarn workspace apps add blender",
+            "yarn --cwd touchdown workspace apps add react",
+            "pnpm --filter apps add react",
+            "npm --workspace apps add react",
         ] {
             assert!(!denied(ok), "{ok}");
         }

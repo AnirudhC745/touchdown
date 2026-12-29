@@ -1550,6 +1550,7 @@ impl Tools {
             }
         };
         cmd.current_dir(&self.root);
+        crate::config::pass_made_up_home(&mut cmd);
         if !how.keys {
             for (k, _) in std::env::vars_os().filter(|(k, _)| secret_env(&k.to_string_lossy())) {
                 cmd.env_remove(k);

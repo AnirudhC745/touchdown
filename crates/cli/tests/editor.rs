@@ -9,6 +9,7 @@ fn an_editor_can_sign_in() {
     let out = |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_touchdown"))
             .args(args)
+            .env("HOME", &home)
             .env("TOUCHDOWN_HOME", &home)
             .stdin(Stdio::null())
             .output()
@@ -112,6 +113,7 @@ fn undo_prints_plain_file_names() {
     let o = Command::new(env!("CARGO_BIN_EXE_touchdown"))
         .arg("undo")
         .current_dir(&root)
+        .env("HOME", &dir)
         .env("TOUCHDOWN_HOME", &home.0)
         .stdin(Stdio::null())
         .output()
@@ -140,6 +142,7 @@ fn a_run_goes_on_with_its_model_and_leaves_no_git_at_work() {
         let o = Command::new(env!("CARGO_BIN_EXE_touchdown"))
             .args(args)
             .current_dir(dir.join("app"))
+            .env("HOME", &dir)
             .env("TOUCHDOWN_HOME", dir.join("home"))
             .env("TENSORFACTORY_BASE_URL", fake.provider().base_url)
             .env("TENSORFACTORY_API_KEY", "tf_test_key_1234567890")

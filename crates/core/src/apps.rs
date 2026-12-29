@@ -26,13 +26,25 @@ pub(crate) const NPX: &str = "apps/hyperframes";
 /// of the sandbox's cache. This one puts that back and starts the next `npx` in `PATH`.
 const NPX_SCRIPT: &str = r#"#!/bin/sh
 # Written by Touchdown, for commands in its sandbox.
-here=${0%/*}
-all=":$PATH:"
-rest="${all%%":$here:"*}:${all#*":$here:"}"
-real=$(PATH="$rest" command -v npx) || { echo "npx was not found" >&2; exit 127; }
-if [ -n "$XDG_CACHE_HOME" ]; then
-  export npm_config_cache="${npm_config_cache:-$XDG_CACHE_HOME/npm}"
+real= rest=
+set -f
+IFS=:
+for d in $PATH; do
+  # Only full addresses: anything else would be a folder of the project.
+  case $d in /*) ;; *) continue ;; esac
+  [ "$d/npx" -ef "$0" ] && continue
+  rest="$rest${rest:+:}$d"
+  [ -z "$real" ] && [ -f "$d/npx" ] && [ -x "$d/npx" ] && real="$d/npx"
+done
+unset IFS
+if [ -z "$real" ]; then
+  echo "npx was not found. It comes with Node.js: https://nodejs.org/en/download" >&2
+  exit 127
 fi
+# Some version managers have an npx that looks for the next one in PATH. That must not be this one again.
+[ -n "$TOUCHDOWN_NPX" ] && [ -n "$npm_config_cache" ] && export PATH="$rest"
+export TOUCHDOWN_NPX=1
+[ -n "$XDG_CACHE_HOME" ] && export npm_config_cache="${npm_config_cache:-$XDG_CACHE_HOME/npm}"
 exec "$real" "$@"
 "#;
 /// The first start downloads the server, which can take longer than any later one.
@@ -141,20 +153,65 @@ impl Places {
         self.all(name).find(|p| self.is_open(p))
     }
 
-    /// By the folder it is in, and by where a link leads.
+    /// By every folder on the way to it: whoever can write in one that holds a link decides where that leads.
     fn is_open(&self, p: &Path) -> bool {
-        let folder = real(p.parent().unwrap_or(p));
-        // An activated Python environment belongs to some project, if not to this one.
-        if folder.parent().is_some_and(|f| f.join("pyvenv.cfg").exists()) {
-            return true;
-        }
-        self.open.iter().any(|o| folder.starts_with(o) || real(p).starts_with(o))
+        let Some(way) = way(p) else { return true };
+        way.iter().any(|folder| {
+            // An activated Python environment belongs to some project, if not to this one.
+            folder.parent().is_some_and(|f| f.join("pyvenv.cfg").exists())
+                || self.open.iter().any(|o| folder.starts_with(o))
+        })
+    }
+
+    /// The first one that is always the same program. A version manager puts a stand-in under this name, which
+    /// starts what a file in the project says, such as `mise.toml` or `.tool-versions`.
+    fn fixed(&self, name: &str) -> Option<PathBuf> {
+        self.all(name).find(|p| !self.is_open(p) && !is_stand_in(p))
     }
 
     fn all(&self, name: &str) -> impl Iterator<Item = PathBuf> {
         let all = self.folders.iter().map(|p| p.join(name)).collect::<Vec<_>>();
         all.into_iter().filter(|p| is_program(p))
     }
+}
+
+/// The folders of all links on the way to `p`, and the one it is in at last, as they really are. `None` if it
+/// leads nowhere.
+fn way(p: &Path) -> Option<Vec<PathBuf>> {
+    let parts = |p: &Path| p.components().rev().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>();
+    let (mut left, mut at, mut out, mut links) = (parts(p), PathBuf::from("/"), vec![], 0);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        let Ok(to) = fs::read_link(&next) else {
+            if left.is_empty() {
+                out.push(at.clone());
+            }
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > 40 {
+            return None;
+        }
+        out.push(at.clone());
+        left.extend(parts(&to));
+        if to.is_absolute() {
+            at = PathBuf::from("/");
+        }
+    }
+    at.exists().then_some(out)
+}
+
+fn is_stand_in(p: &Path) -> bool {
+    const MANAGERS: &[&str] = &["mise", "rtx", "asdf", "volta", "volta-shim", "proto", "proto-shim"];
+    let named = |p: &Path| p.file_name().is_some_and(|n| MANAGERS.iter().any(|m| n == *m));
+    let shims = |p: &Path| p.parent().and_then(Path::file_name).is_some_and(|f| f == "shims");
+    let at = real(p);
+    shims(p) || shims(&at) || named(&at)
 }
 
 fn is_program(p: &Path) -> bool {
@@ -168,7 +225,8 @@ fn is_program(p: &Path) -> bool {
 /// `v22.20.0` is `(22, 20)`.
 fn node_version(node: &Path) -> Option<(u32, u32)> {
     let mut c = Command::new(node);
-    c.arg("--version");
+    // Not in the project, where a file could tell a version manager to start something else.
+    c.arg("--version").current_dir("/");
     let o = shell::run(c, None, Duration::from_secs(5), &Cancel::default(), &mut |_| {}).ok()?;
     let mut parts = o.text.trim().strip_prefix('v')?.split('.');
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
@@ -204,14 +262,23 @@ impl App {
         let has = |n: &str| places.find(n).is_some();
         // Without these words, people who have it would not understand.
         let get = |names: &[&str], what: &str, brew: &str, at: &str| {
-            let there = names.iter().filter(|n| !has(n)).find_map(|n| places.refused(n));
-            let why = there.map_or(String::new(), |p| {
-                format!(". The one at {} is not used, because the agent's commands can change it", shown(&p))
-            });
+            let there = names.iter().find_map(|n| places.refused(n).filter(|_| !has(n)));
+            let other = names.iter().find_map(|n| places.all(n).find(|p| n == &"uvx" && is_stand_in(p)));
+            let why = match (there, other) {
+                (Some(p), _) => format!(
+                    ". The one at {} is not used, because the agent's commands can change it",
+                    shown(&p)
+                ),
+                (_, Some(p)) => format!(
+                    ". The one at {} is not used, because it belongs to a version manager, and a file in a project can make it start another program",
+                    shown(&p)
+                ),
+                _ => String::new(),
+            };
             get(what, brew, at) + &why
         };
         match self.kind {
-            Kind::Blender if !has("uvx") => out.push(get(
+            Kind::Blender if places.fixed("uvx").is_none() => out.push(get(
                 &["uvx"],
                 "uv, which starts the tool server",
                 "uv",
@@ -273,7 +340,7 @@ impl App {
         let mut t: Vec<String> = vec![];
         match self.kind {
             Kind::Blender => {
-                let uvx = places.find("uvx").ok_or("uvx is gone")?;
+                let uvx = places.fixed("uvx").ok_or("uvx is gone")?;
                 t.push("The agent can run Python code in Blender, outside Touchdown's sandbox. Such code can read, change and delete your files and use the internet. While Blender listens, any program on this computer can send it code.".into());
                 t.push(format!(
                     "Starts now and with every start of Touchdown: `{} {BLENDER}`. That version is fixed, the packages it needs are not. They and Python are downloaded to {}.",
@@ -410,10 +477,14 @@ impl App {
 
     fn add_server(&self, home: &Home, places: &Places, root: &Path, cancel: &Cancel) -> Result<()> {
         // With its full address, so that a program of the same name in another place never runs instead.
-        let uvx = places.find("uvx").ok_or("uvx is gone")?;
+        let uvx = places.fixed("uvx").ok_or("uvx is gone")?;
+        // Two at once would write and delete the same folder, so this is held until the end.
+        let _one = alone(home)?;
+        let mut all = notes(home)?;
+        self.free(home)?;
         let folder = own_folder(home);
-        let r = self.add_server_in(&folder, &uvx, home, root, cancel);
-        if r.is_err() && !notes(home).is_ok_and(|n| n.contains_key(self.id)) {
+        let r = self.add_server_in(&folder, &uvx, home, root, &mut all, cancel);
+        if r.is_err() && !all.contains_key(self.id) {
             let _ = fs::remove_dir_all(&folder);
             let _ = fs::remove_dir(home.path(FOLDER));
         }
@@ -426,44 +497,42 @@ impl App {
         uvx: &Path,
         home: &Home,
         root: &Path,
+        all: &mut Map<String, Value>,
         cancel: &Cancel,
     ) -> Result<()> {
-        home.create()?;
-        let mut env = uv_env(folder);
-        env.extend(
-            [
-                ("BLENDER_MCP_SAFE_MODE", "1"),
-                ("DISABLE_TELEMETRY", "true"),
-                ("BLENDERMCP_NO_UPDATE_CHECK", "1"),
-            ]
-            .map(|(k, v)| (k.to_string(), v.to_string())),
+        let start = folder.join("uvx");
+        let addon = format!(
+            "#!/bin/sh\n# Written by Touchdown.\nexec {} {BLENDER} install-addon\n",
+            quoted(&start.to_string_lossy())
         );
         fs::create_dir_all(folder)
-            .and_then(|_| fs::write(folder.join(ADDON), addon_script(uvx, folder)))
+            .and_then(|_| write_program(&start, &uvx_script(uvx, folder)))
+            .and_then(|_| write_program(&folder.join(ADDON), &addon))
             .map_err(|e| format!("could not write {}: {e}", folder.display()))?;
-        let env: Map<String, Value> = env.into_iter().map(|(k, v)| (k, v.into())).collect();
-        let server = json!({"command": uvx.to_string_lossy(), "args": [BLENDER], "env": env});
+        let env = json!({
+            "BLENDER_MCP_SAFE_MODE": "1", "DISABLE_TELEMETRY": "true", "BLENDERMCP_NO_UPDATE_CHECK": "1"
+        });
+        let server = json!({"command": start.to_string_lossy(), "args": [BLENDER], "env": env});
         // Before anything is written: a server that does not start would only slow down every start.
         first_start(&server, home, root, cancel)?;
-        let _one = home.lock("apps.lock")?;
-        let mut all = notes(home)?;
+        // The user may have written there in the meantime.
         self.free(home)?;
         let path = home.path("mcp.json");
         let old = text_of(&path)?;
         let (new, piece) = put_in(&path, old.as_deref().unwrap_or(EMPTY), &server)?;
         // Noted first: an entry without a note could never be removed again.
         all.insert(self.id.into(), json!({"server": server, "piece": piece, "made": old.is_none()}));
-        note(home, &all)?;
+        note(home, all)?;
         if let Err(e) = write(&path, &new) {
             all.remove(self.id);
-            note(home, &all)?;
+            note(home, all)?;
             return Err(e);
         }
         Ok(())
     }
 
     fn add_skills(&self, home: &Home, found: Found) -> Result<()> {
-        let _one = home.lock("apps.lock")?;
+        let _one = alone(home)?;
         let mut all = notes(home)?;
         self.free(home)?;
         let mut prints = Map::new();
@@ -496,7 +565,7 @@ impl App {
 
     /// Takes away what `add` set up. What the user changed since then is theirs and stays.
     pub fn remove(&self, home: &Home) -> Result<String> {
-        let _one = home.lock("apps.lock")?;
+        let _one = alone(home)?;
         let mut all = notes(home)?;
         let n = all.get(self.id).cloned().ok_or_else(|| format!("{} is not set up.", self.name))?;
         let mut left = vec![];
@@ -595,21 +664,27 @@ pub(crate) fn own_npx(home: &Home, c: &mut Command) {
     }
     let set = c.get_envs().find(|(k, _)| *k == "PATH").map(|(_, v)| v.map(Into::into));
     let path = set.unwrap_or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-    if let Ok(all) = std::env::join_paths([ours].into_iter().chain(std::env::split_paths(&path))) {
+    // An empty part means the current folder, and `split_paths` makes one of an empty list.
+    let others = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty());
+    if let Ok(all) = std::env::join_paths([ours].into_iter().chain(others)) {
         c.env("PATH", all);
     }
 }
 
 fn write_npx(home: &Home) -> Result<()> {
     let at = home.path(NPX).join("npx");
-    let write = || {
+    let write = || -> std::io::Result<()> {
         fs::create_dir_all(home.path(NPX))?;
-        fs::write(&at, NPX_SCRIPT)?;
-        #[cfg(unix)]
-        fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        std::io::Result::Ok(())
+        write_program(&at, NPX_SCRIPT)
     };
     write().map_err(|e| format!("could not write {}: {e}", at.display()))
+}
+
+fn write_program(at: &Path, text: &str) -> std::io::Result<()> {
+    fs::write(at, text)?;
+    #[cfg(unix)]
+    fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(())
 }
 
 fn remove_npx(home: &Home) {
@@ -626,27 +701,45 @@ fn own_folder(home: &Home) -> PathBuf {
 
 const ADDON: &str = "install-addon";
 
-/// uv takes nothing from its usual places: not the packages, no installed tool, and not the Python either.
-fn uv_env(folder: &Path) -> Vec<(String, String)> {
-    let place = |n: &str| folder.join("uv").join(n).to_string_lossy().into_owned();
-    vec![
-        ("UV_CACHE_DIR".into(), place("cache")),
-        ("UV_TOOL_DIR".into(), place("tools")),
-        ("UV_PYTHON_INSTALL_DIR".into(), place("python")),
-        ("UV_PYTHON_PREFERENCE".into(), "only-managed".into()),
-        ("UV_PYTHON".into(), PYTHON.into()),
-    ]
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Puts the add-on into Blender with the same files. A line to copy would be long, and easy to shorten to
-/// one that uses the usual places.
-fn addon_script(uvx: &Path, folder: &Path) -> String {
-    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
-    let set: String = uv_env(folder).iter().map(|(k, v)| format!("export {k}={}\n", q(v))).collect();
+/// Starts uvx so that it takes nothing from its usual places: not the packages, no installed tool, and not the
+/// Python either. All that the user's terminal says about Python and uv is dropped, by name, because there are
+/// many such variables and new ones come: `PYTHONPATH` or `UV_FIND_LINKS` can lead to code of a project.
+fn uvx_script(uvx: &Path, folder: &Path) -> String {
+    let place = |n: &str| quoted(&folder.join("uv").join(n).to_string_lossy());
     format!(
-        "#!/bin/sh\n# Written by Touchdown.\n{set}exec {} {BLENDER} install-addon\n",
-        q(&uvx.to_string_lossy())
+        r#"#!/bin/sh
+# Written by Touchdown, to start the Blender server with nothing but its own files.
+names=$(PATH=/usr/bin:/bin:/run/current-system/sw/bin
+  export PATH
+  env | sed -n -e 's/^\(UV_[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(PYTHON[A-Za-z0-9_]*\)=.*/\1/p') || exit 1
+unset $names
+export UV_CACHE_DIR={}
+export UV_TOOL_DIR={}
+export UV_PYTHON_INSTALL_DIR={}
+export UV_PYTHON_PREFERENCE=only-managed
+export UV_PYTHON={PYTHON}
+exec {} "$@"
+"#,
+        place("cache"),
+        place("tools"),
+        place("python"),
+        quoted(&uvx.to_string_lossy())
     )
+}
+
+/// Only one Touchdown at a time sets up or removes. A download takes minutes, so nobody waits for its end.
+fn alone(home: &Home) -> Result<fs::File> {
+    for _ in 0..20 {
+        if let Some(one) = home.try_lock("apps.lock")? {
+            return Ok(one);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("Another Touchdown is setting something up or removing it now. Nothing was changed. Try again when it has finished.".into())
 }
 
 /// Errors if there is anything at the place of this skill.
@@ -1236,7 +1329,11 @@ for line in sys.stdin:
             q.detail
         );
         b.add("blender").unwrap();
-        assert!(b.mcp().contains(&format!("\"command\": \"{}\"", b.0.join("bin/uvx").display())));
+        // The script that starts it names this one with its full address.
+        let start = own_folder(&b.1).join("uvx");
+        assert!(b.mcp().contains(&format!("\"command\": \"{}\"", start.display())));
+        let text = fs::read_to_string(start).unwrap();
+        assert!(text.contains(&format!("exec '{}' \"$@\"", b.0.join("bin/uvx").display())), "{text}");
 
         // The real list has the project and all that the sandbox may write.
         let all = places(&b.0.join("app"));
@@ -1246,6 +1343,167 @@ for line in sys.stdin:
         }
         // Since the sandbox has a cache of its own, the user's is as good as any other place.
         assert!(!all.open.contains(&real(&user_home().join(".cache"))));
+    }
+
+    const NEXT: &str = r#"#!/bin/sh
+IFS=:
+for d in $PATH; do
+  [ "$d/npx" -ef "$0" ] || [ ! -x "$d/npx" ] || exec "$d/npx" "$@"
+done
+"#;
+
+    #[test]
+    fn our_npx_never_starts_one_of_the_project() {
+        let b = Bed::new("npx");
+        write_npx(&b.1).unwrap();
+        b.program("npx", "#!/bin/sh\necho \"$npm_config_cache $*\"\n");
+        // Never one of the folder that the command runs in, which is the project: not through an empty part of
+        // the list, nor through a part that is no full address.
+        let app = b.0.join("app");
+        fs::create_dir_all(app.join("bin")).unwrap();
+        for p in ["npx", "bin/npx"] {
+            fs::write(app.join(p), "#!/bin/sh\necho theirs\n").unwrap();
+            fs::set_permissions(app.join(p), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let ours = b.1.path(NPX);
+        // The same folder under another name.
+        symlink(&ours, b.0.join("again")).unwrap();
+        // One of a version manager, which starts the next one in the list that is not itself.
+        let next = b.0.join("next");
+        fs::create_dir_all(&next).unwrap();
+        fs::write(next.join("npx"), NEXT).unwrap();
+        fs::set_permissions(next.join("npx"), fs::Permissions::from_mode(0o755)).unwrap();
+        for path in ["", ":/bin::/usr/bin:"] {
+            let mut c = Command::new("/bin/sh");
+            own_npx(&b.1, c.env("PATH", path));
+            let set = c.get_envs().find(|(k, _)| *k == "PATH").unwrap().1.unwrap().to_owned();
+            assert!(std::env::split_paths(&set).all(|p| p.is_absolute()), "{set:?}");
+        }
+        let with = |path: String| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "npx 1"]).current_dir(&app).env("PATH", path).env("XDG_CACHE_HOME", "/box");
+            c.env_remove("npm_config_cache");
+            own_npx(&b.1, &mut c);
+            let o = shell::run(c, None, Duration::from_secs(10), &Cancel::default(), &mut |_| {}).unwrap();
+            (o.code, o.text)
+        };
+        let (bin, again) = (b.0.join("bin"), b.0.join("again"));
+        for path in ["", ":", ":bin", "bin:.:", &format!("{}:/nowhere", again.display())] {
+            let (code, text) = with(path.into());
+            assert!(
+                code == Some(127) && text.contains("npx was not found. It comes with Node.js"),
+                "{path}: {text}"
+            );
+        }
+        let path = format!(":bin:{}:{}:/usr/bin:/bin:", again.display(), bin.display());
+        assert_eq!(with(path), (Some(0), "/box/npm 1\n".into()));
+        let path = format!("{}:{}:/usr/bin:/bin", next.display(), bin.display());
+        assert_eq!(with(path), (Some(0), "/box/npm 1\n".into()));
+    }
+
+    #[test]
+    fn every_link_on_the_way_to_a_program_counts() {
+        let mut b = Bed::new("way");
+        b.program("uvx", SERVES);
+        b.2.open = vec![real(&b.0).join("app")];
+        for d in ["app", "a", "c"] {
+            fs::create_dir_all(b.0.join(d)).unwrap();
+        }
+        // From a good folder through the project to a good program: the agent can change the middle one.
+        symlink(b.0.join("app/uvx"), b.0.join("a/uvx")).unwrap();
+        symlink("../bin/uvx", b.0.join("app/uvx")).unwrap();
+        // The same with a folder.
+        symlink("../bin", b.0.join("app/tools")).unwrap();
+        symlink(b.0.join("app/tools"), b.0.join("d")).unwrap();
+        symlink("../bin/uvx", b.0.join("c/uvx")).unwrap();
+        for (folder, open) in [("a", true), ("d", true), ("app/tools", true), ("c", false), ("bin", false)] {
+            assert_eq!(b.2.is_open(&b.0.join(folder).join("uvx")), open, "{folder}");
+        }
+        symlink("loop", b.0.join("a/loop")).unwrap();
+        assert!(b.2.is_open(&b.0.join("a/loop")));
+    }
+
+    /// `mise` and `asdf` start what `.tool-versions` in the project says, which can be a program of the project.
+    #[test]
+    fn a_stand_in_of_a_version_manager_does_not_start_the_server() {
+        let mut b = Bed::new("shims");
+        for d in ["shims", "links", "managers"] {
+            fs::create_dir_all(b.0.join(d)).unwrap();
+        }
+        b.program("uvx", SERVES);
+        fs::rename(b.0.join("bin/uvx"), b.0.join("shims/uvx")).unwrap();
+        b.program("mise", SERVES);
+        symlink(b.0.join("bin/mise"), b.0.join("links/uvx")).unwrap();
+        b.2.folders = vec![b.0.join("shims"), b.0.join("links")];
+        let e = b.add("blender").unwrap_err();
+        assert!(e.contains("belongs to a version manager") && e.contains("shims/uvx"), "{e}");
+        assert!(!b.0.join("shims/started").exists());
+        // The next one that is a real program is good.
+        b.program("uvx", SERVES);
+        b.2.folders.push(b.0.join("bin"));
+        b.add("blender").unwrap();
+        assert!(b.0.join("bin/started").exists() && !b.0.join("shims/started").exists());
+    }
+
+    #[test]
+    fn code_that_the_terminal_points_to_does_not_run_in_the_server() {
+        let b = Bed::new("points");
+        let all = "#!/bin/sh\nenv | grep -E '^(UV_|PYTHON)' | sort > \"$0.env\"\n";
+        b.program("uvx", all);
+        let folder = own_folder(&b.1);
+        fs::create_dir_all(&folder).unwrap();
+        write_program(&folder.join("uvx"), &uvx_script(&b.0.join("bin/uvx"), &folder)).unwrap();
+        let mut c = Command::new(folder.join("uvx"));
+        for k in [
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONSTARTUP",
+            "PYTHONWARNINGS",
+            "PYTHONPYCACHEPREFIX",
+            "UV_INDEX",
+            "UV_INDEX_URL",
+            "UV_DEFAULT_INDEX",
+            "UV_FIND_LINKS",
+            "UV_CONFIG_FILE",
+            "UV_OVERRIDE",
+            "UV_CACHE_DIR",
+            "UV_SOMETHING_NEW",
+        ] {
+            c.env(k, "/project\nUV_X=1");
+        }
+        assert!(c.status().unwrap().success());
+        let left = fs::read_to_string(b.0.join("bin/uvx.env")).unwrap();
+        let names: Vec<&str> = left.lines().filter_map(|l| Some(l.split_once('=')?.0)).collect();
+        assert_eq!(
+            names,
+            ["UV_CACHE_DIR", "UV_PYTHON", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_PREFERENCE", "UV_TOOL_DIR"]
+        );
+        assert!(!left.contains("/project"), "{left}");
+    }
+
+    #[test]
+    fn two_that_set_up_blender_at_once_do_not_disturb_each_other() {
+        let b = Bed::new("twice");
+        // Says when it was started, and waits for a sign before it answers.
+        let slow = SERVES.replace(
+            "for line in sys.stdin:",
+            "import time\nend = time.time() + 20\nwhile time.time() < end and not os.path.exists(os.path.join(os.path.dirname(__file__), 'go')): time.sleep(0.02)\nfor line in sys.stdin:",
+        );
+        b.program("uvx", &slow);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| b.add("blender"));
+            while !b.0.join("bin/started").exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let e = b.add("blender").unwrap_err();
+            assert!(e.contains("Another Touchdown is setting something up"), "{e}");
+            assert!(find("video-editing").unwrap().remove(&b.1).unwrap_err().contains("Another Touchdown"));
+            assert!(own_folder(&b.1).join("uvx").exists());
+            fs::write(b.0.join("bin/go"), "").unwrap();
+            first.join().unwrap().unwrap();
+        });
+        assert_eq!(fs::read_to_string(b.0.join("bin/started")).unwrap().lines().count(), 1);
+        assert!(find("blender").unwrap().is_on(&b.1) && own_folder(&b.1).join(ADDON).exists());
     }
 
     #[test]

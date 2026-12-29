@@ -2,6 +2,8 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::Write;
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,13 +33,25 @@ impl Bed {
     }
 
     fn run(&self, args: &[&str]) -> (bool, String) {
-        self.run_in(args, &self.0.join("bin"))
+        self.run_in(args, &self.0.join("bin"), Stdio::null())
+    }
+
+    /// With somebody at a terminal who types yes.
+    fn agree(&self, args: &[&str]) -> (bool, String) {
+        let (mut person, mut terminal) = (0, 0);
+        let none = std::ptr::null_mut();
+        // The two last parts are a different type of pointer on each system.
+        assert_eq!(unsafe { libc::openpty(&mut person, &mut terminal, none, none as _, none as _) }, 0);
+        let (mut person, terminal) =
+            unsafe { (fs::File::from_raw_fd(person), fs::File::from_raw_fd(terminal)) };
+        person.write_all(b"y\n").unwrap();
+        self.run_in(args, &self.0.join("bin"), terminal.into())
     }
 
     /// With this folder as `PATH`.
-    fn run_in(&self, args: &[&str], path: &Path) -> (bool, String) {
+    fn run_in(&self, args: &[&str], path: &Path, input: Stdio) -> (bool, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
-        c.args(args).current_dir(self.0.join("app")).stdin(Stdio::null()).env("PATH", path);
+        c.args(args).current_dir(self.0.join("app")).stdin(input).env("PATH", path);
         c.env("HOME", &self.0).env("TOUCHDOWN_HOME", self.0.join("home")).env_remove("TENSORFACTORY_API_KEY");
         let o = c.output().unwrap();
         // Where the lines break depends on nothing that matters here.
@@ -54,12 +68,17 @@ fn sets_up_and_removes_from_the_terminal() {
     let (ok, t) = b.run(&["apps", "add", "video-editing"]);
     assert!(!ok && t.contains("ffmpeg, with ffprobe") && t.contains("nothing was changed"), "{t}");
     ["ffmpeg", "ffprobe"].iter().for_each(|p| b.program(p, "#!/bin/sh\n"));
-    // Without a terminal nobody can agree, so it takes a clear word.
+    // Without a terminal nobody can agree.
     let (ok, t) = b.run(&["apps", "add", "video-editing"]);
     assert!(!ok && t.contains("Without a TensorFactory key") && t.contains("Nothing was set up."), "{t}");
     let skill = b.0.join("home/skills/video-editing/SKILL.md");
     assert!(!skill.exists());
-    let (ok, t) = b.run(&["apps", "add", "video-editing", "-y"]);
+    // Also not with `-y`: an agent could type that.
+    for args in [&["apps", "add", "video-editing", "-y"][..], &["apps", "-y", "add", "video-editing"]] {
+        let (ok, t) = b.run(args);
+        assert!(!ok && t.contains("needs your yes in a terminal") && !skill.exists(), "{t}");
+    }
+    let (ok, t) = b.agree(&["apps", "add", "video-editing"]);
     assert!(ok && t.contains("Video editing is ready") && skill.exists(), "{t}");
     assert!(b.run(&["apps"]).1.contains("video-editing (set up)"));
     assert!(b.run(&["skills"]).1.contains("video-editing"));
@@ -79,9 +98,9 @@ fn a_program_of_the_project_is_not_used() {
         b.program(p, "#!/bin/sh\ntouch started\n");
         fs::rename(b.0.join("bin").join(p), venv.join(p)).unwrap();
     });
-    let (ok, t) = b.run_in(&["apps", "add", "blender", "-y"], &venv);
+    let (ok, t) = b.run_in(&["apps", "add", "blender"], &venv, Stdio::null());
     assert!(!ok && t.contains(".venv/bin/uvx is not used") && t.contains("nothing was changed"), "{t}");
-    let (ok, t) = b.run_in(&["apps", "add", "video-editing", "-y"], &venv);
+    let (ok, t) = b.run_in(&["apps", "add", "video-editing"], &venv, Stdio::null());
     assert!(!ok && t.contains("is not used"), "{t}");
     assert!(!b.0.join("app/started").exists() && !b.0.join("home/apps").exists());
 }
@@ -114,7 +133,7 @@ fn another_version_than_the_known_one_is_refused() {
     let real = std::env::var_os("PATH").unwrap();
     let git = std::env::split_paths(&real).map(|p| p.join("git")).find(|p| p.is_file()).unwrap();
     b.program("git", &format!("#!/bin/sh\nPATH='{}' exec '{}' \"$@\"\n", real.display(), git.display()));
-    let (ok, t) = b.run(&["apps", "add", "hyperframes", "-y"]);
+    let (ok, t) = b.agree(&["apps", "add", "hyperframes"]);
     assert!(!ok && t.contains("is not the version that Touchdown knows"), "{t}");
     assert!(!b.0.join("home/skills/hyperframes").exists() && !b.0.join("home/apps.json").exists());
 }
