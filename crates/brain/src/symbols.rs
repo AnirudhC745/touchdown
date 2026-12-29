@@ -92,6 +92,11 @@ const RULES: &[Rules] = &[
         extensions: &["ex", "exs"],
         pattern: r"^\s*(?:defp?|defmodule|defmacro)\s+([A-Za-z_][\w.?!]*)",
     },
+    Rules {
+        name: "Haskell",
+        extensions: &["hs"],
+        pattern: r"^(?:data|newtype|type|class(?:\s+[^=-]+=>)?)\s+([A-Z][\w']*)|^([a-z_][\w']*)\s*::",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -236,6 +241,24 @@ fn method<'a>((start, end): &(Regex, Regex), lines: &[&'a str]) -> Option<&'a st
     end.is_match(after_bracket(lines, c.get(0)?.end())?).then_some(name.as_str())
 }
 
+/// A field can start in column one like a function signature. A line such as
+/// `} | Single {` ends one record and opens the next.
+fn haskell_field(line: &str, in_record: &mut bool) -> bool {
+    let inside = *in_record;
+    // Cutting at `--` first would leave a bare `{` at the start of a comment banner.
+    static COMMENTS: OnceLock<Regex> = OnceLock::new();
+    let comments = COMMENTS.get_or_init(|| compile(r"\{-.*?(?:-\}|$)|--.*"));
+    let code = comments.replace_all(line, " ");
+    if let Some((head, fields)) = code.rsplit_once('{') {
+        let constructor = head.rsplit([' ', '\t', '=', '|']).find(|s| !s.is_empty());
+        let opens = constructor.is_none_or(|name| name.starts_with(char::is_uppercase));
+        *in_record = opens && !fields.contains('}');
+    } else if code.contains('}') {
+        *in_record = false;
+    }
+    inside
+}
+
 pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let Some(i) = rule_for(path) else { return vec![] };
     let rules = compiled(i);
@@ -243,7 +266,11 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let mut out: Vec<Definition> = vec![];
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
+    let mut in_record = false;
     for (n, line) in lines.iter().enumerate() {
+        if RULES[i].name == "Haskell" && haskell_field(line, &mut in_record) {
+            continue;
+        }
         if line.len() > 400 || line.trim().is_empty() {
             continue;
         }
@@ -493,6 +520,64 @@ switch (x) {}
                 "main"
             ]
         );
+    }
+
+    #[test]
+    fn haskell() {
+        let text = r#"
+module Shop.Cart where
+
+data Item = Item { itemName :: String, price :: Int }
+newtype Total = Total Int
+type Cart = [Item]
+
+class Priced a where
+  cost :: a -> Int
+
+total :: Cart -> Total
+total = Total . sum . map price
+"#;
+        assert_eq!(language(Path::new("Cart.hs")), Some("Haskell"));
+        assert_eq!(names("Cart.hs", text), ["Item", "Total", "Cart", "Priced", "total"]);
+
+        let banner = r#"
+one :: Int
+{---------------
+  Section
+---------------}
+two :: Int
+three :: Int
+"#;
+        assert_eq!(names("Banner.hs", banner), ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn haskell_skips_fields_even_in_the_first_column() {
+        let text = r#"
+-- data Ignored = Ignored
+-- skipped :: Int
+data Row = Row {
+first :: Int,
+-- the closing } is below
+second :: Int
+} | Single {
+only :: Int
+}
+
+newtype Label = Label
+  {
+label :: String
+  }
+
+data Packed = Packed { size :: {-# UNPACK #-} !Int }
+
+class Eq a => Keyed a where
+  key :: a -> Int
+
+go' :: Row -> Int
+go' = first
+"#;
+        assert_eq!(names("Row.hs", text), ["Row", "Label", "Packed", "Keyed", "go'"]);
     }
 
     #[test]

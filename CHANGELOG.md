@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- The code map finds types, classes and functions with type signatures in Haskell files (`.hs`)
+
 ## 0.11.1 - 2026-12-29
 
 **Please update: this version closes ways around the sandbox.** They are in all earlier versions. On macOS, a command in the sandbox could get to write outside the project. On macOS and Linux, it could change what npm, uv, pip and Homebrew keep on your computer and run later, and the `.git` file of a linked worktree. The packages of Cargo, Go and some others [are still shared](docs/security.md#package-caches). We found this ourselves and know of no case where it was used.
