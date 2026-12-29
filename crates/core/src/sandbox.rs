@@ -74,7 +74,8 @@ pub fn available() -> bool {
     static OK: OnceLock<bool> = OnceLock::new();
     *OK.get_or_init(|| {
         // Trying it is the only honest test: it can be installed but blocked, for example inside another sandbox.
-        wrap(&["true".into()], &Limits::default())
+        // By its full address, so that an unusual `PATH` does not look like a missing sandbox.
+        wrap(&["/bin/sh".into(), "-c".into(), ":".into()], &Limits::default())
             .is_some_and(|mut c| c.output().is_ok_and(|o| o.status.success()))
     })
 }
@@ -115,6 +116,7 @@ impl Limits {
         hide.push(root.join(".brain/sessions"));
         // Programs in there run outside the sandbox. The settings folder can be in a place that is writable.
         protect.push(own.path(crate::apps::FOLDER));
+        protect.extend(crate::caches::no_sign_in());
         Limits { write, protect, hide, read_only_these: None, open: opened(&own), network }
     }
 }
@@ -157,6 +159,7 @@ pub(crate) fn secret_folders(home: &Path) -> Vec<PathBuf> {
         let browser = ["Library/", ".mozilla", ".config/google-chrome"].iter().any(|b| f.starts_with(b));
         linked_files(&all[i].clone(), if browser { 1 } else { 3 }, &mut all);
     }
+    all.extend(crate::caches::sign_in().iter().map(|p| real(p)));
     // A link to the home folder or above would close everything.
     all.retain(|p| !home.starts_with(p));
     all
@@ -257,6 +260,7 @@ fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Com
         return None;
     };
     crate::caches::point(&mut c, &limits.write);
+    crate::config::pass_made_up_home(&mut c);
     Some(c)
 }
 
@@ -439,6 +443,7 @@ fn linux_args(l: &Limits, secret: &[PathBuf]) -> Vec<String> {
 mod tests {
     use super::*;
     use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
 
     #[test]
     fn our_own_keys_are_closed_in_any_folder() {
@@ -678,9 +683,21 @@ mod tests {
     fn the_tests_use_a_made_up_home_folder() {
         let h = user_home();
         assert!(std::env::var_os("HOME").is_none_or(|real| h != Path::new(&real)), "{}", h.display());
-        let mut c = std::process::Command::new("sh");
-        crate::config::pass_made_up_home(&mut c);
-        assert!(c.get_envs().any(|(k, v)| k == "HOME" && v == Some(h.as_os_str())));
+        // Whatever a program is started with: in the sandbox, beside it, or as git.
+        let passes = |c: &Command| c.get_envs().any(|(k, v)| k == "HOME" && v == Some(h.as_os_str()));
+        assert!(wrap(&["true".into()], &Limits::default()).is_none_or(|c| passes(&c)));
+        assert!(passes(&crate::git::command(Path::new("/"))));
+        let says = |c: Command| {
+            let o = crate::shell::run(c, None, Duration::from_secs(10), &Default::default(), &mut |_| {});
+            o.unwrap().text
+        };
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo $HOME"]);
+        assert_eq!(says(c).trim(), h.to_string_lossy());
+        // One that was given another home keeps it.
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo $HOME"]).env("HOME", "/other");
+        assert_eq!(says(c), "/other\n");
     }
 
     /// Bubblewrap cannot make a mount at the end of a link with a full address, and then no command runs at all.

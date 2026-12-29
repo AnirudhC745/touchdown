@@ -27,8 +27,7 @@ pub fn use_made_up_home() -> &'static Path {
     })
 }
 
-/// The commands of the agent get the made-up home folder too, so that `~` means the same to them and to the
-/// sandbox. Only Cargo and Rust stay where they are, because tests build with them.
+/// What we start gets the made-up home folder too, so that `~` means the same to it and to the sandbox. Only Cargo and Rust stay where they are, because tests build with them.
 pub(crate) fn pass_made_up_home(c: &mut std::process::Command) {
     let Some(h) = MADE_UP_HOME.get() else { return };
     let real = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());

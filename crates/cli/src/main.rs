@@ -899,6 +899,13 @@ fn apps(router: &Router, dir: &Path, a: &Args) -> Res {
         println!("{}", clean(&app.remove(home)?));
         return ok();
     }
+    // A command of the agent could open a terminal of its own and answer there. The sandbox prevents that.
+    if !sandbox::available() {
+        return Err(format!(
+            "Nothing was set up. Without a sandbox, a command of the agent could answer here for you. Open Touchdown and type /apps add {} there.",
+            app.id
+        ));
+    }
     let root = config::project_root(dir).unwrap_or(home.0.clone());
     let places = places(&root);
     if !agrees(&app.offer(home, &places, router.tensorfactory().key.is_some())?) {

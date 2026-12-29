@@ -34,6 +34,7 @@ pub fn command(dir: &Path) -> Command {
         c.args(["-c", o]);
     });
     c.current_dir(dir).env("GIT_TERMINAL_PROMPT", "0").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    crate::config::pass_made_up_home(&mut c);
     c
 }
 

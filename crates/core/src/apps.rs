@@ -207,7 +207,8 @@ fn way(p: &Path) -> Option<Vec<PathBuf>> {
 }
 
 fn is_stand_in(p: &Path) -> bool {
-    const MANAGERS: &[&str] = &["mise", "rtx", "asdf", "volta", "volta-shim", "proto", "proto-shim"];
+    const MANAGERS: &[&str] =
+        &["mise", "rtx", "asdf", "volta", "volta-shim", "proto", "proto-shim", "aqua-proxy"];
     let named = |p: &Path| p.file_name().is_some_and(|n| MANAGERS.iter().any(|m| n == *m));
     let shims = |p: &Path| p.parent().and_then(Path::file_name).is_some_and(|f| f == "shims");
     let at = real(p);
@@ -1434,6 +1435,14 @@ done
         fs::rename(b.0.join("bin/uvx"), b.0.join("shims/uvx")).unwrap();
         b.program("mise", SERVES);
         symlink(b.0.join("bin/mise"), b.0.join("links/uvx")).unwrap();
+        // aqua keeps its links in a folder `bin`, and all of them lead to this one.
+        b.program("aqua-proxy", SERVES);
+        fs::create_dir_all(b.0.join("aqua/bin")).unwrap();
+        fs::rename(b.0.join("bin/aqua-proxy"), b.0.join("aqua/aqua-proxy")).unwrap();
+        symlink("../aqua-proxy", b.0.join("aqua/bin/uvx")).unwrap();
+        b.2.folders = vec![b.0.join("aqua/bin")];
+        let e = b.add("blender").unwrap_err();
+        assert!(e.contains("belongs to a version manager") && !b.0.join("aqua/started").exists(), "{e}");
         b.2.folders = vec![b.0.join("shims"), b.0.join("links")];
         let e = b.add("blender").unwrap_err();
         assert!(e.contains("belongs to a version manager") && e.contains("shims/uvx"), "{e}");

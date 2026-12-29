@@ -153,6 +153,9 @@ impl Group {
         let group = Group { watcher: w.spawn()?, _open };
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(cmd, group.watcher.id() as i32);
+        if !cmd.get_envs().any(|(k, _)| k == "HOME") {
+            crate::config::pass_made_up_home(cmd);
+        }
         Ok((cmd.spawn()?, group))
     }
 

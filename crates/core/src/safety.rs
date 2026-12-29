@@ -1235,6 +1235,21 @@ mod tests {
         }
     }
 
+    /// In a process of its own, because the variable counts for all of it.
+    #[test]
+    fn a_sign_in_to_heygen_is_closed_where_the_user_moved_it() {
+        const DIR: &str = "/srv/me/hf";
+        if std::env::var_os("HYPERFRAMES_CONFIG_DIR").is_none_or(|d| d != DIR) {
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "safety::tests::a_sign_in_to_heygen_is_closed_where_the_user_moved_it"]);
+            return assert!(again.env("HYPERFRAMES_CONFIG_DIR", DIR).status().unwrap().success());
+        }
+        let closed = |p: &str| secret(&Path::new(DIR).join(p), Path::new("/srv/app"));
+        assert!(closed("credentials") && closed("dev/credentials") && !closed("memory.json"));
+        let usual = crate::config::user_home().join(".hyperframes/credentials");
+        assert!(secret(&usual, Path::new("/srv/app")));
+    }
+
     #[test]
     fn finds_where_output_goes() {
         assert_eq!(
