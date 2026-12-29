@@ -356,7 +356,7 @@ fn detects_maven_wrapper() {
     let t = temp("maven");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
     let cases: &[Case] = &[
-        (&[("pom.xml", "<project/>\n"), ("mvnw", "#!/bin/sh\n")], Some("./mvnw -q test")),
+        (&[("pom.xml", "<project/>\n"), ("mvnw", "#!/bin/sh\n")], Some("sh ./mvnw -q test")),
         (&[("pom.xml", "<project/>\n")], Some("mvn -q test")),
         (&[("mvnw", "#!/bin/sh\n")], None),
     ];
@@ -525,5 +525,31 @@ fn a_damaged_map_is_made_again() {
         assert!(found.contains("Defined:\nsrc/a.py:1: def"), "{found}");
         assert!(found.contains("src/latin.py:2") && found.contains("src/long.js:1"), "{found}");
         assert_eq!(open().refresh().unwrap().updated, 0, "saved whole again");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn starts_wrappers_that_are_not_executable_with_sh() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = temp("wrapper-mode");
+    for (i, (files, wrapper, want)) in [
+        (&[("gradlew", "#!/bin/sh\n")][..], "gradlew", "./gradlew test"),
+        (&[("pom.xml", "<project/>\n"), ("mvnw", "#!/bin/sh\n")][..], "mvnw", "./mvnw -q test"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for executable in [true, false] {
+            let p = t.join(format!("p{i}-{executable}"));
+            for (f, text) in files {
+                fs::create_dir_all(&p).unwrap();
+                fs::write(p.join(f), text).unwrap();
+            }
+            let mode = if executable { 0o755 } else { 0o644 };
+            fs::set_permissions(p.join(wrapper), fs::Permissions::from_mode(mode)).unwrap();
+            let want = if executable { want.to_string() } else { format!("sh {want}") };
+            assert_eq!(check_command(&p).as_deref(), Some(want.as_str()), "{wrapper} {mode:o}");
+        }
     }
 }
