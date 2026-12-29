@@ -1600,3 +1600,191 @@ sys.exit(1 if bad else 0)
         assert_ne!(v.call, Call::FailedBefore, "{worse}: {v:?}");
     }
 }
+
+/// A check whose test `luck` follows a plan and not chance: `x` fails and `.` passes, one letter for each run of
+/// the code before the change and of the code with it. The last letter counts for all runs after it. `real`
+/// fails when the code says `bad`.
+fn planned(before: &str, after: &str, code: &str, names: bool) -> Bed {
+    let b = bed(&[("run.sh", ""), ("code", "old\n"), ("ok.sh", "echo ok\n")]);
+    let dir = b.dir.canonicalize().unwrap().join("plan");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("old"), before).unwrap();
+    fs::write(dir.join("new"), after).unwrap();
+    let say = |name: &str| if names { format!("echo 'FAILED a.py::{name}'") } else { ":".into() };
+    let run = format!(
+        "w=$(cut -d' ' -f1 code)\nd='{}'\necho >> \"$d/runs-$w\"\nn=$(wc -l < \"$d/runs-$w\")\n\
+         l=$(wc -c < \"$d/$w\")\n[ $n -le $l ] || n=$l\nbad=0\n\
+         if [ \"$(cut -c$((n)) \"$d/$w\")\" = x ]; then bad=$((bad+1)); {}; fi\n\
+         if grep -q bad code; then bad=$((bad+1)); {}; fi\n\
+         [ $bad = 0 ] && {{ echo '3 passed in 0.1s'; exit 0; }}\n\
+         echo \"$bad failed, $((3-bad)) passed in 0.1s\"\nexit 1\n",
+        dir.display(),
+        say("luck"),
+        say("real"),
+    );
+    put(&b, "run.sh", &run);
+    let script = "{\"scripts\":{\"test\":\"sh ok.sh && sh run.sh\"}}";
+    put(&b, "package.json", script);
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "second", -5);
+    put(&b, "code", code);
+    b
+}
+
+fn runs(b: &Bed, which: &str) -> usize {
+    fs::read_to_string(b.dir.join("plan").join(format!("runs-{which}"))).unwrap().len()
+}
+
+/// Twice in the project, twice in a copy, and it passed at the commit: that can all be chance.
+#[test]
+fn a_test_that_passes_in_the_end_blames_nobody() {
+    for names in [true, false] {
+        // A failure without a name is not tried twice in the same place.
+        let plan = if names { "xxxx." } else { "xx." };
+        let b = planned(".", plan, "new\n", names);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, v.failed.len()), (Call::NoCall, usize::from(names)), "{v:?}");
+        assert!(v.reason.contains("flaky, or the changes made them so"), "{v:?}");
+    }
+}
+
+/// The change has no part in a failure that comes at the commit too.
+#[test]
+fn a_test_that_fails_at_the_commit_in_the_end_blames_nobody() {
+    for names in [true, false] {
+        for before in [".x", "..x", "...x"] {
+            let b = planned(before, "x", "new\n", names);
+            let v = judge(&b, "sh run.sh");
+            assert_eq!(v.call, Call::NoCall, "{before}: {v:?}");
+            assert!(v.reason.contains("fail there too, but only sometimes"), "{v:?}");
+        }
+    }
+}
+
+#[test]
+fn a_steady_break_stays_no_good_and_costs_three_more_rounds() {
+    for names in [true, false] {
+        let b = planned(".", "x", "new\n", names);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, v.passed_before, v.notes.len()), (Call::NoGood, Some(true), 0), "{v:?}");
+        assert_eq!((runs(&b, "new"), runs(&b, "old")), (if names { 10 } else { 5 }, 4));
+    }
+}
+
+/// One test that comes and goes must not hide the one that the change really broke.
+#[test]
+fn a_flaky_test_does_not_hide_a_real_break() {
+    for (before, after) in [(".", "xxxx."), (".x", "x")] {
+        let b = planned(before, after, "new bad\n", true);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::real".to_string()][..]), "{v:?}");
+        assert!(v.reason.starts_with("1 test fails that passed at"), "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("two answers: `a.py::luck`")), "{v:?}");
+    }
+}
+
+#[test]
+fn the_steps_of_npm_test_are_repeated_too() {
+    if std::process::Command::new("npm").arg("--version").output().is_err() {
+        return;
+    }
+    for (before, after, call) in
+        [(".", "xxxx.", Call::NoCall), ("..x", "x", Call::NoCall), (".", "x", Call::NoGood)]
+    {
+        let b = planned(before, after, "new\n", true);
+        let v = judge(&b, "npm test");
+        assert_eq!(v.call, call, "{before} {after}: {v:?}");
+    }
+}
+
+/// Cargo builds again what is newer than its last build. The copies take turns, so a changed file that kept its
+/// time would be passed over, and the old code tested.
+#[test]
+fn cargo_never_tests_the_code_of_another_copy() {
+    let code = |sum: &str| {
+        format!(
+            "pub fn add(a: u32, b: u32) -> u32 {{ {sum} }}\n#[test]\nfn adds() {{ assert_eq!(add(1, 2), 3); }}\n"
+        )
+    };
+    let b = bed(&[
+        ("Cargo.toml", &crate_of("app")),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", &code("a + b")),
+    ]);
+    put(&b, "src/lib.rs", &code("a * b"));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let file = fs::File::options().write(true).open(b.project.join("src/lib.rs")).unwrap();
+    file.set_modified(old).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["adds".to_string()][..]), "{v:?}");
+}
+
+/// The flaky test fails in the project and passes in the copy, or the other way round. In another run at the
+/// same place it passes, so the copy is not to blame, and `real` failed everywhere.
+#[test]
+fn a_break_is_seen_beside_a_test_that_fails_in_one_place_by_chance() {
+    for check in ["sh run.sh", "npm test"] {
+        if check == "npm test" && std::process::Command::new("npm").arg("--version").output().is_err() {
+            continue;
+        }
+        for after in ["xx.", "..xx."] {
+            let b = planned(".", after, "new bad\n", true);
+            let v = judge(&b, check);
+            assert_eq!(
+                (v.call, &v.failed[..]),
+                (Call::NoGood, &["a.py::real".to_string()][..]),
+                "{after}: {v:?}"
+            );
+            assert!(v.notes.iter().any(|n| n.contains("two answers: `a.py::luck`")), "{v:?}");
+            // One flaky test is known by now, so the commit had to pass seven times and not four.
+            assert_eq!(runs(&b, "old"), 7, "{after}");
+        }
+    }
+}
+
+/// `luck` did not pass again where it failed, so nobody knows whether the copy lacks something.
+#[test]
+fn a_test_that_keeps_failing_in_one_place_only_ends_the_comparison() {
+    let b = planned(".", "..x", "new bad\n", true);
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains("behave differently in a clean copy"), "{v:?}");
+}
+
+/// Something is missing in the copy, or only there in the project. Then the copy proves nothing, also not about
+/// the test that fails in both, and a flaky test beside it is no excuse.
+#[test]
+fn a_copy_that_lacks_something_still_blames_nobody() {
+    let missing = "[ -e data ] || add needs";
+    let only_here = "[ ! -e data ] || add local";
+    let away = "case $PWD in *touchdown-ref-*) add place;; esac";
+    for (odd, luck) in [missing, only_here, away].into_iter().flat_map(|o| [(o, false), (o, true)]) {
+        let b = planned(".", if luck { "..xx." } else { "." }, "old\n", true);
+        let run = fs::read_to_string(b.project.join("run.sh")).unwrap();
+        let add = format!("bad=0\nadd() {{ bad=$((bad+1)); echo \"FAILED a.py::$1\"; }}\n{odd}\n");
+        put(
+            &b,
+            "run.sh",
+            &run.replace("bad=0\n", &add).replace("3 passed", "4 passed").replace("$((3-bad))", "$((4-bad))"),
+        );
+        put(&b, ".gitignore", "data\n");
+        git(&b.project, &["add", "-A"]);
+        commit_at(&b, "third", -3);
+        put(&b, "data", "x");
+        put(&b, "code", "new bad\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!(v.call, Call::NoCall, "{odd} {luck}: {v:?}");
+        assert!(v.reason.contains("behave differently in a clean copy"), "{odd} {luck}: {v:?}");
+    }
+}
+
+/// The flaky test may be new, so the old failure beside it does not acquit the change.
+#[test]
+fn an_old_failure_beside_a_flaky_test_is_no_call() {
+    let b = planned(".", "xx.", "old bad\n", true);
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "third", -3);
+    put(&b, "code", "new bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
