@@ -1285,8 +1285,9 @@ fn steps_after(line: &str, root: &Path) -> bool {
             || has("pnpm") && (has("-r") || has("--recursive")) && !has("--no-bail")
             || has("lerna") && !has("--no-bail")
             || has("turbo") && !has("--continue")
-            // The steps are in a Taskfile, which is not read here. There may be several.
-            || s.split_whitespace().next() == Some("task")
+            // What is left of these are steps that were not found, or are in a Taskfile, which is not read
+            // here. There may be several.
+            || matches!(s.split_whitespace().next(), Some("task" | "just" | "make" | "gmake"))
     };
     all.len() > 1 || all.iter().any(stops)
 }
@@ -1365,7 +1366,8 @@ fn steps(line: &str, root: &Path, deep: usize) -> Vec<String> {
             ["make" | "$(MAKE)" | "gmake", name] => {
                 recipe(root, &["Makefile", "makefile", "GNUmakefile"], "make", name)
             }
-            ["just", name] => recipe(root, &["justfile"], "just", name),
+            ["just", name] => touchdown_brain::just_file(root)
+                .and_then(|f| recipe(root, &[f.file_name()?.to_str()?], "just", name)),
             _ => None,
         };
         let first = words.first().map_or("", |w| w.rsplit('/').next().unwrap_or(w));
@@ -2631,6 +2633,16 @@ mod tests {
         assert!(!make("X := 1\ntest: build\n\t@pytest -q\nbuild:\n\tmkdir -p out\n"));
         assert!(make("test: unit\n\tpytest slow\nunit:\n\tpytest fast\n"));
         assert!(!make("a: b\nb: a\ntest: a\n\tpytest\n"));
+        assert!(make("include more.mk\n"), "the steps are somewhere else");
+        for name in ["justfile", "Justfile", ".justfile"] {
+            let just = |text: &str| {
+                fs::write(root.join(name), text).unwrap();
+                steps_after("just test", &root)
+            };
+            assert!(!just("test:\n    pytest\n"), "{name}");
+            assert!(just("test:\n    pytest a\n    pytest b\n"), "{name}");
+            fs::remove_file(root.join(name)).unwrap();
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
