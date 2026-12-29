@@ -63,6 +63,11 @@ const RULES: &[Rules] = &[
         pattern: r"^\s*(?:@\w+\s+)*(?:[a-z]+\s+)*(?:func|class|struct|enum|protocol|actor|extension|typealias)\s+([A-Za-z_]\w*)",
     },
     Rules {
+        name: "Protocol Buffers",
+        extensions: &["proto"],
+        pattern: r"^\s*(?:message|enum|service)\s+([A-Za-z_]\w*)\s*(?:\{|//|/\*|$)|^\s*rpc\s+([A-Za-z_]\w*)\s*\(",
+    },
+    Rules {
         name: "Ruby",
         extensions: &["rb", "rake"],
         pattern: r"^\s*(?:def\s+(?:self\.)?|class\s+|module\s+)([A-Za-z_]\w*(?:::\w+)*[?!]?)",
@@ -542,6 +547,33 @@ subscription OnOrder {
             ]
         );
         assert_eq!(names("ops.gql", "query GetOrder($id: ID!) {\n  id\n}\n"), ["GetOrder"]);
+    }
+
+    #[test]
+    fn protobuf() {
+        let text = r#"
+syntax = "proto3";
+package shop.v1;
+
+// message Commented {}
+message Order {
+  string id = 1;
+  enum State { OPEN = 0; }
+}
+
+message NextLine
+{
+  string note = 1;
+}
+
+service Shop {
+  // rpc Commented (Order) returns (Order);
+  rpc Buy (Order) returns (Order);
+  rpc Watch(stream Order) returns (stream Order) {}
+}
+"#;
+        assert_eq!(language(Path::new("shop.proto")), Some("Protocol Buffers"));
+        assert_eq!(names("shop.proto", text), ["Order", "State", "NextLine", "Shop", "Buy", "Watch"]);
     }
 
     #[test]
