@@ -6,10 +6,11 @@
 //! entries are is noted, and compared when it is over.
 
 use crate::{git, sandbox};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const NAMES: [&str; 4] = [".git", ".brain", ".mcp.json", ".touchdown"];
 
@@ -30,55 +31,137 @@ fn state(p: &Path) -> Option<State> {
     Some(all)
 }
 
-/// What the user or this program made on purpose, for commands that were already running at that time.
-static MEANT: Mutex<Vec<(PathBuf, State)>> = Mutex::new(vec![]);
-/// The projects where that goes on now.
-static MAKING: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
+/// What the looks at all projects have in common. Held during each of them, so that none begins or ends its work
+/// in the middle of another.
+#[derive(Default)]
+struct Shared {
+    /// Counts, to tell what came first.
+    clock: u64,
+    /// Where something is made on purpose now, and whether the user does it.
+    making: Vec<(PathBuf, By)>,
+    /// What was made on purpose, when, and its state after that. `None` if it was removed.
+    made: HashMap<PathBuf, (u64, By, Option<State>)>,
+    /// Looks that have to wait until nobody makes anything there any more.
+    waiting: Vec<Before>,
+}
 
-/// Held while something runs that may change these entries: a git command with permission, or what the user
-/// typed or approved outside the sandbox.
-pub(crate) struct Meant(PathBuf);
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Default::default);
+
+fn shared() -> MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum By {
+    /// Typed by the user, or approved to run outside the sandbox. Nothing is moved then.
+    User,
+    /// A git command of the agent, with permission. It never changes what is done about another command.
+    Git,
+}
+
+/// Held while something runs that may change these entries on purpose. End it with `over`.
+pub(crate) struct Meant {
+    root: PathBuf,
+    by: By,
+    before: HashMap<PathBuf, Option<State>>,
+    open: bool,
+}
 
 impl Meant {
-    pub fn by(root: &Path) -> Meant {
-        MAKING.lock().unwrap().push(root.into());
-        Meant(root.into())
+    pub fn by(root: &Path, by: By) -> Meant {
+        let mut all = shared();
+        all.making.push((root.into(), by));
+        Meant { root: root.into(), by, before: places(root, by), open: true }
+    }
+
+    /// Returns what had to wait for this, in plain words.
+    pub fn over(mut self) -> Vec<String> {
+        self.end()
+    }
+
+    fn end(&mut self) -> Vec<String> {
+        if !std::mem::take(&mut self.open) {
+            return vec![];
+        }
+        let mut all = shared();
+        all.clock += 1;
+        for (p, now) in places(&self.root, self.by) {
+            // What it did not touch was made by somebody else.
+            if self.before.get(&p) != Some(&now) {
+                all.meant(p, self.by, now);
+            }
+        }
+        if let Some(i) = all.making.iter().position(|(r, by)| *r == self.root && *by == self.by) {
+            all.making.remove(i);
+        }
+        if all.making.iter().any(|(r, _)| *r == self.root) {
+            return vec![];
+        }
+        let waiting: Vec<Before> = all.waiting.extract_if(.., |b| b.root == self.root).collect();
+        waiting.into_iter().flat_map(|mut b| b.look(Act::Tell, &all).0).collect()
     }
 }
 
 impl Drop for Meant {
     fn drop(&mut self) {
-        for name in NAMES {
-            let p = self.0.join(name);
-            // Also the place at the end, when it is a link.
-            for p in [p.canonicalize().unwrap_or_else(|_| p.clone()), p] {
-                note_meant(&p);
-            }
-        }
-        let mut all = MAKING.lock().unwrap();
-        if let Some(i) = all.iter().position(|r| *r == self.0) {
-            all.remove(i);
-        }
+        self.end();
     }
 }
 
-fn note_meant(p: &Path) {
-    let mut all = MEANT.lock().unwrap();
-    all.retain(|(q, _)| q != p);
-    all.extend(state(p).map(|s| (p.into(), s)));
+/// The user agreed that the agent writes this file.
+pub(crate) fn written(root: &Path, file: &Path) {
+    let Some(name) = [".mcp.json", ".touchdown"].iter().find(|n| file.starts_with(root.join(n))) else {
+        return;
+    };
+    let mut all = shared();
+    all.clock += 1;
+    let p = root.join(name);
+    let now = state(&p);
+    all.meant(p, By::Git, now);
 }
 
-fn is_meant(p: &Path) -> bool {
-    let now = state(p);
-    MEANT.lock().unwrap().iter().any(|(q, s)| q == p && Some(s) == now.as_ref())
+/// Every link on the way to the entries, and the places at the end.
+fn places(root: &Path, by: By) -> HashMap<PathBuf, Option<State>> {
+    let names = if by == By::User { &NAMES[..] } else { &NAMES[..1] };
+    let ways = names.iter().map(|n| root.join(n)).flat_map(|p| match p.is_symlink() {
+        true => {
+            let (links, end) = sandbox::way(&p);
+            links.into_iter().chain([end]).collect()
+        }
+        false => vec![p],
+    });
+    ways.map(|p| (p.clone(), state(&p))).collect()
+}
+
+impl Shared {
+    fn meant(&mut self, p: PathBuf, by: By, now: Option<State>) {
+        self.made.insert(p, (self.clock, by, now));
+    }
+
+    /// Who made this on purpose, since `clock`.
+    fn made(&self, p: &Path, clock: u64) -> Option<By> {
+        self.made.get(p).filter(|(at, _, s)| *at > clock && *s == state(p)).map(|(_, by, _)| *by)
+    }
+
+    fn busy(&self, root: &Path, by: By) -> bool {
+        self.making.iter().any(|(r, b)| r == root && *b == by)
+    }
 }
 
 struct Entry {
     name: &'static str,
     /// Every link on the way, and where it leads.
     links: Vec<(PathBuf, PathBuf)>,
-    /// The place at the end, if nothing was there, and what was seen there last.
-    missing: Option<(PathBuf, Option<State>)>,
+    missing: Option<Missing>,
+}
+
+/// The place at the end, if nothing was there.
+struct Missing {
+    at: PathBuf,
+    /// What was there when it was last dealt with.
+    seen: Option<State>,
+    /// What was there and harmless when it had to wait.
+    harmless: Option<State>,
 }
 
 /// What may be done about a change.
@@ -86,7 +169,7 @@ struct Entry {
 pub(crate) enum Act {
     /// The command was short and is over: put it right.
     Repair,
-    /// It runs for long, so the user may just as well have made the change. Only say it.
+    /// It ran for long, so the user may just as well have made the change. Only say it.
     Tell,
 }
 
@@ -95,12 +178,14 @@ pub(crate) struct Before {
     root: PathBuf,
     /// Git runs with permission to write to its folder.
     git: bool,
+    clock: u64,
     entries: Vec<Entry>,
 }
 
 impl Before {
     /// Four looks at the disk, if none of them is a link.
     pub fn note(root: &Path, git: bool) -> Before {
+        let new = |at| Missing { at, seen: None, harmless: None };
         let entry = |name| {
             let p = root.join(name);
             match fs::symlink_metadata(&p) {
@@ -108,58 +193,93 @@ impl Before {
                     let (links, end) = sandbox::way(&p);
                     let links = links.into_iter().filter_map(|l| Some((fs::read_link(&l).ok()?, l)));
                     let links = links.map(|(to, l)| (l, to)).collect();
-                    let missing = fs::symlink_metadata(&end).is_err().then_some((end, None));
+                    let missing = fs::symlink_metadata(&end).is_err().then(|| new(end));
                     Some(Entry { name, links, missing })
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    Some(Entry { name, links: vec![], missing: Some((p, None)) })
+                    Some(Entry { name, links: vec![], missing: Some(new(p)) })
                 }
                 // The sandbox keeps a real file or folder in its place.
                 _ => None,
             }
         };
-        Before { root: root.into(), git, entries: NAMES.into_iter().filter_map(entry).collect() }
+        let clock = shared().clock;
+        Before { root: root.into(), git, clock, entries: NAMES.into_iter().filter_map(entry).collect() }
     }
 
-    /// Compares, and says in plain words what changed and what was done about it. Everything is said once.
-    pub fn compare(&mut self, act: Act) -> Vec<String> {
-        if act == Act::Tell && MAKING.lock().unwrap().contains(&self.root) {
-            return vec![];
+    /// A look while the command goes on: says what changed, once.
+    pub fn watch(&mut self) -> Vec<String> {
+        self.look(Act::Tell, &shared()).0
+    }
+
+    /// The last look: says in plain words what changed and what was done about it. What somebody else may be
+    /// making at this moment waits, and is told when that is over.
+    pub fn over(mut self, act: Act) -> Vec<String> {
+        let mut all = shared();
+        let (said, waits) = self.look(act, &all);
+        if waits {
+            all.waiting.push(self);
         }
-        let (root, git, mut said) = (self.root.clone(), self.git, vec![]);
+        said
+    }
+
+    /// Returns also whether something has to wait.
+    fn look(&mut self, act: Act, all: &Shared) -> (Vec<String>, bool) {
+        let (root, git, clock) = (self.root.clone(), self.git, self.clock);
+        let (user, agent) = (all.busy(&root, By::User), all.busy(&root, By::Git));
+        let (mut said, mut waits) = (vec![], false);
         for e in &mut self.entries {
             for (at, to) in &mut e.links {
-                let now = fs::read_link(&at).ok();
-                if now.as_ref() == Some(to) {
+                if fs::read_link(&at).ok().as_ref() == Some(to) {
                     continue;
                 }
+                let meant = all.made(at, clock) == Some(By::User);
                 // Git may replace a link that belongs to the repository, but never the one to its own folder.
-                let fine = is_meant(at) || e.name != ".git" && (git || is_from_git(&root, at));
+                let fine = e.name != ".git" && (meant || git || is_from_git(&root, at));
+                if !fine && user && e.name != ".git" {
+                    waits = true;
+                    continue;
+                }
+                let act = if user || meant { Act::Tell } else { act };
                 if !fine {
                     said.push(link_changed(&root, at, to, act));
                 }
-                if let Some(now) = fs::read_link(&at).ok().filter(|_| fine || act == Act::Tell) {
-                    *to = now;
+                if fine || act == Act::Tell {
+                    // Empty if it is gone, so that it is told only once.
+                    *to = fs::read_link(&at).unwrap_or_default();
                 }
             }
-            if let Some((at, seen)) = &mut e.missing {
-                let now = state(at);
-                if now == *seen {
+            e.links.retain(|(_, to)| !to.as_os_str().is_empty());
+            // The link itself is gone, which was told. From here on its place counts like any other.
+            let at = root.join(e.name);
+            if !e.links.iter().any(|(p, _)| *p == at) && e.missing.as_ref().is_none_or(|m| m.at != at) {
+                e.missing = Some(Missing { seen: state(&at), at, harmless: None });
+            }
+            let Some(m) = &mut e.missing else { continue };
+            let now = state(&m.at);
+            if now == m.seen {
+                continue;
+            }
+            if now.is_none() {
+                m.seen = None;
+                continue;
+            }
+            let half = user || agent && e.name == ".git" && act == Act::Tell;
+            if half {
+                // It may be half made. Only what is a danger already is told at once, and only if it can be
+                // the work of the command.
+                if m.harmless == now || agent && !user || !is_danger(e.name, &m.at) {
+                    m.harmless = now;
+                    waits = true;
                     continue;
                 }
-                seen.clone_from(&now);
-                if now.is_some() && !is_meant(at) {
-                    said.extend(appeared(&root, e.name, at, git, act));
-                }
             }
+            m.seen = now;
+            let made = all.made(&m.at, clock);
+            let act = if user || made == Some(By::User) { Act::Tell } else { act };
+            said.extend(appeared(&root, e.name, &m.at, git, made.is_some(), act));
         }
-        // A link that is gone in this mode would be told again and again.
-        if act == Act::Tell {
-            self.entries
-                .iter_mut()
-                .for_each(|e| e.links.retain(|(at, to)| fs::read_link(at).ok().as_ref() == Some(to)));
-        }
-        said
+        (said, waits)
     }
 }
 
@@ -200,30 +320,39 @@ const LEFT: &str = "If that was not you, look at it before you use git or start 
 const KEPT: &str =
     "Nothing was deleted. Do not run git in there. If you made this change yourself, move it back.";
 
-/// `None` if there is nothing to say.
-fn appeared(root: &Path, name: &str, at: &Path, git: bool, act: Act) -> Option<String> {
+/// Whether something can run or count because of this, before the user is asked.
+fn is_danger(name: &str, at: &Path) -> bool {
+    let has = |f: &str| fs::symlink_metadata(at.join(f)).is_ok();
+    match name {
+        ".git" => !starts_nothing(at),
+        // Ours never has these two at the start.
+        ".brain" => !at.is_dir() || at.is_symlink() || has("check") || has("rules.toml"),
+        _ => false,
+    }
+}
+
+/// `None` if there is nothing to say. `made` if somebody made it on purpose, as far as that can be known.
+fn appeared(root: &Path, name: &str, at: &Path, git: bool, made: bool, act: Act) -> Option<String> {
     let shown_at = shown(root, at);
     let what = format!("`{shown_at}` appeared in this project while a command ran in the sandbox");
+    // Made by git itself, with permission.
+    if name == ".git" && git {
+        return None;
+    }
+    if !is_danger(name, at) {
+        return match name {
+            _ if made => None,
+            ".brain" => None,
+            ".git" => Some(format!("{what}. No setting or hook in it starts a program, so it stays.")),
+            // Nothing in the other two counts before the user has said yes to it, and a change of branch in
+            // another terminal can bring them.
+            _ if git || is_tracked(root, at) => None,
+            _ => Some(format!("{what}. It stays, and Touchdown asks you before it uses it.")),
+        };
+    }
     let danger = match name {
-        // Made by git itself, with permission.
-        ".git" if git => return None,
-        ".git" if starts_nothing(at) => {
-            return Some(format!("{what}. No setting or hook in it starts a program, so it stays."));
-        }
         ".git" => "It has a setting or a hook that can start programs, or is no usual git folder.",
-        // Ours never has these two at the start.
-        ".brain"
-            if at.is_dir()
-                && !at.is_symlink()
-                && !["check", "rules.toml"].iter().any(|f| fs::symlink_metadata(at.join(f)).is_ok()) =>
-        {
-            return None;
-        }
-        ".brain" => "It is not one that Touchdown made just now.",
-        // Nothing in these two counts before the user has said yes to it, and a change of branch in another
-        // terminal can bring them.
-        _ if git || is_tracked(root, at) => return None,
-        _ => return Some(format!("{what}. It stays, and Touchdown asks you before it uses it.")),
+        _ => "It is not one that Touchdown made just now.",
     };
     if act == Act::Tell || !at.starts_with(root) {
         return Some(format!("{what}. {danger} {LEFT}"));
@@ -366,8 +495,11 @@ mod tests {
         fn see(&self, git: bool, act: Act, change: impl FnOnce(&Path)) -> Vec<String> {
             let mut b = Before::note(&self.app(), git);
             change(&self.app());
-            let said = b.compare(act);
-            assert!(b.compare(act).is_empty(), "everything is said once: {said:?}");
+            if act == Act::Repair {
+                return b.over(act);
+            }
+            let said = b.watch();
+            assert!(b.watch().is_empty() && b.over(act).is_empty(), "everything is said once: {said:?}");
             said
         }
     }
@@ -557,19 +689,137 @@ mod tests {
         assert!(said.len() == 2 && said.iter().all(|s| s.contains("asks you before")), "{said:?}");
         assert!(app.join(".mcp.json").exists() && app.join(".touchdown").exists());
         fs::remove_file(app.join(".mcp.json")).unwrap();
+    }
 
-        // While a program goes on: git with permission, and what the user typed here.
-        let mut going = Before::note(&app, false);
-        {
-            let _meant = Meant::by(&app);
-            init(&app);
-            set(&app, "core.hooksPath", "x");
-            assert!(going.compare(Act::Tell).is_empty(), "not finished yet");
+    fn danger(app: &Path) {
+        init(app);
+        set(app, "core.hooksPath", "x");
+    }
+
+    #[test]
+    fn what_the_user_is_making_is_not_moved_but_told() {
+        let b = Bed::new("beside");
+        let app = b.app();
+        let note = || Before::note(&app, false);
+        // A short command ends while the user's own is in the middle of it.
+        let (short, mut long) = (note(), note());
+        let user = Meant::by(&app, By::User);
+        init(&app);
+        assert!(short.over(Act::Repair).is_empty() && long.watch().is_empty(), "half made and harmless");
+        set(&app, "core.hooksPath", "x");
+        assert_eq!(long.watch().len(), 1, "a danger is told at once");
+        let said = user.over();
+        assert!(said.len() == 1 && said[0].contains("can start programs"), "{said:?}");
+        assert!(app.join(".git/HEAD").exists() && b.moved().is_empty());
+        assert!(long.watch().is_empty() && shared().waiting.iter().all(|w| w.root != app));
+        fs::remove_dir_all(app.join(".git")).unwrap();
+
+        // It is a danger already when the short one ends.
+        let short = note();
+        let user = Meant::by(&app, By::User);
+        danger(&app);
+        assert_eq!(short.over(Act::Repair).len(), 1);
+        assert!(user.over().is_empty() && b.moved().is_empty(), "told once");
+        fs::remove_dir_all(app.join(".git")).unwrap();
+
+        // The user's own ends first. What it made stays, and is told if it is a danger: it could be the other's.
+        for (make, words) in [(init as fn(&Path), 0), (danger, 1)] {
+            let short = note();
+            let user = Meant::by(&app, By::User);
+            make(&app);
+            assert!(user.over().is_empty());
+            assert_eq!(short.over(Act::Repair).len(), words);
+            assert!(app.join(".git").exists() && b.moved().is_empty());
+            fs::remove_dir_all(app.join(".git")).unwrap();
         }
-        assert!(going.compare(Act::Tell).is_empty());
+
+        // With two of them it is told when the last one is over.
+        let short = note();
+        let (one, two) = (Meant::by(&app, By::User), Meant::by(&app, By::User));
+        init(&app);
+        assert!(short.over(Act::Repair).is_empty() && one.over().is_empty());
+        set(&app, "core.hooksPath", "x");
+        assert_eq!(two.over().len(), 1);
+        fs::remove_dir_all(app.join(".git")).unwrap();
+
+        // A link to the git folder that the user changes.
+        symlink("a", app.join(".git")).unwrap();
+        let short = note();
+        let user = Meant::by(&app, By::User);
+        fs::remove_file(app.join(".git")).unwrap();
+        symlink("b", app.join(".git")).unwrap();
+        assert!(user.over().is_empty());
+        let said = short.over(Act::Repair);
+        assert!(said.len() == 1 && !said[0].contains("put the link back"), "{said:?}");
+        assert_eq!(fs::read_link(app.join(".git")).unwrap(), Path::new("b"));
+    }
+
+    #[test]
+    fn the_agent_cannot_turn_the_repair_off() {
+        let b = Bed::new("off");
+        let app = b.app();
+        let note = || Before::note(&app, false);
+        let gone = || !app.join(".git").exists();
+        let clear = || b.moved().iter().for_each(|m| fs::remove_dir_all(m).unwrap());
+        // A git command with permission beside it, before and after the change.
+        let short = note();
+        let git = Meant::by(&app, By::Git);
+        danger(&app);
+        assert_eq!(short.over(Act::Repair).len(), 1);
+        assert!(gone() && git.over().is_empty());
+        clear();
+        let short = note();
+        let git = Meant::by(&app, By::Git);
+        danger(&app);
+        assert!(git.over().is_empty());
+        assert_eq!(short.over(Act::Repair).len(), 1);
+        assert!(gone());
+        clear();
+        // An edit, and something of the user that began after the change or left it alone.
+        let short = note();
+        danger(&app);
+        written(&app, &app.join("a.txt"));
+        written(&app, &app.join(".mcp.json"));
+        assert!(Meant::by(&app, By::User).over().is_empty());
+        assert_eq!(short.over(Act::Repair).len(), 1);
+        assert!(gone());
+        clear();
+        // What the user made once counts for nothing later.
+        symlink("a", app.join(".git")).unwrap();
+        let user = Meant::by(&app, By::User);
+        fs::remove_file(app.join(".git")).unwrap();
+        user.over();
+        symlink("a", app.join(".git")).unwrap();
+        let said = b.see(false, Act::Repair, |app| fs::remove_file(app.join(".git")).unwrap());
+        assert!(said[0].contains("put it back") && app.join(".git").is_symlink(), "{said:?}");
+        fs::remove_file(app.join(".git")).unwrap();
+
+        // A program that goes on: its last look waits for git, and is not lost.
+        let (mut long, last) = (note(), note());
+        let git = Meant::by(&app, By::Git);
+        danger(&app);
+        assert!(long.watch().is_empty() && last.over(Act::Tell).is_empty());
+        assert_eq!((git.over().len(), long.watch().len()), (1, 1));
+        fs::remove_dir_all(app.join(".git")).unwrap();
+        // A plain new repository, and a file with the user's yes, are no news.
+        let mut long = note();
+        let git = Meant::by(&app, By::Git);
+        init(&app);
+        git.over();
+        fs::write(app.join(".mcp.json"), "{}").unwrap();
+        written(&app, &app.join(".mcp.json"));
+        assert!(long.watch().is_empty());
         // Changed later by somebody else.
         set(&app, "core.fsmonitor", "x");
-        assert_eq!(going.compare(Act::Tell).len(), 1);
+        assert_eq!(long.watch().len(), 1);
+        fs::remove_dir_all(app.join(".git")).unwrap();
+        // A link that is gone, and later a folder in its place.
+        symlink("a", app.join(".git")).unwrap();
+        let mut long = note();
+        fs::remove_file(app.join(".git")).unwrap();
+        assert_eq!((long.watch().len(), long.watch().len()), (1, 0));
+        danger(&app);
+        assert_eq!((long.watch().len(), long.watch().len()), (1, 0));
     }
 
     #[test]
@@ -640,7 +890,7 @@ mod tests {
             let mut all: Vec<u128> = (0..2000)
                 .map(|_| {
                     let t = std::time::Instant::now();
-                    assert!(Before::note(&b.app(), false).compare(Act::Repair).is_empty());
+                    assert!(Before::note(&b.app(), false).over(Act::Repair).is_empty());
                     t.elapsed().as_nanos()
                 })
                 .collect();

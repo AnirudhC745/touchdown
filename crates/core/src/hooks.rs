@@ -150,8 +150,8 @@ impl Hooks {
         let before = h.boxed.then(|| Before::note(&self.root, false));
         let o =
             shell::run(cmd, Some(input.as_bytes().to_vec()), Duration::from_secs(30), cancel, &mut |_| {});
-        if let Some(mut b) = before {
-            self.told.lock().unwrap().extend(b.compare(Act::Repair));
+        if let Some(b) = before {
+            self.told.lock().unwrap().extend(b.over(Act::Repair));
         }
         let o = o.map_err(|e| e.to_string())?;
         let text = o.text.trim();

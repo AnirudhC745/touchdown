@@ -5,7 +5,7 @@ use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
 use crate::edit::{loose_replace, not_found, places};
-use crate::entries::{Act, Before, Meant};
+use crate::entries::{self, Act, Before, By, Meant};
 use crate::hooks::Hooks;
 use crate::programs::{Programs, Started};
 use crate::redact::{Redactor, is_secret_file, secret_env};
@@ -1090,6 +1090,7 @@ impl Tools {
             u.claim(&self.shown(full), old, text.as_bytes());
         }
         fs::write(full, text).map_err(|e| format!("{}: {e}", full.display()))?;
+        entries::written(&self.root, full);
         self.seen.lock().unwrap().insert(full.into(), hash(text.as_bytes()));
         self.touched.lock().unwrap().insert(self.shown(full));
         let (old, now) = (old.map(hash), hash(text.as_bytes()));
@@ -1108,7 +1109,6 @@ impl Tools {
     fn edit(&self, a: &Value) -> Result<Out> {
         let (p, old, new) = (text_arg(a, "path")?, text_arg(a, "old")?, text_arg(a, "new")?);
         let full = self.path(p, true)?;
-        let _meant = Meant::by(&self.root);
         let text = fs::read(&full).map_err(|e| self.missing(p, &e))?;
         let text = String::from_utf8(text).map_err(|_| format!("{p} is not a text file"))?;
         if old.is_empty() {
@@ -1156,7 +1156,6 @@ impl Tools {
     fn write(&self, a: &Value) -> Result<Out> {
         let (p, content) = (text_arg(a, "path")?, text_arg(a, "content")?);
         let full = self.path(p, true)?;
-        let _meant = Meant::by(&self.root);
         let mut new_file = false;
         let mut bytes = None;
         let old = match fs::read(&full) {
@@ -1532,12 +1531,12 @@ impl Tools {
     fn execute(&self, id: u64, line: &str, how: How, secs: u64, mark: Option<&str>) -> Result<shell::Output> {
         let cmd = self.command(line, how, mark)?;
         // Outside the sandbox, or with git's permission, a change is meant.
-        let _meant = (!how.boxed || how.git).then(|| Meant::by(&self.root));
+        let by = if how.boxed { By::Git } else { By::User };
+        let meant = (!how.boxed || how.git).then(|| Meant::by(&self.root, by));
         let before = how.boxed.then(|| Before::note(&self.root, how.git));
         let done = self.watch(id, cmd, Duration::from_secs(secs));
-        if let Some(mut b) = before {
-            self.tell(b.compare(Act::Repair));
-        }
+        self.tell(before.map_or(vec![], |b| b.over(Act::Repair)));
+        self.tell(meant.map_or(vec![], Meant::over));
         done
     }
 
@@ -1614,9 +1613,10 @@ impl Tools {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Running {}", self.redactor.clean(&one_line(line, 200)));
         self.ui.event(Event::ToolStart { id, title, name: "shell".into(), path: None });
-        let meant = Meant::by(&self.root);
-        let o = self.watch(id, cmd, Duration::MAX)?;
-        drop(meant);
+        let meant = Meant::by(&self.root, By::User);
+        let o = self.watch(id, cmd, Duration::MAX);
+        self.tell(meant.over());
+        let o = o?;
         let mut text = shell::plain(&o.text).trim_end().to_string();
         let mut end = match o.code {
             Some(0) if text.trim().is_empty() => "(no output)".into(),
@@ -2237,9 +2237,7 @@ impl Tools {
             }
             let before = p.permissions.write_project.then(|| Before::note(&self.root, false));
             let said = p.call(&t.name, a.clone(), &self.root, &self.cancel);
-            if let Some(mut b) = before {
-                self.tell(b.compare(Act::Repair));
-            }
+            self.tell(before.map_or(vec![], |b| b.over(Act::Repair)));
             return out(middle_cut(&said?, MAX_OUTPUT), "done");
         }
         Err(format!("there is no tool `{name}`"))

@@ -64,9 +64,9 @@ impl Program {
         matches!(self.child.try_wait(), Ok(None)) || !self.group.others().is_empty()
     }
 
-    /// Tells the user what changed in the project, and returns it for the model.
+    /// The last look. Tells the user what changed in the project, and returns it for the model.
     fn look(&mut self, act: Act) -> Vec<String> {
-        let said = self.before.as_mut().map_or(vec![], |b| b.compare(act));
+        let said = self.before.take().map_or(vec![], |b| b.over(act));
         said.iter().for_each(|s| self.ui.event(Event::Notice(s.clone())));
         said
     }
@@ -189,10 +189,7 @@ impl Programs {
                 let Some(at) = all.list.iter().position(|p| p.id == id) else { return };
                 let p = &mut all.list[at];
                 let runs = p.runs();
-                if !runs {
-                    p.world.wait();
-                }
-                let found = p.before.as_mut().map_or(vec![], |b| b.compare(Act::Tell));
+                let found = p.before.as_mut().map_or(vec![], Before::watch);
                 if !found.is_empty() {
                     all.tell(found.clone());
                     // Whoever shows it may ask for the list of programs. If it has ended, the next look says so.
@@ -204,13 +201,16 @@ impl Programs {
                     continue;
                 }
                 let mut p = all.list.remove(at);
+                p.world.wait();
+                let found = p.before.take().map_or(vec![], |b| b.over(Act::Tell));
+                all.tell(found.clone());
                 let (how, time) = (p.how(), p.since.elapsed().as_secs());
                 let words =
                     format!("Program {id} (`{}`) ended by itself after {time} seconds, {how}.", p.name);
                 // Not the output itself: a program must not speak in the name of Touchdown.
                 all.news.push(format!("{words} Read its output in {} to see why.\n", p.log.display()));
                 drop(all);
-                return ui.event(Event::Notice(words));
+                return found.into_iter().chain([words]).for_each(|f| ui.event(Event::Notice(f)));
             }
         });
     }
