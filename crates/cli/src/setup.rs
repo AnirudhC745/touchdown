@@ -307,7 +307,7 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
         line(Err("none yet; run touchdown login".into()), "model provider", true);
     }
     for id in router.connected() {
-        line(router.other_catalog(&id).map(|c| format!("{} models", c.models.len())), &id, false);
+        line(router.other_catalog(&id).map(|c| connect::model_count(c.models.len())), &id, false);
     }
     if let Some((name, ..)) = router.search_service() {
         line(Ok(name), "web search", false);

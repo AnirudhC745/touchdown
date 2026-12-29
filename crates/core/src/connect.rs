@@ -270,7 +270,7 @@ pub fn tensorfactory(router: &Router, key: &Secret, save: bool) -> Result<Connec
             .filter(|(n, _)| *n > 0)
             .map(|(n, t)| format!("{n} {t}"))
             .collect();
-        text = format!("TensorFactory is ready with {} models.", c.models.len());
+        text = format!("TensorFactory is ready with {}.", model_count(c.models.len()));
         detail.insert(0, format!("{}.", kinds.join(", ")));
     }
     detail.push(hidden_by_env("tensorfactory", save.then_some(key)));
@@ -362,7 +362,7 @@ pub fn provider(
             Some(words) => {
                 format!("{} is saved. {words} If it has no list, name a model yourself.", name(id))
             }
-            None => format!("{} is ready: {} models.", name(id), models.len()),
+            None => format!("{} is ready: {}.", name(id), model_count(models.len())),
         },
         detail: hidden_by_env(id, saved),
         models: models.into_iter().filter(|m| m.kind == Kind::Language && m.tools).map(|m| m.id).collect(),
@@ -412,7 +412,7 @@ pub fn chatgpt(router: &Router, cancel: &Cancel, show: impl FnOnce(&str)) -> Res
     router.learn()?;
     let models = router.other_catalog("chatgpt")?.models;
     Ok(Connected {
-        text: format!("Signed in with ChatGPT: {} models.", models.len()),
+        text: format!("Signed in with ChatGPT: {}.", model_count(models.len())),
         detail: "Using ChatGPT plan. See and manage its usage: https://chatgpt.com/settings/usage".into(),
         models: models.into_iter().map(|m| m.id).collect(),
     })
@@ -443,6 +443,11 @@ pub fn login(
     }
 }
 
+/// "1 model", "2 models": how many models a provider has, in words.
+pub fn model_count(n: usize) -> String {
+    format!("{n} model{}", if n == 1 { "" } else { "s" })
+}
+
 pub fn open_page(url: &str) {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = Command::new(opener).arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
@@ -458,6 +463,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let fake = Fake::new(answers);
         (Router::for_test(Home(dir), Config::default(), fake.provider()), fake)
+    }
+
+    #[test]
+    fn one_model_is_not_models() {
+        assert_eq!(model_count(1), "1 model");
+        assert_eq!(model_count(2), "2 models");
+        assert_eq!(model_count(0), "0 models");
     }
 
     #[test]
