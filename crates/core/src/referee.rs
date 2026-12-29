@@ -1285,6 +1285,8 @@ fn steps_after(line: &str, root: &Path) -> bool {
             || has("pnpm") && (has("-r") || has("--recursive")) && !has("--no-bail")
             || has("lerna") && !has("--no-bail")
             || has("turbo") && !has("--continue")
+            // The steps are in a Taskfile, which is not read here. There may be several.
+            || s.split_whitespace().next() == Some("task")
     };
     all.len() > 1 || all.iter().any(stops)
 }
@@ -2620,6 +2622,8 @@ mod tests {
         }
         assert!(stops("", "dotnet test a && dotnet test b"));
         assert!(!stops("", "cmake --build build && ctest --test-dir build --output-on-failure"));
+        assert!(stops("", "task test"));
+        assert!(!stops("", "pytest task"));
         let make = |text: &str| {
             fs::write(root.join("Makefile"), text).unwrap();
             steps_after("make test", &root)
