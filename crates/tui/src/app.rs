@@ -28,7 +28,7 @@ use touchdown_core::skills::Skill;
 use touchdown_core::tools::is_prose;
 use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Config, Event, Mode, Options, Outcome, Question, Router};
-use touchdown_core::{config, git};
+use touchdown_core::{apps, config, git};
 use touchdown_models::catalog::dollars;
 use touchdown_models::{Cancel, Kind, Message, Secret};
 
@@ -51,6 +51,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/context", "what fills the model's memory"),
     ("/compact", "shorten a long conversation"),
     ("/skills", "list skills, or add one: /skills add <GitHub link>"),
+    ("/apps", "set up Blender, HyperFrames or video editing, or remove it"),
     ("/brain", "what is remembered about this project"),
     ("/help", "keys and commands"),
     ("/quit", "leave"),
@@ -143,6 +144,8 @@ enum Pick {
     Back(String, String),
     /// Skills to add.
     Skill(Found),
+    /// A ready-made connection.
+    App,
 }
 
 struct Picker {
@@ -266,6 +269,8 @@ pub struct App<W: Write> {
     jobs: Option<mpsc::Sender<Job>>,
     next_model: worker::Next,
     options: Option<Options>,
+    /// Where programs are, for ready-made connections.
+    places: Vec<std::path::PathBuf>,
     /// The start screen; it stays at the top of the conversation.
     opening: Opening,
     cancel: Cancel,
@@ -339,6 +344,7 @@ impl<W: Write> App<W> {
             tx,
             jobs: None,
             next_model: Default::default(),
+            places: touchdown_core::apps::places(),
             options: Some(options),
             opening: Opening::default(),
             cancel: Cancel::default(),
@@ -393,7 +399,8 @@ impl<W: Write> App<W> {
         self.opening = Opening { place, branch: git::branch(&root), root, short: first.is_some() };
         self.draw();
         let next = self.next_model.clone();
-        self.jobs = Some(worker::spawn(self.router.clone(), o, self.cancel.clone(), next, self.tx.clone()));
+        let (router, places) = (self.router.clone(), self.places.clone());
+        self.jobs = Some(worker::spawn(router, o, places, self.cancel.clone(), next, self.tx.clone()));
         if let Some(f) = first {
             self.submit(f);
         }
@@ -672,6 +679,7 @@ impl<W: Write> App<W> {
                     | Msg::Ran(_)
                     | Msg::Say(_)
                     | Msg::Connected(..)
+                    | Msg::App(..)
                     | Msg::Tested(..)
                     | Msg::Undone(_),
                 ) => break,
@@ -1180,6 +1188,18 @@ impl<W: Write> App<W> {
                 }
                 self.connected(&id, r);
             }
+            Msg::App(r, fresh) => {
+                if let Some(f) = fresh {
+                    self.v.status = f.status.clone();
+                    self.ready = Some(*f);
+                }
+                self.end_work();
+                self.unread();
+                match r {
+                    Ok(t) => self.say(&here(&t)),
+                    Err(e) => self.say(&red(&here(&e))),
+                }
+            }
             Msg::Here(found) => self.found_here(&found),
             Msg::Cleared => {
                 self.end_work();
@@ -1629,12 +1649,13 @@ impl<W: Write> App<W> {
         self.ended = State::Idle;
         self.v.activity = activity.into();
         // Connecting a model is not the work yet, so what was offered still is.
-        if !matches!(job, Job::Login(_) | Job::Model(_)) {
+        if !matches!(job, Job::Login(_) | Job::App(..) | Job::Model(_)) {
             self.v.ideas.clear();
             self.v.chosen = None;
         }
         // Another model, the tests, a command or a shorter history do not change what is left to do.
-        if !matches!(job, Job::Login(_) | Job::Model(_) | Job::Check | Job::Own(_) | Job::Shorten) {
+        let aside = matches!(job, Job::Login(_) | Job::App(..) | Job::Model(_));
+        if !aside && !matches!(job, Job::Check | Job::Own(_) | Job::Shorten) {
             self.unfinished = false;
         }
         self.spent_before = self.v.status.spent;
@@ -1925,6 +1946,7 @@ impl<W: Write> App<W> {
                 self.say(&t);
             }
             "skills" | "skill" => self.skills(args),
+            "apps" | "app" => self.apps(args),
             "brain" => {
                 let t = {
                     let tools = &self.ready.as_ref().unwrap().tools;
@@ -2013,6 +2035,33 @@ impl<W: Write> App<W> {
             // A bare link after /skills can only mean one thing.
             _ if word.contains('/') || word.starts_with("npx") => self.skills(&format!("add {args}")),
             _ => self.say(&dim("/skills lists them. Also: /skills add, /skills remove <name>")),
+        }
+    }
+
+    /// Ready-made connections. Choosing one sets it up, or removes it if it is there already.
+    fn apps(&mut self, args: &str) {
+        let home = self.router.home();
+        let (word, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+        let (name, remove) = match word {
+            "" | "list" => {
+                let on = |a: &apps::App| if a.is_on(home) { green("set up · ") } else { String::new() };
+                let row = |a: &apps::App| {
+                    format!("{}  {}{}", bold(&format!("{:<13}", a.name)), on(a), dim(a.about))
+                };
+                let all = apps::APPS.iter().map(|a| (a.id.to_string(), row(a))).collect();
+                self.picker = Some(Picker { what: Pick::App, all, filter: String::new(), at: 0 });
+                return;
+            }
+            "add" => (rest, Some(false)),
+            "remove" => (rest, Some(true)),
+            _ => (args, None),
+        };
+        match apps::find(name) {
+            Ok(a) => {
+                let remove = remove.unwrap_or_else(|| a.is_on(home));
+                self.send(Job::App(a, remove), if remove { "Removing" } else { "Setting it up" });
+            }
+            Err(e) => self.say(&dim(&clean(&e))),
         }
     }
 
@@ -2729,6 +2778,7 @@ impl<W: Write> App<W> {
                             Some(Picker { what: Pick::Back(v, text), all, filter: String::new(), at: 0 });
                     }
                     Pick::Skill(found) => self.add_skills(&found, &v),
+                    Pick::App => self.apps(&v),
                     Pick::Back(id, text) => {
                         self.send(Job::Rewind(id, v == "both"), "Going back");
                         self.input.set(&text);
@@ -2897,6 +2947,7 @@ impl<W: Write> App<W> {
                     Pick::Point => "Go back to before:",
                     Pick::Back(..) => "Take back:",
                     Pick::Skill(_) => "Add a skill:",
+                    Pick::App => "Set up:",
                 }),
                 p.filter
             ));
@@ -2905,6 +2956,10 @@ impl<W: Write> App<W> {
             *f.last_mut().unwrap() += &dim(&place);
             if matches!(p.what, Pick::Provider) && !self.router.has_model() {
                 let words = "Touchdown works with the model you choose. Your ChatGPT plan works, and models on this computer are free. Keys stay on this computer.";
+                f.extend(wrap(&dim(words), cols - 4).into_iter().map(|l| format!("  {l}")));
+            }
+            if matches!(p.what, Pick::App) {
+                let words = "Enter shows what it does and asks first. One that is set up can be removed the same way.";
                 f.extend(wrap(&dim(words), cols - 4).into_iter().map(|l| format!("  {l}")));
             }
             if let Pick::Skill(found) = &p.what {
@@ -3163,7 +3218,7 @@ fn typed(text: &str) -> String {
 
 /// Advice for the command line, as it is done inside the app.
 fn here(e: &str) -> String {
-    clean(e).replace("`touchdown login", "`/login")
+    clean(e).replace("`touchdown login", "`/login").replace("`touchdown apps", "`/apps")
 }
 
 /// `7` is how the sign for Ctrl+_ arrives, which many terminals send for Ctrl+- too.
@@ -3345,6 +3400,8 @@ mod tests {
             o.mode = mode;
             o.check = check.map(String::from);
             let mut app = App::new(out.clone(), (cols, rows), router, o, tx);
+            // Programs of this computer do not count in tests.
+            app.places = vec![dir.join("bin")];
             app.start(None);
             let mut b =
                 Bed { app, rx, out, term: vt100::Parser::new(size(rows), size(cols), 500), dir, fake };
@@ -4355,6 +4412,89 @@ mod tests {
         b.write("/skills");
         b.key(KeyCode::Enter);
         assert!(b.see().contains("Removed tea") && b.see().contains("No skills yet"));
+    }
+
+    #[test]
+    fn a_connection_works_in_the_same_conversation_and_goes_again() {
+        use std::os::unix::fs::PermissionsExt;
+        // Where the lines break does not matter here.
+        let words = |b: &mut Bed| b.see().split_whitespace().collect::<Vec<_>>().join(" ");
+        let dir = Bed::folder("apps");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let answers = vec![
+            Reply::text("hello"),
+            Reply::call("mcp__blender__look", json!({"q": "cube"})),
+            Reply::text("There is a cube."),
+            Reply::text("Gone."),
+        ];
+        let mut b = Bed::open(dir.clone(), Fake::new(answers), Mode::Ask, None, (100, 36));
+        b.runs("hi");
+        let session = b.app.v.status.session.clone();
+
+        b.write("/apps");
+        b.enter();
+        let s = words(&mut b);
+        assert!(s.contains("Blender") && s.contains("HyperFrames") && s.contains("Video editing"), "{s}");
+        b.write("blend");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        let s = words(&mut b);
+        assert!(s.contains("Touchdown does not install programs, so nothing was changed"), "{s}");
+        assert!(!b.dir.join("home/mcp.json").exists());
+
+        let server = r#"#!/usr/bin/env python3
+import sys, json
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' not in m: continue
+    r = {'initialize': {'protocolVersion': '2025-06-18', 'capabilities': {}},
+         'tools/list': {'tools': [{'name': 'look', 'description': 'd', 'inputSchema': {'type': 'object'}}]},
+         'tools/call': {'content': [{'type': 'text', 'text': 'found ' + str(m['params'].get('arguments'))}]}}[m['method']]
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+"#;
+        std::fs::write(b.dir.join("bin/uvx"), server).unwrap();
+        std::fs::set_permissions(b.dir.join("bin/uvx"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A no changes nothing.
+        for yes in [false, true] {
+            b.write("/apps add blender");
+            b.enter();
+            b.until(|a| !a.asking.is_empty());
+            let s = words(&mut b);
+            assert!(s.contains("Set up Blender?") && s.contains("outside Touchdown's sandbox"), "{s}");
+            assert!(s.contains("not partners") && !s.contains("more lines are not shown"), "{s}");
+            std::thread::sleep(Duration::from_millis(650));
+            b.key(if yes { KeyCode::Char('y') } else { KeyCode::Esc });
+            b.until(|a| a.v.busy.is_none());
+            assert_eq!(b.dir.join("home/mcp.json").exists(), yes);
+        }
+        let s = words(&mut b);
+        assert!(s.contains("Nothing was changed.") && s.contains("Blender is connected"), "{s}");
+
+        // Same conversation, and every use still needs the usual yes.
+        b.write("what is there?");
+        b.enter();
+        b.until(|a| !a.asking.is_empty());
+        assert!(words(&mut b).contains("Use this tool?"), "{}", words(&mut b));
+        std::thread::sleep(Duration::from_millis(650));
+        b.key(KeyCode::Char('y'));
+        b.until(|a| a.v.busy.is_none());
+        let chats = b.fake.chats();
+        assert!(chats[2].to_string().contains("found {'q': 'cube'}"), "{}", chats[2]);
+        assert!(chats[1].to_string().contains("hello") && b.app.v.status.session == session);
+
+        // The same place takes it away.
+        b.write("/apps");
+        b.enter();
+        assert!(words(&mut b).contains("set up · build"), "{}", words(&mut b));
+        b.key(KeyCode::Enter);
+        b.until(|a| !a.asking.is_empty());
+        assert!(words(&mut b).contains("Remove Blender?"));
+        std::thread::sleep(Duration::from_millis(650));
+        b.key(KeyCode::Char('y'));
+        b.until(|a| a.v.busy.is_none());
+        assert!(!b.dir.join("home/mcp.json").exists());
+        b.runs("and now?");
+        assert!(!b.fake.chats()[3]["tools"].to_string().contains("mcp__blender"));
     }
 
     #[test]

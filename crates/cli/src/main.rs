@@ -18,8 +18,8 @@ use touchdown_core::referee::season;
 use touchdown_core::session::Session;
 use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
 use touchdown_core::{
-    Agent, Config, Home, Mode, Options, Outcome, Router, Ui, config, fetch, parallel, plugins, sandbox,
-    skills,
+    Agent, Config, Home, Mode, Options, Outcome, Question, Router, Ui, config, fetch, parallel, plugins,
+    sandbox, skills,
 };
 use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
@@ -57,6 +57,8 @@ Media
   touchdown transcribe talk.mp3
 
 Extend
+  touchdown apps                 set up Blender, HyperFrames or video editing, or remove it:
+                                 choose from the list, or apps add <name>, apps remove <name>
   touchdown plugin list | add <folder or git address> | accept <name> | remove <name>
   touchdown skills               list skills
   touchdown skills add <link>    add one: a GitHub link, owner/repo, or a line with npx skills add
@@ -83,7 +85,7 @@ Options for a task
       --session <id>    continue a conversation (with run); \"last\" for the newest
       --json            one JSON object per line (with run and ref)
   -q, --quiet           only the answer (with run and ref)
-  -y, --yes             skip price questions for media
+  -y, --yes             skip price questions for media, and the question of apps add and remove
   -V, --version         show the version
 ";
 
@@ -157,6 +159,7 @@ const COMMANDS: &[&str] = &[
     "plugin",
     "plugins",
     "skills",
+    "apps",
     "mcp",
     "trust",
     "untrust",
@@ -320,6 +323,7 @@ fn start(raw: Vec<String>) -> Res {
             }
             ok()
         }
+        "apps" => apps(&router, &dir, &a),
         "mcp" => {
             let mut list = touchdown_core::mcp::read(&home.path("mcp.json"))?;
             if let Ok(r) = config::project_root(&dir)
@@ -843,6 +847,67 @@ fn add_skills(home: &Home, words: &[String]) -> Res {
     for k in &found.skills {
         println!("Added {}.", clean(&fetch::install(home, k)?.name));
     }
+    ok()
+}
+
+/// Ready-made connections: lists them, sets one up or removes it.
+fn apps(router: &Router, dir: &Path, a: &Args) -> Res {
+    use touchdown_core::apps::{APPS, find, places};
+    let home = router.home();
+    let app = match (a.words.first().map(String::as_str), a.words.get(1)) {
+        (None | Some("list"), _) if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            let state = |on| if on { "set up · " } else { "" };
+            let rows: Vec<_> = APPS
+                .iter()
+                .map(|p| (p.name.to_string(), format!("{}{}", state(p.is_on(home)), p.about)))
+                .collect();
+            &APPS[pick::choose("Set up", &rows, 0)?]
+        }
+        (None | Some("list"), _) => {
+            for p in APPS {
+                println!("{} {}", p.id, if p.is_on(home) { "(set up)" } else { "" });
+                println!("  {}", p.about);
+            }
+            println!("Set one up: touchdown apps add <name>. Remove it: touchdown apps remove <name>");
+            return ok();
+        }
+        (Some("add" | "remove"), None) => return Err("Which one? See them all: touchdown apps".into()),
+        (Some("add" | "remove"), Some(name)) => find(name)?,
+        (Some(w), _) => return Err(format!("`{w}` is not a command for apps: add or remove.")),
+    };
+    let remove = match a.words.first().map(String::as_str) {
+        Some("add") => false,
+        Some("remove") => true,
+        _ => app.is_on(home),
+    };
+    let agrees = |q: &Question| {
+        let cols = crossterm::terminal::size().map_or(80, |s| s.0 as usize).clamp(20, 100);
+        println!("{}\n", bold(&clean(&q.title)));
+        for l in clean(&q.detail).lines() {
+            let l = touchdown_tui::style::wrap(l, cols - 4);
+            println!("  {}\n", l.join("\n  "));
+        }
+        if !q.reason.is_empty() {
+            println!("  {}\n", dim(&clean(&q.reason)));
+        }
+        a.has("yes") || setup::yes(if remove { "Remove it?" } else { "Set it up?" }, false)
+    };
+    if remove {
+        if !agrees(&app.farewell(home)?) {
+            return Err("Nothing was removed.".into());
+        }
+        println!("{}", clean(&app.remove(home)?));
+        return ok();
+    }
+    let places = places();
+    if !agrees(&app.offer(home, &places, router.tensorfactory().key.is_some())?) {
+        return Err("Nothing was set up.".into());
+    }
+    let cancel = Cancel::default();
+    stop_on(&cancel, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+    println!("{}", dim("Setting it up. If it has to be downloaded, this can take a few minutes."));
+    println!("{} {}", green("✓"), clean(&app.add(home, &places, dir, &cancel)?));
+    println!("{}", dim("A conversation that is open already sees it after a restart."));
     ok()
 }
 

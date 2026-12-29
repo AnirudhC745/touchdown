@@ -422,7 +422,8 @@ fn classify_depth(line: &str, root: &Path, depth: usize) -> Verdict {
             let target = a.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '>' | '<' | '&'));
             let target =
                 target.split_once('=').map_or(target, |(k, v)| if k.starts_with('-') { v } else { target });
-            if secret_path(target) {
+            let skill = !matches!(name, "cd" | "pushd") && !line.contains("..") && in_own_skills(target);
+            if secret_path(target) && !skill {
                 verdict = verdict.worst(deny("this touches private keys or passwords"));
             } else if outside(target, root) {
                 verdict = verdict.worst(check("this uses files outside the project"));
@@ -446,6 +447,16 @@ fn secret_path(a: &str) -> bool {
     ]
     .iter()
     .any(|s| a.contains(s) || a.ends_with(s.trim_end_matches('/')) && a.starts_with(['/', '~']))
+}
+
+/// The user's skills lie beside our keys and bring programs to run. Only a plain path below them counts: no
+/// variables or patterns that could lead to the keys. The sandbox closes the rest of the folder anyway.
+fn in_own_skills(a: &str) -> bool {
+    const SKILLS: &str = ".config/touchdown/skills/";
+    let Some((before, after)) = a.split_once(SKILLS) else { return false };
+    let plain = |s: &str| !s.contains(['$', '`', '{', '*', '?', '[', '\\']);
+    let before = before.trim_start_matches("$HOME").trim_start_matches("${HOME}");
+    !after.is_empty() && plain(before) && plain(after) && !secret_path(before) && !secret_path(after)
 }
 
 /// Whether this file holds keys or passwords, by its name or its place. In the project itself, `root`,
@@ -845,6 +856,33 @@ mod tests {
             Verdict::Check { network: true, .. } => "net",
             Verdict::Ask(_) => "ask",
             Verdict::Deny(_) => "deny",
+        }
+    }
+
+    #[test]
+    fn programs_of_the_users_skills_are_reviewed_and_the_rest_beside_them_is_closed() {
+        let root = Path::new("/home/me/app");
+        for ok in [
+            "node ~/.config/touchdown/skills/a/scripts/x.mjs render",
+            "node \"$HOME/.config/touchdown/skills/a/x.mjs\"",
+            "sh /home/me/.config/touchdown/skills/a/x.sh",
+        ] {
+            assert!(!matches!(classify(ok, root), Verdict::Deny(_)), "{ok}: {:?}", classify(ok, root));
+        }
+        for no in [
+            "cat ~/.config/touchdown/keys.toml",
+            "ls ~/.config/touchdown",
+            "ls ~/.config/touchdown/skills",
+            "cat ~/.config/touchdown/skills/../keys.toml",
+            "cat ~/.config/touchdown/skills/a/$X/keys.toml",
+            "cat ~/.config/touchdown/skills/*/x",
+            "cat ~/.config/touchdown/{skills/a,keys.toml}",
+            "cd ~/.config/touchdown/skills/a && cat x",
+            "sh ~/.config/touchdown/skills/a/x.sh && cat ../keys.toml",
+            "sh ~/.config/touchdown/skills/a/x.sh ~/.config/touchdown/keys.toml",
+            "sh ~/.config/touchdown/skills/a/.ssh/x",
+        ] {
+            assert!(matches!(classify(no, root), Verdict::Deny(_)), "{no}: {:?}", classify(no, root));
         }
     }
 

@@ -15,6 +15,8 @@ pub struct Limits {
     pub hide: Vec<PathBuf>,
     /// If set, nothing in the home folder can be read except these and common toolchains.
     pub read_only_these: Option<Vec<PathBuf>>,
+    /// Readable although it lies in a private folder.
+    pub open: Vec<PathBuf>,
     pub network: bool,
 }
 
@@ -105,10 +107,17 @@ impl Limits {
                 protect.push(git);
             }
         }
-        let mut hide = own_secrets(&Home::default_path());
+        let own = Home::default_path();
+        let mut hide = own_secrets(&own);
         hide.push(root.join(".brain/sessions"));
-        Limits { write, protect, hide, read_only_these: None, network }
+        Limits { write, protect, hide, read_only_these: None, open: skills_of(&own), network }
     }
+}
+
+/// The user's skills bring programs that have to run in the sandbox, but they lie beside our keys. A folder
+/// that is a link to somewhere else opens nothing.
+fn skills_of(home: &Home) -> Vec<PathBuf> {
+    Some(real(&home.path("skills"))).filter(|s| s.starts_with(real(&home.0))).into_iter().collect()
 }
 
 /// Our own files with keys. The settings folder can be somewhere else than usual.
@@ -274,6 +283,9 @@ fn mac_profile(l: &Limits) -> String {
     }
     let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
     s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
+    if !l.open.is_empty() {
+        s += &format!("(allow file-read-data {})\n", subs(&l.open));
+    }
     // The rules go by path, so the folders above a closed place keep their names.
     let above = folders_above(secret.iter().chain(&l.protect), &l.write);
     if !above.is_empty() {
@@ -356,6 +368,9 @@ fn linux_args(l: &Limits) -> Vec<String> {
     for p in closed.into_iter().chain(doors) {
         hide(&mut a, &p);
     }
+    for p in l.open.iter().filter(|p| p.exists()) {
+        a.extend(["--ro-bind".into(), s(p), s(p)]);
+    }
     // The project comes first in the list. Its parts may have `.env` files of their own.
     for (i, root) in l.write.iter().enumerate() {
         let deep = if i == 0 { 5 } else { 1 };
@@ -404,6 +419,36 @@ mod tests {
         let limits = Limits::project(&std::env::temp_dir(), false, false);
         assert!(own_secrets(&Home::default_path()).iter().all(|p| limits.hide.contains(p)));
         std::fs::remove_dir_all(&home.0).unwrap();
+    }
+
+    #[test]
+    fn skills_can_run_their_programs_and_the_rest_of_our_folder_is_closed() {
+        let dir = std::env::temp_dir().join(format!("td-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = Home(dir.join("own"));
+        for f in ["own/skills/a/run.sh", "own/keys.toml", "own/skills/a/.env", "other/key"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "echo needle").unwrap();
+        }
+        // A link in the skills folder leads nowhere new.
+        std::os::unix::fs::symlink(dir.join("own/keys.toml"), dir.join("own/skills/a/link")).unwrap();
+        if available() {
+            let limits = Limits { hide: vec![home.0.clone()], open: skills_of(&home), ..Default::default() };
+            let run = |f: &str| {
+                let argv = ["sh".to_string(), dir.join(f).to_string_lossy().into_owned()];
+                let o = wrap(&argv, &limits).unwrap().output().unwrap();
+                String::from_utf8_lossy(&o.stdout).contains("needle")
+            };
+            assert!(run("own/skills/a/run.sh"));
+            assert!(!run("own/keys.toml") && !run("own/skills/a/link"));
+            let argv = ["touch".to_string(), dir.join("own/skills/a/new").to_string_lossy().into_owned()];
+            assert!(!wrap(&argv, &limits).unwrap().output().unwrap().status.success());
+        }
+        // The whole folder is a link to somewhere else.
+        std::fs::remove_dir_all(dir.join("own/skills")).unwrap();
+        std::os::unix::fs::symlink(dir.join("other"), dir.join("own/skills")).unwrap();
+        assert!(skills_of(&home).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

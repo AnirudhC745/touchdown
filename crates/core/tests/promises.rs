@@ -122,14 +122,19 @@ const ALLOWED: &[&str] = &[
     "console.mistral.ai",
     "console.x.ai",
     "dashboard.exa.ai",
+    "docs.astral.sh",
+    "ffmpeg.org",
     "generativelanguage.googleapis.com",
+    "git-scm.com",
     "github.com",
     "localhost",
     "models.example.com",
+    "nodejs.org",
     "openrouter.ai",
     "platform.deepseek.com",
     "platform.openai.com",
     "tensorfactory.ai",
+    "www.blender.org",
 ];
 
 /// Promise 3. No identity in web requests.

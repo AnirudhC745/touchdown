@@ -1563,6 +1563,7 @@ impl Tools {
             }
         }
         cmd.envs(QUIET).envs([("CI", "1"), ("PYTHONDONTWRITEBYTECODE", "1")]);
+        cmd.envs(crate::apps::variables(self.router.home(), how.boxed));
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }

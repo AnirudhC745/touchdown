@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod agent;
+pub mod apps;
 pub mod bench;
 mod caches;
 pub mod checkpoint;
