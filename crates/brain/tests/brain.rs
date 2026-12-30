@@ -474,6 +474,8 @@ fn detects_zig() {
     }
 }
 
+// Windows has no mark for programs, so there is nothing to work around.
+#[cfg(unix)]
 #[test]
 fn detects_maven_wrapper() {
     let t = temp("maven");

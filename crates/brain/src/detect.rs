@@ -200,6 +200,8 @@ fn wrapper(root: &Path, name: &str, args: &str) -> String {
             return format!("sh ./{name} {args}");
         }
     }
+    #[cfg(not(unix))]
+    let _ = root;
     format!("./{name} {args}")
 }
 
