@@ -1389,6 +1389,25 @@ for d in $PATH; do
 done
 "#;
 
+    /// Linux does not start a file that somebody has open for writing. A program that another test starts at
+    /// that moment holds it for an instant, and then the shell takes the next `npx` in the list.
+    fn ready(program: &Path) {
+        for _ in 0..500 {
+            let mut c = Command::new(program);
+            c.env("PATH", "").stdin(std::process::Stdio::null());
+            match c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                r => {
+                    r.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("{} stays busy", program.display());
+    }
+
     #[test]
     fn our_npx_never_starts_one_of_the_project() {
         let b = Bed::new("npx");
@@ -1410,6 +1429,7 @@ done
         fs::create_dir_all(&next).unwrap();
         fs::write(next.join("npx"), NEXT).unwrap();
         fs::set_permissions(next.join("npx"), fs::Permissions::from_mode(0o755)).unwrap();
+        [&ours, &next, &b.0.join("bin")].iter().for_each(|d| ready(&d.join("npx")));
         for path in ["", ":/bin::/usr/bin:"] {
             let mut c = Command::new("/bin/sh");
             own_npx(&b.1, c.env("PATH", path));
@@ -1443,6 +1463,7 @@ done
         let b = Bed::new("held");
         write_npx(&b.1).unwrap();
         b.program("npx", "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
+        [b.1.path(NPX), b.0.join("bin")].iter().for_each(|d| ready(&d.join("npx")));
         let run = |line: &str, version: bool| {
             let mut c = Command::new("/bin/sh");
             c.args(["-c", line]).current_dir(&b.0);
