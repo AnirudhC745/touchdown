@@ -660,6 +660,26 @@ fn falls_back_to_a_build() {
 }
 
 #[test]
+fn falls_back_to_just_build() {
+    let t = temp("just-build");
+    let p = t.join("p");
+    fs::write(p.join("justfile"), "build := \"x\"\nbuild target:\n\techo {{target}}\n").unwrap();
+    assert_eq!(build_command(&p), None);
+    assert_eq!(check_command(&p), None);
+
+    fs::write(p.join("Makefile"), "build:\n\techo make\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("make build"));
+
+    fs::write(p.join("justfile"), "check:\n\tcargo check\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("just check"));
+    assert_eq!(check_command(&p), None);
+
+    fs::write(p.join("justfile"), "check:\n\techo check\nbuild:\n\techo build\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("just build"));
+    assert_eq!(check_command(&p), None);
+}
+
+#[test]
 fn a_note_never_costs_the_notes_that_are_there() {
     let t = temp("latin");
     let p = t.join("p");
