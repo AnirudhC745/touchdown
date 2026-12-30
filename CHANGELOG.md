@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.11.2 - 2026-12-30
+
 **Please update.** On Linux, and on macOS where `.git`, `.brain`, `.mcp.json` or `.touchdown` is a link, a command in the sandbox could put its own version of them into your project. This is in all earlier versions.
 
 - After each command in the sandbox, Touchdown looks whether `.git`, `.brain`, `.mcp.json` or `.touchdown` appeared in your project or, if it is a link, was replaced. It puts a link back, moves a `.git` that could start programs into a folder called `moved-by-touchdown-…`, deletes nothing, and tells you. On macOS the sandbox already refuses such changes, now also for links. See [What protects you](docs/security.md#what-protects-you)
