@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown doctor` shows the check that you set with `touchdown check`. Before, it said "none found", or showed the one that Touchdown finds by itself. Thanks to @AnirudhC745
 - `touchdown logout` removes the key also when you write `OpenAI` with capitals. Before, it said "Removed" for any name, even if the key stayed on your computer. Now it says when there was no such key, and which ones are saved. If you used it with capitals or with a slip, please run it again
 - Falls back to `just build` or `just check` when a project has a justfile and no tests. Thanks to @isMeeet
+- `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)
 
 ## 0.12.0 - 2026-12-30
 

@@ -3,8 +3,10 @@ use common::*;
 use serde_json::json;
 use std::fs;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use touchdown_core::trust::{Trust, project_extras};
-use touchdown_core::{Answer, Event, Outcome, parallel, plugins};
+use touchdown_core::ui::Member;
+use touchdown_core::{Agent, Answer, Event, Outcome, parallel, plugins};
 use touchdown_models::Cancel;
 use touchdown_models::fake::Answer as Reply;
 
@@ -517,6 +519,115 @@ fn work_that_no_longer_fits_is_kept_on_a_branch() {
     let branch = git(&b.project, &["branch", "--list", "touchdown/*"]);
     assert_eq!(branch.lines().count(), 1, "{branch}");
     assert_eq!(git(&b.project, &["show", &format!("{}:b.py", branch.trim())]), "B\n");
+}
+
+/// `left` makes one edit, and its second request fails or is stopped by the user. `right` just makes its edit.
+/// With `again`, somebody goes on with `left` as soon as it ended.
+fn cut_off(stop: bool, again: bool) -> (Bed, Agent, Vec<Member>) {
+    let (mut started, mut asked) = (false, 0);
+    let b = Bed::new(&[("a.py", "a\n"), ("b.py", "b\n")], move |req| {
+        let text = req["messages"].to_string();
+        let tool = req["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
+        if text.contains("left job\\n\\n(You are one of 2") {
+            asked += 1;
+            return match asked {
+                1 => Reply::call("edit_file", json!({"path": "a.py", "old": "a", "new": "A"})),
+                2 if stop => Reply::call("shell", json!({"command": "sleep 20"})),
+                2 => Reply::Raw(400, r#"{"error": {"message": "The provider is broken"}}"#.into()),
+                _ => Reply::text("left is ready"),
+            };
+        }
+        if text.contains("right job\\n\\n(You are one of 2") {
+            return match tool {
+                true => Reply::text("right is ready"),
+                false => Reply::call("edit_file", json!({"path": "b.py", "old": "b", "new": "B"})),
+            };
+        }
+        match std::mem::replace(&mut started, true) {
+            false => crew(&["left", "right"]),
+            true => Reply::text("ok"),
+        }
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    // Long when somebody comes, so that a slow computer does not end the test early.
+    *b.ui.time.lock().unwrap() = Some(Duration::from_millis(if again { 60_000 } else { 700 }));
+    let ui = b.ui.clone();
+    let person = std::thread::spawn(move || {
+        let find = |f: &dyn Fn(&Event) -> bool| {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !ui.events.lock().unwrap().iter().any(f) {
+                assert!(Instant::now() < end, "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        find(&|e| matches!(e, Event::Crew(_)));
+        let all = ui.events.lock().unwrap().clone();
+        let who = all.into_iter().find_map(|e| if let Event::Crew(m) = e { Some(m) } else { None }).unwrap();
+        assert!(!who[0].again.go_on(), "it works");
+        if stop {
+            find(&|e| match e {
+                Event::Member(0, e) => matches!(&**e, Event::ToolStart { name, .. } if name == "shell"),
+                _ => false,
+            });
+            who[0].cancel.stop();
+        }
+        find(&|e| matches!(e, Event::MemberEnd(0, false, _)));
+        find(&|e| matches!(e, Event::MemberEnd(1, true, _)));
+        assert!(!who[1].again.go_on(), "it is finished");
+        if again {
+            assert!(who[0].again.waits().is_some());
+            assert!(who[0].again.go_on() && !who[0].again.go_on(), "once is enough");
+        }
+        who
+    });
+    let mut a = b.agent();
+    a.turn("do both").unwrap();
+    let who = person.join().unwrap();
+    (b, a, who)
+}
+
+/// The requests of `left`, as text.
+fn of_left(b: &Bed) -> Vec<String> {
+    let all = b.chats().into_iter().map(|c| c["messages"].to_string());
+    all.filter(|t| t.contains("left job\\n\\n(You are one of 2")).collect()
+}
+
+#[test]
+fn a_helper_that_was_cut_off_goes_on_when_the_user_says_so() {
+    for stop in [true, false] {
+        let (b, mut a, who) = cut_off(stop, true);
+        assert_eq!((b.read("a.py"), b.read("b.py")), ("A\n".into(), "B\n".into()), "stop: {stop}");
+        // The same conversation: the task once, and the edit that was made before.
+        let left = of_left(&b);
+        assert_eq!(left.len(), 3);
+        assert_eq!(left[2].matches("left job\\n\\n").count(), 1);
+        assert!(left[2].contains("edit_file"), "{}", left[2]);
+        let said = b.tool_results().join("\n");
+        assert!(said.contains("left is ready") && said.contains("project folder"), "{said}");
+        assert!(!said.contains("F5") && !said.contains("NOT in the project"), "{said}");
+        // One combined change, nothing left behind, and all of it goes back at once.
+        assert!(!git(&b.project, &["branch"]).contains("touchdown/"));
+        assert_eq!(git(&b.project, &["worktree", "list"]).lines().count(), 1);
+        // After that nobody can go on.
+        assert!(who.iter().all(|w| !w.again.go_on() && w.again.waits().is_none()));
+        assert_eq!(of_left(&b).len(), 3);
+        a.undo().unwrap();
+        assert_eq!((b.read("a.py"), b.read("b.py")), ("a\n".into(), "b\n".into()));
+    }
+}
+
+#[test]
+fn a_helper_that_was_cut_off_never_goes_on_by_itself() {
+    let (b, _, who) = cut_off(false, false);
+    assert_eq!(of_left(&b).len(), 2);
+    // As before: what is ready is combined, and the rest is kept beside it.
+    assert_eq!((b.read("a.py"), b.read("b.py")), ("a\n".into(), "B\n".into()));
+    assert!(!who[0].again.go_on());
+    let said = b.tool_results().join("\n");
+    assert!(said.contains("The provider is broken; not merged, kept on touchdown/"), "{said}");
+    let branch = git(&b.project, &["branch", "--list", "touchdown/*"]);
+    assert_eq!(git(&b.project, &["show", &format!("{}:a.py", branch.trim())]), "A\n");
 }
 
 /// A project with skills, as people publish them.

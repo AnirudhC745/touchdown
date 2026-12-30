@@ -147,6 +147,9 @@ Each agent works in its own copy of the project and gets a tab at the top.
 | `←` `→` with an empty text box, or a click | switch tabs |
 | Type and press `Enter` | tell this agent something. In the Main tab, everybody hears it |
 | `Esc` | stop only this agent. In the Main tab, `Esc` stops them all |
+| `F5` or `/continue` | go on with this agent after a stop or an error, for example when you pressed `Esc` by accident |
+
+An agent that goes on keeps its conversation and its changes. It never does so by itself. You have time while other agents still work. When no other one works, Touchdown waits 10 seconds for you and shows how many are left. Then it combines what is ready and keeps the rest on a branch, and the agent cannot go on any more: tell the main agent what is still missing. `touchdown run`, editors and `touchdown parallel` do not wait, because nobody can press a key there.
 
 When all are done, the work is combined and your tests run on the result. Then it appears in your folder as normal changes that are not committed yet, and `/undo` takes them all back. If the combined work fails its tests, or no longer fits because you changed the same lines, your folder stays as it is and the work is kept on a branch.
 
@@ -172,7 +175,7 @@ Type to filter the list. A number matches from its first digit. For example, `52
 
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
-`F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself.
+`F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself. In the tab of an agent, both [go on with that agent only](#agents).
 
 `/effort` sets how long the model thinks before it acts: `auto`, `low`, `medium` or `high`. With `auto`, the model does as it does by itself, and thinks longer once the check has failed or the work goes in circles.
 

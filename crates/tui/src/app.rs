@@ -472,6 +472,45 @@ impl<W: Write> App<W> {
         self.crew.iter().filter(|t| t.end.is_some()).count()
     }
 
+    /// Goes on with the helper on the screen if it was stopped or failed. False if it was not.
+    fn go_on_with_helper(&mut self) -> bool {
+        let Some(t) = self.now.checked_sub(1).map(|i| &mut self.crew[i]) else { return false };
+        if !matches!(t.end, Some((false, ..))) {
+            return false;
+        }
+        if t.who.again.go_on() {
+            t.end = None;
+            t.step = "Thinking".into();
+            t.since.get_or_insert_with(Instant::now);
+            self.show_user("/continue");
+            self.v.busy = Some(Instant::now());
+            self.v.activity = "Thinking".into();
+        } else {
+            self.say(&dim("This agent cannot go on, because the main agent has taken over its work. Tell the main agent what is still missing."));
+        }
+        true
+    }
+
+    /// The helpers that were stopped or failed and can go on, by their place.
+    fn waiting_helpers(&self) -> Vec<(usize, Option<Duration>)> {
+        self.crew.iter().enumerate().filter_map(|(i, t)| Some((i, t.who.again.waits()?))).collect()
+    }
+
+    /// What F5 does here, while there is time for it.
+    fn helper_hint(&self) -> Option<String> {
+        let waits = self.waiting_helpers();
+        let here = self.now.checked_sub(1);
+        let (i, left) = *waits.iter().find(|(i, _)| here.is_none_or(|h| h == *i))?;
+        let who = match here {
+            Some(_) => "F5 goes on with this agent".to_string(),
+            None => format!("F5 in tab {} goes on with it", i + 1),
+        };
+        Some(match left {
+            Some(t) => format!("{who} · combining in {}s", t.as_secs() + 1),
+            None => format!("{who}, until the others are done"),
+        })
+    }
+
     fn drop_crew(&mut self) {
         self.go(0);
         self.crew.clear();
@@ -1715,6 +1754,9 @@ impl<W: Write> App<W> {
         if self.now > 0 {
             let here = ["/diff", "/copy", "/help", "/mode", "/cost", "/quit", "/exit"];
             let word = text.split_whitespace().next().unwrap_or("");
+            if text == "/continue" && self.go_on_with_helper() {
+                return;
+            }
             let t = &self.crew[self.now - 1];
             if t.end.is_none() && !text.starts_with('/') {
                 t.who.inbox.lock().unwrap().push_back(text.clone());
@@ -2654,6 +2696,7 @@ impl<W: Write> App<W> {
                 let step = if k.code == KeyCode::Right { 1 } else { n - 1 };
                 self.go((self.now + step) % n);
             }
+            KeyCode::F(5) if self.go_on_with_helper() => self.screen.up = 0,
             KeyCode::F(5) if self.unfinished && self.view(0).busy.is_none() => {
                 self.submit("/continue".into())
             }
@@ -2868,10 +2911,14 @@ impl<W: Write> App<W> {
         if self.now == 0 && self.crew_works() {
             f.extend(self.overview(cols - 4));
         }
+        let hint = self.helper_hint();
+        if let Some(h) = &hint {
+            f.push(format!("  {}", fit(&accent(h), cols - 4)));
+        }
         let crew = !self.crew.is_empty();
         for r in self.v.running.iter().filter(|r| Some(r.id) != shown).take(8) {
             // The helpers have lines of their own until their work is combined.
-            if r.name == "start_agents" && crew && self.finished() < self.crew.len() {
+            if r.name == "start_agents" && crew && (self.finished() < self.crew.len() || hint.is_some()) {
                 continue;
             }
             let t = r.since.elapsed().as_secs();
@@ -3083,6 +3130,9 @@ impl<W: Write> App<W> {
     fn placeholder(&self) -> &'static str {
         if self.now > 0 && self.crew[self.now - 1].end.is_none() {
             return "Tell this agent something";
+        }
+        if self.now > 0 && self.crew[self.now - 1].who.again.waits().is_some() {
+            return "This agent has stopped. Type to go on in Main";
         }
         if self.now > 0 {
             return "This agent is done. Type to go on in Main";
@@ -4288,6 +4338,74 @@ mod tests {
     }
 
     #[test]
+    fn f5_goes_on_with_one_helper() {
+        let (mut b, go) = crew_bed("crewf5", (100, 30));
+        b.write("do both");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.finished() == 1);
+        // `left` is finished, and for that one the key does nothing.
+        b.key(KeyCode::Right);
+        b.key(KeyCode::F(5));
+        assert!(b.app.now == 1 && b.app.crew[0].end.is_some() && !b.see().contains("/continue"));
+        // `right` still works, and there it does nothing either.
+        b.key(KeyCode::Right);
+        b.key(KeyCode::F(5));
+        assert!(b.app.now == 2 && !b.see().contains("/continue"));
+        b.key(KeyCode::Esc);
+        b.until(|a| a.finished() == 2);
+        assert_eq!(b.app.now, 2);
+        let s = b.see();
+        assert!(s.contains("Stopped") && s.contains("F5 goes on with this agent · combining in"), "{s}");
+        b.app.go(0);
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("F5 in tab 2 goes on with it"), "{s}");
+        b.app.go(2);
+        // What is typed stays.
+        b.write("next");
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        b.key(KeyCode::F(5));
+        assert!(b.app.crew[1].end.is_none() && b.app.v.busy.is_some() && b.app.now == 2);
+        assert_eq!(b.app.input.text, "next");
+        b.app.input.set("");
+        b.until(|a| a.view(0).busy.is_none());
+        assert!(b.app.crew.iter().all(|t| matches!(t.end, Some((true, ..)))));
+        let s = b.see();
+        assert!(s.contains("/continue") && s.contains("The right part is ready."), "{s}");
+        assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "left\n");
+    }
+
+    #[test]
+    fn a_helper_whose_work_was_taken_over_says_so() {
+        for key in [true, false] {
+            let (mut b, _go) = crew_bed(if key { "crewlate" } else { "crewsaid" }, (100, 30));
+            b.write("do both");
+            b.key(KeyCode::Enter);
+            b.until(|a| a.finished() == 1);
+            b.key(KeyCode::Left);
+            b.key(KeyCode::Esc);
+            // Nobody presses anything until it is combined.
+            b.until(|a| a.view(0).busy.is_none());
+            let asked = b.fake.chats().len();
+            assert!(b.app.now == 2 && !b.see().contains("F5 goes on"), "{}", b.see());
+            if key {
+                b.key(KeyCode::F(5));
+            } else {
+                b.write("/continue");
+                b.key(KeyCode::Enter);
+            }
+            let s = b.see();
+            assert!(
+                b.app.now == 2 && s.contains("This agent cannot go on, because the main agent has"),
+                "{s}"
+            );
+            assert!(b.app.view(0).busy.is_none() && b.app.v.busy.is_none());
+            assert_eq!(b.fake.chats().len(), asked);
+            assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "left\n");
+        }
+    }
+
+    #[test]
     fn a_helper_that_has_not_started_can_be_stopped() {
         let mut b = Bed::new("early", vec![], Mode::Auto);
         let who = |name: &str| touchdown_core::ui::Member {
@@ -4296,6 +4414,7 @@ mod tests {
             root: b.dir.to_path_buf(),
             inbox: Default::default(),
             cancel: Cancel::default(),
+            again: Default::default(),
         };
         let (one, two, three) = (who("one"), who("two"), who("three"));
         let stopped = (one.cancel.clone(), two.cancel.clone());

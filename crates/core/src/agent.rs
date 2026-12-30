@@ -841,11 +841,15 @@ impl Agent {
                     m @ ..120 => format!(" It should work again in about {m} minutes."),
                     m => format!(" It should work again in about {} hours.", m.div_ceil(60)),
                 });
-                Err(format!(
-                    "{}.{} Nothing is lost: F5 or /continue in the app goes on where it stopped, also with another model.",
-                    e.message.trim_end_matches('.'),
-                    wait.unwrap_or_default()
-                ))
+                // The agent that started a helper reads this too, and cannot press a key.
+                let next = match self.tools.lead {
+                    Some(_) => "",
+                    None => {
+                        " Nothing is lost: F5 or /continue in the app goes on where it stopped, also with another model."
+                    }
+                };
+                let wait = wait.unwrap_or_default();
+                Err(format!("{}.{wait}{next}", e.message.trim_end_matches('.')))
             }
             Err(e) => Err(e.message),
             Ok(o) => Ok(o),
