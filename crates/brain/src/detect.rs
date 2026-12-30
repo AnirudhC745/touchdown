@@ -169,6 +169,9 @@ pub fn build_command(root: &Path) -> Option<String> {
     if has("go.mod") {
         return Some("go build ./...".into());
     }
+    if let Some(t) = ["build", "check"].iter().find(|t| just_target(root, t)) {
+        return Some(format!("just {t}"));
+    }
     if let Some(t) = ["build", "check"].iter().find(|t| make_target(root, t)) {
         return Some(format!("make {t}"));
     }
