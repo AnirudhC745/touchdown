@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A slip in an option gets a helpful answer: `--modle` says "Did you mean `--model`?". Thanks to @sar-kaar
 - `touchdown stats` shows the time as hours and minutes, such as `3h 47m`, instead of a long count of seconds. Thanks to @yowanda
 - `touchdown logout` removes the key also when you write `OpenAI` with capitals. Before, it said "Removed" for any name, even if the key stayed on your computer. Now it says when there was no such key, and which ones are saved. If you used it with capitals or with a slip, please run it again
+- Recognises Dart and Flutter tests (`pubspec.yaml` with `*_test.dart` in `test/` runs `flutter test` or `dart test`)
 
 ## 0.12.0 - 2026-12-30
 

@@ -72,6 +72,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if let Some(haskell) = haskell_tests(root) {
         return Some(haskell.into());
     }
+    if let Some(dart) = dart_tests(root) {
+        return Some(dart.into());
+    }
     if has("gleam.toml") && any_file(&root.join("test"), 8, |n, _| n.ends_with("_test.gleam")) {
         return Some("gleam test".into());
     }
@@ -359,6 +362,21 @@ fn haskell_tests(root: &Path) -> Option<&'static str> {
             .is_ok_and(|text| text.lines().any(|line| line.to_ascii_lowercase().starts_with(start)))
     };
     any_file(root, 8, suite).then_some(command)
+}
+
+fn dart_tests(root: &Path) -> Option<&'static str> {
+    if !root.join("pubspec.yaml").is_file()
+        || !any_file(&root.join("test"), 8, |n, _| n.ends_with("_test.dart"))
+    {
+        return None;
+    }
+    let pubspec = fs::read_to_string(root.join("pubspec.yaml")).unwrap_or_default();
+    let uses_flutter = pubspec.lines().any(|line| {
+        let code = line.split('#').next().unwrap_or("").trim();
+        code.strip_prefix("sdk:")
+            .is_some_and(|rest| rest.trim().trim_matches(|c| c == '"' || c == '\'') == "flutter")
+    });
+    Some(if uses_flutter { "flutter test" } else { "dart test" })
 }
 
 /// Whether a `build.zig` defines a `test` step, not commented out and not one with another name.

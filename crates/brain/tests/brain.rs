@@ -446,6 +446,39 @@ fn detects_gleam() {
 }
 
 #[test]
+fn detects_dart() {
+    let t = temp("dart");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("pubspec.yaml", "name: app\n"), ("test/app_test.dart", "")], Some("dart test")),
+        (&[("pubspec.yaml", "name: app\n"), ("test/unit/app_test.dart", "")], Some("dart test")),
+        (
+            &[
+                ("pubspec.yaml", "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n"),
+                ("test/widget_test.dart", ""),
+            ],
+            Some("flutter test"),
+        ),
+        (&[("pubspec.yaml", "name: app\n# sdk: flutter\n"), ("test/app_test.dart", "")], Some("dart test")),
+        (&[("pubspec.yaml", "name: app\n")], None),
+        (&[("pubspec.yaml", "name: app\n"), ("test/app.dart", "")], None),
+        (&[("test/app_test.dart", "")], None),
+        (
+            &[("Makefile", "test:\n"), ("pubspec.yaml", "name: app\n"), ("test/app_test.dart", "")],
+            Some("make test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_zig() {
     let t = temp("zig");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
