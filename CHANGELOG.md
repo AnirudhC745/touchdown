@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Finds the tests of Gleam projects: a `gleam.toml` with `_test.gleam` files in `test` runs `gleam test`. Thanks to @Saksham576
 - A slip in an option gets a helpful answer: `--modle` says "Did you mean `--model`?". Thanks to @sar-kaar
 - `touchdown stats` shows the time as hours and minutes, such as `3h 47m`, instead of a long count of seconds. Thanks to @yowanda
+- `touchdown doctor` shows the check that you set with `touchdown check`. Before, it said "none found", or showed the one that Touchdown finds by itself. Thanks to @AnirudhC745
 - `touchdown logout` removes the key also when you write `OpenAI` with capitals. Before, it said "Removed" for any name, even if the key stayed on your computer. Now it says when there was no such key, and which ones are saved. If you used it with capitals or with a slip, please run it again
 - Falls back to `just build` or `just check` when a project has a justfile and no tests. Thanks to @isMeeet
 

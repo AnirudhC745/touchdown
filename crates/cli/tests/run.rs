@@ -219,3 +219,43 @@ fn logout_says_only_what_is_true() {
     let (good, said) = logout("openai");
     assert!(!good && said.contains("cannot be read"), "{said}");
 }
+
+#[test]
+fn doctor_shows_the_check_that_you_set() {
+    let b = Bed::new("doctor-check", vec![]);
+    let set = b.start(&["check", "npm test"]).output().unwrap();
+    assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
+    let out = b.start(&["doctor"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let check_line = text.lines().find(|l| l.contains("check command")).unwrap_or("");
+    assert!(check_line.contains("✓") && check_line.contains("npm test"), "{text}");
+
+    // Also overrides an auto-detected check command in the project.
+    fs::write(b.0.join("app/package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let out = b.start(&["doctor"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let check_line = text.lines().find(|l| l.contains("check command")).unwrap_or("");
+    assert!(check_line.contains("✓") && check_line.contains("npm test"), "{text}");
+}
+
+#[test]
+fn doctor_leaves_no_brain_in_a_fresh_project() {
+    let b = Bed::new("doctor-no-brain", vec![]);
+    let _ = b.start(&["doctor"]).output().unwrap();
+    assert!(!b.0.join("app/.brain").exists());
+}
+
+#[test]
+fn doctor_leaves_nothing_in_the_temporary_folder() {
+    let b = Bed::new("doctor-temp", vec![]);
+    let temp = b.0.join("temp");
+    fs::create_dir(&temp).unwrap();
+    // No check at all is a choice too.
+    assert!(b.start(&["check", ""]).status().unwrap().success());
+    fs::write(b.0.join("app/package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let out = b.start(&["doctor"]).env("TMPDIR", &temp).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("npm test\n") && text.contains("check command none found"), "{text}");
+    let left: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.iter().all(|n| !n.to_string_lossy().starts_with("td-doctor")), "{left:?}");
+}
