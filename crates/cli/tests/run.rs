@@ -183,3 +183,39 @@ fn servers_and_hooks_do_not_outlive_a_kill() {
         }
     }
 }
+
+/// It said "Removed" for any name, also when the key stayed in the file.
+#[test]
+fn logout_says_only_what_is_true() {
+    let b = Bed::new("logout", vec![]);
+    let keys = b.0.join("home/keys.toml");
+    fs::create_dir_all(b.0.join("home")).unwrap();
+    fs::write(&keys, "anthropic = \"made-up-1\"\nopenai = \"made-up-2\"\nMine = \"made-up-3\"\n").unwrap();
+    let logout = |name: &str| {
+        let mut c = b.start(&["logout", name]);
+        c.env_remove("TENSORFACTORY_API_KEY").env_remove("OPENAI_API_KEY");
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
+    };
+    let (good, said) = logout("opnai");
+    assert!(
+        !good && said.contains("no saved key for `opnai`") && said.contains("anthropic, openai"),
+        "{said}"
+    );
+    assert!(!said.contains("made-up"), "{said}");
+    assert!(logout("OpenAI").1.contains("Removed the openai key"));
+    assert!(logout("Mine").0);
+    let left = fs::read_to_string(&keys).unwrap();
+    assert_eq!(left.trim(), "anthropic = \"made-up-1\"");
+    let (good, said) = logout("openai");
+    assert!(!good && said.contains("nothing was removed"), "{said}");
+    // The one that other programs of TensorFactory use too.
+    fs::create_dir_all(b.0.join(".config/tensorfactory")).unwrap();
+    fs::write(b.0.join(".config/tensorfactory/api_key"), "made-up-4").unwrap();
+    let (good, said) = logout("tensorfactory");
+    assert!(!good && said.contains(".config/tensorfactory/api_key is still there"), "{said}");
+    // A file that cannot be read is not the same as no key.
+    fs::write(&keys, "openai = ").unwrap();
+    let (good, said) = logout("openai");
+    assert!(!good && said.contains("cannot be read"), "{said}");
+}
