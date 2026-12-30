@@ -356,11 +356,15 @@ fn haskell_tests(root: &Path) -> Option<&'static str> {
 }
 
 /// Whether a `build.zig` defines a `test` step, not commented out and not one with another name.
+/// Comments and white space are removed first, so a call split over several lines still matches.
 fn zig_test_step(text: &str) -> bool {
-    text.lines().any(|line| {
-        let code = line.split("//").next().unwrap_or("");
-        code.contains("b.step(\"test\",") || code.contains("b.step(\"test\")")
-    })
+    let code: String = text
+        .lines()
+        .filter_map(|line| line.split("//").next())
+        .collect::<String>()
+        .split_whitespace()
+        .collect();
+    code.contains(".step(\"test\",")
 }
 
 fn make_target(root: &Path, target: &str) -> bool {

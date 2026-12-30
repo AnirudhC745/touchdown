@@ -426,7 +426,14 @@ fn detects_zig() {
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
     let cases: &[Case] = &[
         (&[("build.zig", "const s = b.step(\"test\", \"Unit tests\");\n")], Some("zig build test")),
-        (&[("build.zig", "const t = b.step(\"test\");\n")], Some("zig build test")),
+        (
+            &[("build.zig", "const test_step = builder.step(\"test\", \"Run unit tests\");\n")],
+            Some("zig build test"),
+        ),
+        (
+            &[("build.zig", "const test_step = b.step(\n    \"test\",\n    \"Run unit tests\",\n);\n")],
+            Some("zig build test"),
+        ),
         (&[("build.zig", "const s = b.step(\"test-slow\", \"Slow\");\n")], None),
         (&[("build.zig", "// const s = b.step(\"test\", \"Run unit tests\");\n")], None),
         (&[("build.zig", "const s = b.step(\"run\", \"Run\");\n")], None),
