@@ -81,7 +81,10 @@ impl Args {
                 }
                 a.options.push((name, String::new()));
             } else {
-                return Err(format!("There is no option --{name}. See touchdown help."));
+                let all = [WITH_VALUE, FLAGS].concat();
+                let meant =
+                    nearest(&name, &all).map(|o| format!(" Did you mean `--{o}`?")).unwrap_or_default();
+                return Err(format!("There is no option --{name}.{meant} See touchdown help."));
             }
         }
         Ok(a)
@@ -137,6 +140,21 @@ mod tests {
         );
         // Far from everything: a guess would only confuse.
         assert_eq!(["test", "fix", "tests", "documentation", ""].map(near), [None; 5]);
+    }
+
+    #[test]
+    fn a_slip_leads_to_the_option() {
+        let err = |v: &str| Args::parse(vec![v.to_string()]).unwrap_err();
+        assert_eq!(
+            err("--modle=best"),
+            "There is no option --modle. Did you mean `--model`? See touchdown help."
+        );
+        assert_eq!(err("--jsn"), "There is no option --jsn. Did you mean `--json`? See touchdown help.");
+        assert_eq!(err("--hepl"), "There is no option --hepl. Did you mean `--help`? See touchdown help.");
+        // Far from everything, or one letter: no guess.
+        for v in ["--verbose", "-x"] {
+            assert_eq!(err(v), format!("There is no option {v}. See touchdown help."));
+        }
     }
 
     #[test]
