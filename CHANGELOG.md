@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In lists such as `/rewind`, typing `20` no longer finds `Step 120:`
 - The code map finds modules, types, functions and macros in Julia files (`.jl`)
 - Finds the tests of Zig projects: a `test` step in `build.zig` runs `zig build test`
+- `--yes=no` counted as a yes, and so skipped the question about the price of a picture, a video or speech. Options such as `--yes` and `--json` take no value now, and Touchdown says so
 
 ## 0.11.1 - 2026-12-29
 

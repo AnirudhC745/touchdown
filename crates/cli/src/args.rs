@@ -75,6 +75,10 @@ impl Args {
                 let v = value.or_else(|| it.next()).ok_or(format!("--{name} needs a value"))?;
                 a.options.push((name, v));
             } else if FLAGS.contains(&name.as_str()) {
+                // `--yes=no` must not count as a yes.
+                if value.is_some() {
+                    return Err(format!("--{name} takes no value. Write --{name}, or leave it out."));
+                }
                 a.options.push((name, String::new()));
             } else {
                 return Err(format!("There is no option --{name}. See touchdown help."));
@@ -142,5 +146,8 @@ mod tests {
         assert_eq!(a.words, ["run", "fix it", "--odd"]);
         assert_eq!((a.get("model"), a.get("check"), a.has("quiet")), (Some("best"), Some(""), true));
         assert!(s(&["--nope"]).is_err() && s(&["--model"]).is_err());
+        for v in ["--yes=no", "--yes=true", "--yes=", "--json=false"] {
+            assert!(s(&[v]).unwrap_err().contains("takes no value"), "{v}");
+        }
     }
 }
