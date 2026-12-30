@@ -505,6 +505,24 @@ fn detects_composer() {
 }
 
 #[test]
+fn detects_crystal() {
+    let t = temp("crystal");
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&["shard.yml", "spec/nested/a_spec.cr"], Some("crystal spec")),
+        (&["shard.yml", "spec/spec_helper.cr"], None),
+        (&["shard.yml", "spec/a_spec.cr", "Makefile"], Some("make test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), if *f == "Makefile" { "test:\n\tcrystal spec\n" } else { "" }).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
