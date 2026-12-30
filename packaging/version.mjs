@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The version lives in Cargo.toml; Cargo.lock and CHANGELOG.md follow it. This keeps the three together.
 // The plugin for Claude Code gets the new number too, and runs the version before it, which npm has already.
+// The extension for Gemini CLI does the same.
 // The examples in the docs name the newest version as well.
 //
 //   node packaging/version.mjs show            the version in Cargo.toml
@@ -23,6 +24,10 @@ const fail = (m) => {
 const SHAPE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/
 const LOCKED = /(\[\[package\]\]\nname = "touchdown-[a-z]+"\nversion = ")([^"]+)(")/g
 const UNRELEASED = "## Unreleased\n"
+const PLUGIN = "plugins/touchdown-ref"
+const SKILL = "skills/touchdown-ref/SKILL.md"
+const ABOUT = [`${PLUGIN}/.claude-plugin/plugin.json`, "gemini-extension.json"]
+const RUNS = [`${PLUGIN}/hooks/ref.mjs`, `${PLUGIN}/${SKILL}`, SKILL]
 const EXAMPLES = ["docs/guide.md", "docs/ref-in-your-agent.md"]
 const EXAMPLE = /(\brev: v|deepvariance\/touchdown@v)(\d[0-9A-Za-z.-]*)/g
 
@@ -82,13 +87,10 @@ const bump = (which) => {
   write("Cargo.lock", read("Cargo.lock").replace(LOCKED, `$1${version}$3`))
   write("CHANGELOG.md", read("CHANGELOG.md").replace(UNRELEASED, `${UNRELEASED}\n## ${version} - ${today}\n`))
   for (const f of examples(version)) write(f, read(f).replace(EXAMPLE, `$1${version}`))
-  const plugin = "plugins/touchdown-ref"
-  if (version !== current && fs.existsSync(path.join(root, plugin))) {
-    const about = `${plugin}/.claude-plugin/plugin.json`
-    write(about, read(about).replace(/("version": ")[^"]+/, `$1${version}`))
-    for (const name of [`${plugin}/hooks/ref.mjs`, `${plugin}/skills/touchdown-ref/SKILL.md`]) {
-      write(name, read(name).replace(/(@deepvariance\/touchdown@)[0-9A-Za-z.-]+/g, `$1${current}`))
-    }
+  if (version !== current) {
+    const there = (names) => names.filter((f) => fs.existsSync(path.join(root, f)))
+    for (const f of there(ABOUT)) write(f, read(f).replace(/("version": ")[^"]+/, `$1${version}`))
+    for (const f of there(RUNS)) write(f, read(f).replace(/(@deepvariance\/touchdown@)[0-9A-Za-z.-]+/g, `$1${current}`))
   }
   console.log(version)
 }
