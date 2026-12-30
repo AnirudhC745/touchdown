@@ -139,6 +139,11 @@ impl Home {
         found.filter(|k| !k.trim().is_empty()).map(Secret::new)
     }
 
+    /// The providers with a key in our own file. Not the keys.
+    pub fn saved_keys(&self) -> Vec<String> {
+        self.keys().into_keys().collect()
+    }
+
     pub fn save_key(&self, provider: &str, key: Option<&Secret>) -> Result<()> {
         // Never written over when they cannot be read: that would lose every key in it.
         let path = self.path("keys.toml");

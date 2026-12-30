@@ -248,10 +248,27 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
     first_model(home, &id, &c)
 }
 
-pub fn logout(home: &Home, id: &str) -> Res {
-    let ended = if id == "chatgpt" { account::sign_out(home) } else { Ok(true) };
-    home.save_key(id, None)?;
+pub fn logout(home: &Home, name: &str) -> Res {
     let mut c = Config::load(home)?;
+    let saved = home.saved_keys();
+    let has = |id: &str| saved.iter().any(|k| k == id) || c.providers.contains_key(id) || c.web.search == id;
+    // `login` writes names in small letters. In a file that somebody wrote by hand it can be different.
+    let small = name.to_lowercase();
+    let id = if has(name) { name } else { &small };
+    let had = has(id);
+    let ended = if id == "chatgpt" { account::sign_out(home) } else { Ok(true) };
+    // Also without a key, because this says so if the file cannot be read.
+    home.save_key(id, None)?;
+    if !had && id != "chatgpt" {
+        let mut t = format!("There is no saved key for `{}`, so nothing was removed.", clean(name));
+        if !saved.is_empty() {
+            t += &format!(" Saved here: {}.", clean(&saved.join(", ")));
+        }
+        if let Some(w) = still_used(home, id) {
+            t += &format!(" {w}");
+        }
+        return Err(t);
+    }
     c.providers.remove(id);
     if c.web.search == id {
         c.web = Default::default();
@@ -265,10 +282,19 @@ pub fn logout(home: &Home, id: &str) -> Res {
         "chatgpt" => println!("You were not signed in with ChatGPT."),
         _ => println!("Removed the {id} key from this computer."),
     }
-    if let Some((var, _)) = key_from_env(id) {
-        println!("{}", dim(&format!("{var} is still set in your shell and will still be used.")));
+    if let Some(w) = still_used(home, id) {
+        println!("{}", dim(&w));
     }
     ok()
+}
+
+/// A key from another place, which `logout` does not remove.
+fn still_used(home: &Home, id: &str) -> Option<String> {
+    if let Some((var, _)) = key_from_env(id) {
+        return Some(format!("{var} is still set in your shell and will still be used."));
+    }
+    let shared = id == "tensorfactory" && home.key(id, None).is_some();
+    shared.then(|| "The key in ~/.config/tensorfactory/api_key is still there and will still be used.".into())
 }
 
 pub fn doctor(router: &Router, dir: &Path) -> Res {
