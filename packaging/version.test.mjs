@@ -54,6 +54,26 @@ test("the plugin gets the new number and runs the version before", () => {
   assert.equal(p.read(`${at}/hooks/ref.mjs`), 'const PACKAGE = "@deepvariance/touchdown@0.1.0"')
 })
 
+test("the extension for Gemini CLI gets the new number and the same skill", () => {
+  const p = project("0.1.0")
+  p.write("gemini-extension.json", '{ "name": "touchdown-ref", "version": "0.1.0" }')
+  p.write("skills/touchdown-ref/SKILL.md", "npx -y @deepvariance/touchdown@0.0.9 ref")
+  assert.ok(p.run("bump", "minor").ok)
+  assert.equal(p.read("gemini-extension.json"), '{ "name": "touchdown-ref", "version": "0.2.0" }')
+  assert.equal(p.read("skills/touchdown-ref/SKILL.md"), "npx -y @deepvariance/touchdown@0.1.0 ref")
+})
+
+test("Gemini CLI finds the extension, and both skills are the same", () => {
+  const root = path.dirname(path.dirname(script))
+  const read = (name) => fs.readFileSync(path.join(root, name), "utf8")
+  const about = JSON.parse(read("gemini-extension.json"))
+  // Gemini CLI refuses other names.
+  assert.match(about.name, /^[a-zA-Z0-9-]+$/)
+  assert.equal(about.version, JSON.parse(read("plugins/touchdown-ref/.claude-plugin/plugin.json")).version)
+  const skill = "skills/touchdown-ref/SKILL.md"
+  assert.equal(read(skill), read(`plugins/touchdown-ref/${skill}`), "Change both copies of the skill")
+})
+
 test("the examples in the docs follow", () => {
   const p = project("0.1.0")
   const at = "docs/ref-in-your-agent.md"

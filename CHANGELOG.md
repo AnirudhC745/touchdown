@@ -6,11 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - Blender, HyperFrames and video editing are ready to connect. Type `/apps`, or `touchdown apps` in a terminal, choose one, see what it sets up and what it may do, and agree once. It works in the same conversation, and the same place removes it. Touchdown does not install programs: if one is missing, it says which. Blender, its server and HyperFrames are other people's projects, and we are not partners. See [Blender, HyperFrames and video editing](docs/extending.md#blender-hyperframes-and-video-editing)
 - Skills in `~/.config/touchdown/skills` can run the programs they bring. The sandbox and the fixed rules refused them, because your keys are in the folder above. The keys stay closed, and so do `.env` files in a skill. This works where there is a sandbox
+
+## 0.11.2 - 2026-12-30
+
+**Please update.** On Linux, and on macOS where `.git`, `.brain`, `.mcp.json` or `.touchdown` is a link, a command in the sandbox could put its own version of them into your project. This is in all earlier versions.
+
+- After each command in the sandbox, Touchdown looks whether `.git`, `.brain`, `.mcp.json` or `.touchdown` appeared in your project or, if it is a link, was replaced. It puts a link back, moves a `.git` that could start programs into a folder called `moved-by-touchdown-…`, deletes nothing, and tells you. On macOS the sandbox already refuses such changes, now also for links. See [What protects you](docs/security.md#what-protects-you)
 - The code map finds types, classes and functions with type signatures in Haskell files (`.hs`). Thanks to @SuNeK9
 - In lists such as `/rewind`, typing `20` no longer finds `Step 120:`. Thanks to @SuNeK9
 - The code map finds modules, types, functions and macros in Julia files (`.jl`). Thanks to @jay23606
 - Finds the tests of Zig projects: a `test` step in `build.zig` runs `zig build test`. Thanks to @jay23606
 - With one result, a step says "1 match in 1 file", "1 file" or "1 line" now, not "1 matches in 1 files". Thanks to @sar-kaar
+- Gemini CLI can install the ref as an extension: `gemini extensions install https://github.com/deepvariance/touchdown`. See [the ref in your agent](docs/ref-in-your-agent.md#cursor-opencode-and-gemini-cli)
 - `--yes=no` counted as a yes, and so skipped the question about the price of a picture, a video or speech. Options such as `--yes` and `--json` take no value now, and Touchdown says so
 
 ## 0.11.1 - 2026-12-29

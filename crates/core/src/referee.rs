@@ -351,7 +351,7 @@ impl Game {
             builds: false,
             undo: None,
             media: false,
-            hooks: Hooks { list: vec![], session: String::new().into(), root: root.into() },
+            hooks: Hooks { list: vec![], root: root.into(), ..Hooks::default() },
             rules: self.rules.clone(),
             // The answer to "without a sandbox?" belongs to the user's folder, also in a copy.
             base: self.root.clone(),

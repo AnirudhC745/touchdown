@@ -10,6 +10,7 @@ pub mod config;
 pub mod connect;
 pub mod diff;
 mod edit;
+mod entries;
 pub mod fetch;
 pub mod git;
 pub mod hooks;
