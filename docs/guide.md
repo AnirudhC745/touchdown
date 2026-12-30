@@ -168,6 +168,8 @@ Everything else that a command leaves in the background is stopped when the comm
 
 Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can take back the chat, the files, or both, and your message returns to the input line to change it. Files that you edited yourself since then are left alone.
 
+Type to filter the list. A number matches from its first digit. For example, `52` finds `Step 520:`, while `20` skips it and finds `Step 20:`.
+
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
 `F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself.

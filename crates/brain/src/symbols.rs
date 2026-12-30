@@ -97,6 +97,11 @@ const RULES: &[Rules] = &[
         extensions: &["hs"],
         pattern: r"^(?:data|newtype|type|class(?:\s+[^=-]+=>)?)\s+([A-Z][\w']*)|^([a-z_][\w']*)\s*::",
     },
+    Rules {
+        name: "Julia",
+        extensions: &["jl"],
+        pattern: r"^\s*(?:bare)?module\s+([A-Za-z_]\w*)|^\s*abstract\s+type\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*(?:mutable\s+)?struct\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*function\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*!?)(?:[\s({]|$)|^\s*macro\s+([A-Za-z_]\w*!?)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -578,6 +583,36 @@ go' :: Row -> Int
 go' = first
 "#;
         assert_eq!(names("Row.hs", text), ["Row", "Label", "Packed", "Keyed", "go'"]);
+    }
+
+    #[test]
+    fn julia() {
+        let text = r#"
+module Shop
+
+abstract type Item end
+mutable struct Cart
+    items::Vector{Item}
+end
+
+function add!(cart::Cart, item)
+    push!(cart.items, item)
+end
+
+macro priced(x)
+    x
+end
+
+end
+"#;
+        assert_eq!(language(Path::new("shop.jl")), Some("Julia"));
+        assert_eq!(names("shop.jl", text), ["Shop", "Item", "Cart", "add!", "priced"]);
+
+        let text = "function Base.show(io, x)\n# function hidden()\n  struct Point end\narea(r) = 3r\n  function Mod.go!(x)\n";
+        assert_eq!(names("a.jl", text), ["show", "Point", "go!"]);
+
+        let text = "function Base.:+(a, b)\nfunction Base.:(==)(a, b)\n@kwdef struct Opt\nBase.@kwdef mutable struct Config\n@inline function fast(x)\n";
+        assert_eq!(names("a.jl", text), ["Opt", "Config", "fast"]);
     }
 
     #[test]

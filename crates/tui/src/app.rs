@@ -161,7 +161,14 @@ impl Picker {
         let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(String::from).collect();
         let has = |t: &str| {
             let t = t.to_lowercase();
-            words.iter().all(|w| t.contains(w))
+            words.iter().all(|w| {
+                let Some(first) = w.chars().next().filter(char::is_ascii_digit) else {
+                    return t.contains(w);
+                };
+                // Check each possible start because the two matches for 1.1 in 11.1.1 overlap.
+                t.match_indices(first)
+                    .any(|(i, _)| !t[..i].ends_with(|c: char| c.is_ascii_digit()) && t[i..].starts_with(w))
+            })
         };
         // These have ids that are not on the screen, so nobody can mean them.
         let hidden = matches!(self.what, Pick::Point | Pick::Session | Pick::Back(..));
@@ -5405,6 +5412,42 @@ for line in sys.stdin:
         let words: Vec<&str> = list.split_whitespace().collect();
         assert_eq!(words, ["a.txt", "+2", "-1", "b.txt", "+2", "p.png"]);
         assert!(s.contains("changed") && s.contains("p.png"), "{s}");
+    }
+
+    #[test]
+    fn a_number_in_a_filter_starts_at_the_first_digit() {
+        let steps = ["Step 20:", "Step 120:", "Step 220:", "Step 520:", "Step 120: see step 20:"];
+        let mut p = Picker {
+            what: Pick::Point,
+            all: steps.map(|s| (String::new(), s.to_string())).into(),
+            filter: "Step 20:".into(),
+            at: 0,
+        };
+        assert_eq!(p.shown(), [&p.all[0], &p.all[4]]);
+        p.filter = "20".into();
+        assert_eq!(p.shown(), [&p.all[0], &p.all[4]]);
+        p.filter = "52".into();
+        assert_eq!(p.shown(), [&p.all[3]]);
+    }
+
+    #[test]
+    fn a_model_filter_finds_parts_of_names_and_numbers_after_punctuation() {
+        let names = ["claude-sonnet", "gpt-4", "gpt-14", "1.5", "11.1.1"];
+        let mut p = Picker {
+            what: Pick::Model,
+            all: names.map(|s| (s.to_string(), String::new())).into(),
+            filter: "son".into(),
+            at: 0,
+        };
+        assert_eq!(p.shown(), [&p.all[0]]);
+        p.filter = "4".into();
+        assert_eq!(p.shown(), [&p.all[1]]);
+        p.filter = "5".into();
+        assert_eq!(p.shown(), [&p.all[3]]);
+        p.filter = "1.5".into();
+        assert_eq!(p.shown(), [&p.all[3]]);
+        p.filter = "1.1".into();
+        assert_eq!(p.shown(), [&p.all[4]]);
     }
 
     #[test]
