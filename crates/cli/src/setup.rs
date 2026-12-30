@@ -340,10 +340,29 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
     }
     line(project_root(dir).map(|r| r.display().to_string()), "project", false);
     if let Ok(r) = project_root(dir) {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // Made new, or not used: in a temporary folder for everybody, one that is there already could belong
+        // to somebody else and hold a link to a file of ours.
+        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let scratch = std::env::temp_dir().join(format!("td-doctor-{}-{now}", std::process::id()));
+        let check = match std::fs::create_dir(&scratch) {
+            Ok(()) => {
+                let scratch = TempDir(scratch);
+                touchdown_brain::Brain::visit(&r, &router.home().0, &scratch.0)
+                    .map(|b| touchdown_core::agent::check_of(&b, &r))
+            }
+            Err(e) => Err(e),
+        };
+        let check = check.unwrap_or_else(|_| {
+            touchdown_brain::check_command(&r).or_else(|| touchdown_brain::build_command(&r))
+        });
         line(
-            touchdown_brain::check_command(&r)
-                .or_else(|| touchdown_brain::build_command(&r))
-                .ok_or("none found; set one with touchdown check \"npm test\"".into()),
+            check.ok_or("none found; set one with touchdown check \"npm test\"".into()),
             "check command",
             false,
         );
