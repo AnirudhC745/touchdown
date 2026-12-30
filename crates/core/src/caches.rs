@@ -54,7 +54,14 @@ const VARIABLES: &[(&str, &str)] = &[
     ("HOMEBREW_CACHE", "Homebrew"),
     ("DENO_DIR", "deno"),
     ("GOLANGCI_LINT_CACHE", "golangci-lint"),
+    // Also its browser. It takes `~/.cache/hyperframes` otherwise, whatever `XDG_CACHE_HOME` says.
+    ("HYPERFRAMES_CACHE_DIR", "hyperframes"),
+    // Its settings. The user's hold their sign-in, which is closed, and it stops at a file that it cannot read.
+    ("HYPERFRAMES_CONFIG_DIR", SETTINGS),
 ];
+const SETTINGS: &str = "hyperframes-settings";
+/// Where HyperFrames keeps the sign-in to HeyGen, in its settings folder.
+const SIGN_IN: &[&str] = &["credentials", "dev/credentials"];
 
 /// The sandbox's own folder. Nothing outside the sandbox looks for programs here.
 fn own() -> PathBuf {
@@ -67,6 +74,26 @@ fn users() -> PathBuf {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute() && !p.starts_with(own()))
         .unwrap_or_else(|| user_home().join(".cache"))
+}
+
+/// HyperFrames' settings folder of the user, also where they moved it to.
+fn users_hyperframes() -> PathBuf {
+    std::env::var_os("HYPERFRAMES_CONFIG_DIR")
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::path::absolute(p).ok())
+        .filter(|p| !p.starts_with(own()))
+        .unwrap_or_else(|| user_home().join(".hyperframes"))
+}
+
+/// The user's sign-in to HeyGen. It can spend money.
+pub(crate) fn sign_in() -> Vec<PathBuf> {
+    SIGN_IN.iter().map(|f| users_hyperframes().join(f)).collect()
+}
+
+/// The same files in our folder stay empty, which counts as not signed in. A sign-in from the sandbox would be
+/// open to every command there.
+pub(crate) fn no_sign_in() -> Vec<PathBuf> {
+    SIGN_IN.iter().map(|f| own().join(SETTINGS).join(f)).collect()
 }
 
 /// The folders outside the project that a command may write to.
@@ -95,6 +122,32 @@ pub(crate) fn prepare(write: &[PathBuf]) {
     for name in SHOWN {
         let (there, here) = (users().join(name), own.join(name));
         if there.is_dir() {
+            let _ = std::os::unix::fs::symlink(there, here);
+        } else if here.is_symlink() {
+            let _ = std::fs::remove_file(here);
+        }
+    }
+    prepare_hyperframes(&own.join(SETTINGS));
+}
+
+fn prepare_hyperframes(at: &Path) {
+    // A command could have put a link here, which must not make anything where it leads.
+    let folder = |p: &Path| {
+        let _ = std::fs::create_dir(p);
+        p.symlink_metadata().is_ok_and(|m| m.is_dir())
+    };
+    if !folder(at) || !folder(&at.join("dev")) {
+        return;
+    }
+    for f in SIGN_IN {
+        // Follows no link, and changes nothing that is there.
+        let _ = std::fs::OpenOptions::new().write(true).create_new(true).open(at.join(f));
+    }
+    // What the user told it to remember for all videos.
+    #[cfg(unix)]
+    {
+        let (there, here) = (users_hyperframes().join("memory.json"), at.join("memory.json"));
+        if there.is_file() {
             let _ = std::os::unix::fs::symlink(there, here);
         } else if here.is_symlink() {
             let _ = std::fs::remove_file(here);

@@ -191,10 +191,7 @@ pub fn fetch(home: &Home, text: &str, names: &[String], cancel: &Cancel) -> Resu
     let (base, temp, from) = if Path::new(&s.from).is_absolute() {
         (PathBuf::from(&s.from), None, s.from.clone())
     } else {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = home.path("skills").join(format!(".new-{}-{n}", std::process::id()));
-        fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+        let temp = waiting(home)?;
         let repo = s.from.trim_end_matches(".git");
         let from = if s.path.is_empty() { repo.to_string() } else { format!("{repo} ({})", s.path) };
         // The folder's name is the skill's name if it does not say one itself.
@@ -203,7 +200,7 @@ pub fn fetch(home: &Home, text: &str, names: &[String], cancel: &Cancel) -> Resu
     };
     let mut found = Found { from, skills: vec![], exact: false, temp };
     if let Some(temp) = &found.temp {
-        clone(&s, temp, &base, cancel)?;
+        clone(&s, temp, &base, &[], cancel)?;
         no_links(&base);
     }
     let mut start = base.join(&s.path);
@@ -239,9 +236,72 @@ pub fn fetch(home: &Home, text: &str, names: &[String], cancel: &Cancel) -> Resu
     Ok(found)
 }
 
-fn clone(s: &Source, temp: &Path, to: &Path, cancel: &Cancel) -> Result<()> {
+/// A new folder for what waits for the user's yes.
+fn waiting(home: &Home) -> Result<PathBuf> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temp = home.path("skills").join(format!(".new-{}-{n}", std::process::id()));
+    fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    Ok(temp)
+}
+
+/// Skills from the folder `skills` of a project, at exactly this commit. Only their files are downloaded,
+/// because the rest of a project can be large.
+pub(crate) fn pinned(
+    home: &Home,
+    from: &str,
+    tag: &str,
+    commit: &str,
+    names: &[&str],
+    cancel: &Cancel,
+) -> Result<Found> {
+    let temp = waiting(home)?;
+    let mut found = Found { from: from.into(), skills: vec![], exact: true, temp: Some(temp.clone()) };
+    let to = temp.join("project");
+    let s = Source { from: from.into(), branch: Some(tag.into()), ..Source::default() };
+    clone(&s, &temp, &to, &["--filter=blob:none", "--no-checkout"], cancel)?;
+    let git = |args: &[&str]| -> Result<String> {
+        let mut c = git::command(&to);
+        c.args(args).env("GIT_LFS_SKIP_SMUDGE", "1");
+        let o = shell::run(c, None, Duration::from_secs(120), cancel, &mut |_| {})
+            .map_err(|e| format!("git: {e}"))?;
+        match o.code {
+            Some(0) => Ok(o.text.trim().into()),
+            None if o.timed_out => Err(format!("{from} did not answer in two minutes.")),
+            None => Err("Stopped by the user.".into()),
+            Some(_) => Err(shell::plain(o.text.trim())),
+        }
+    };
+    let now = git(&["rev-parse", "HEAD"])?;
+    if now != commit {
+        return Err(format!(
+            "Nothing was set up: {tag} of {from} is not the version that Touchdown knows. It is {now} and should be {commit}."
+        ));
+    }
+    let folders: Vec<String> = names.iter().map(|n| format!("skills/{n}")).collect();
+    git(&[&["checkout", "-q", commit, "--"], &folders.iter().map(String::as_str).collect::<Vec<_>>()[..]]
+        .concat())?;
+    no_links(&to);
+    for n in names {
+        let k = Skill::read(&to.join("skills").join(n)).filter(|k| k.name == *n);
+        found.skills.push(k.ok_or_else(|| format!("There is no skill `{n}` in {from}."))?);
+    }
+    Ok(found)
+}
+
+/// A skill that comes with Touchdown.
+pub(crate) fn written(home: &Home, name: &str, text: &str) -> Result<Found> {
+    let temp = waiting(home)?;
+    let mut found = Found { from: "Touchdown".into(), skills: vec![], exact: true, temp: Some(temp.clone()) };
+    let to = temp.join(name);
+    fs::create_dir_all(&to).and_then(|_| fs::write(to.join("SKILL.md"), text)).map_err(|e| e.to_string())?;
+    found.skills.extend(Skill::read(&to));
+    Ok(found)
+}
+
+fn clone(s: &Source, temp: &Path, to: &Path, more: &[&str], cancel: &Cancel) -> Result<()> {
     let mut c = git::command(temp);
-    c.args(["clone", "-q", "--depth", "1", "--no-tags"]).env("GIT_LFS_SKIP_SMUDGE", "1");
+    c.args(["clone", "-q", "--depth", "1", "--no-tags"]).args(more).env("GIT_LFS_SKIP_SMUDGE", "1");
     if let Some(b) = &s.branch {
         c.args(["--branch", b]);
     }

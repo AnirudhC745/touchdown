@@ -24,7 +24,7 @@
 | `Ctrl+Z` | go back to the shell; `fg` returns |
 | `@file` | add a file or picture |
 | `Ctrl+V` | add a picture from the clipboard, such as a screenshot. Paste text as usual |
-| `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/copy` for the last answer, `/skills` and `/help` |
+| `/` | list the commands, such as `/model`, `/login`, `/diff`, `/undo`, `/copy` for the last answer, `/skills`, `/apps` and `/help` |
 | Mouse wheel, `Page Up`, `Page Down` | scroll |
 | Drag with the mouse | copy text |
 | `Ctrl+D` | leave, when nothing is typed |
@@ -205,7 +205,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -347,7 +347,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 2, persist-credentials: false }
       - run: npm ci                          # what your tests need
-      - uses: deepvariance/touchdown@v0.11.2
+      - uses: deepvariance/touchdown@v0.12.0
         with:
           check: npm test                    # may be left out
 ```

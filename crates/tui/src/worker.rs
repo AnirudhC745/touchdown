@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
+use touchdown_core::apps::{App, Places};
 use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort, Old};
 use touchdown_core::connect::{self, Connected, Login};
 use touchdown_core::fetch::Found;
@@ -61,6 +62,8 @@ pub enum Msg {
     Pasted(Result<String, String>),
     /// Skills behind a link, to choose from.
     Found(Result<Found, String>),
+    /// A ready-made connection was set up or removed, and the agent that was made anew for it.
+    App(Result<String, String>, Option<Box<Ready>>),
     /// Whether the user turned on what the project brings.
     Trusted(Result<bool, String>),
     Failed(String),
@@ -101,6 +104,8 @@ pub enum Job {
     Rewind(String, bool),
     Resume(String),
     Login(Login),
+    /// Asks, then sets up a ready-made connection, or with `true` removes it.
+    App(&'static App, bool),
 }
 
 pub struct Link(pub mpsc::Sender<Msg>);
@@ -212,9 +217,36 @@ fn switch(agent: &mut Agent, next: &Next, tx: &mpsc::Sender<Msg>) {
     }
 }
 
+/// Shows what a connection does and asks. `None` if the answer was no.
+fn arrange(
+    router: &Router,
+    agent: &Agent,
+    app: &App,
+    remove: bool,
+    cancel: &Cancel,
+    ui: &dyn Ui,
+    places: &Places,
+) -> Result<Option<String>, String> {
+    let home = router.home();
+    let q = match remove {
+        true => app.farewell(home)?,
+        false => app.offer(home, places, router.tensorfactory().key.is_some())?,
+    };
+    // Inside the app its own commands do the same.
+    let q = Question { detail: q.detail.replace("`touchdown login", "`/login"), ..q };
+    if ui.ask(&q) != Answer::Yes {
+        return Ok(None);
+    }
+    match remove {
+        true => app.remove(home).map(Some),
+        false => app.add(home, places, agent.root(), cancel).map(Some),
+    }
+}
+
 pub fn spawn(
     router: Arc<Router>,
     o: Options,
+    places: Places,
     cancel: Cancel,
     next: Next,
     tx: mpsc::Sender<Msg>,
@@ -228,6 +260,36 @@ pub fn spawn(
             Err(e) => {
                 let _ = tx.send(Msg::Failed(e));
                 return;
+            }
+        };
+        // The agent starts again around the same conversation. What the user did not trust stays off.
+        let anew = |agent: &mut Agent| -> Option<Box<Ready>> {
+            if !save {
+                return None;
+            }
+            let o = Options {
+                mode: *agent.tools.mode.read().unwrap(),
+                check: check.clone(),
+                resume: Some(agent.session_id().into()),
+                save,
+                brief,
+                programs: agent.tools.programs.clone(),
+                ..Options::new(&dir)
+            };
+            agent.let_go();
+            match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
+                Ok(mut new) => {
+                    new.choice = agent.choice.clone();
+                    new.inbox = agent.inbox.clone();
+                    new.usage = agent.usage;
+                    *agent = new;
+                    // Without the history, because it is on the screen already.
+                    Some(Box::new(Ready { history: vec![], earlier: vec![], ..ready(agent) }))
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Say(Err(e)));
+                    None
+                }
             }
         };
         // Taken before the first message, so that no other turn looks at them.
@@ -289,38 +351,23 @@ pub fn spawn(
                         if l.id == "tensorfactory" && connect::is_other(&agent.choice) {
                             agent.choice = "auto".into();
                         }
-                        // The tools on offer and the secrets to hide depend on the keys, so the agent
-                        // starts again around the same conversation. What the user did not trust stays off.
-                        let o = Options {
-                            mode: *agent.tools.mode.read().unwrap(),
-                            check: check.clone(),
-                            resume: Some(agent.session_id().into()),
-                            save,
-                            brief,
-                            programs: agent.tools.programs.clone(),
-                            ..Options::new(&dir)
-                        };
-                        if save {
-                            agent.let_go();
-                            match Agent::new(router.clone(), link.clone(), cancel.clone(), o) {
-                                Ok(mut new) => {
-                                    new.choice = agent.choice.clone();
-                                    new.inbox = agent.inbox.clone();
-                                    new.usage = agent.usage;
-                                    agent = new;
-                                    // Without the history, because it is on the screen already.
-                                    fresh = Some(Box::new(Ready {
-                                        history: vec![],
-                                        earlier: vec![],
-                                        ..ready(&mut agent)
-                                    }));
-                                }
-                                Err(e) => drop(tx.send(Msg::Say(Err(e)))),
-                            }
-                        }
+                        // The tools on offer and the secrets to hide depend on the keys.
+                        fresh = anew(&mut agent);
                         let _ = tx.send(Msg::Agent(Event::Status(agent.status())));
                     }
                     Msg::Connected(l.id, r, fresh)
+                }
+                Job::App(app, remove) => {
+                    let r = arrange(&router, &agent, app, remove, &cancel, &*link, &places);
+                    let mut fresh = None;
+                    if matches!(r, Ok(Some(_))) {
+                        agent.tools.refresh_skills();
+                        // Tool servers start with the agent.
+                        if app.server().is_some() {
+                            fresh = anew(&mut agent);
+                        }
+                    }
+                    Msg::App(r.map(|t| t.unwrap_or("Nothing was changed.".into())), fresh)
                 }
                 Job::Check => {
                     let ok = agent.tools.run_check().is_some_and(|c| c.ok);

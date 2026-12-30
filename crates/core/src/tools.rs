@@ -108,6 +108,8 @@ pub struct Tools {
     /// Tests that failed twice in this turn, so a third look is a waste of time.
     pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
+    /// The user knows that the notes about connections cannot be read.
+    told: AtomicBool,
     pub hooks: Hooks,
     /// Changes to the entries that the sandbox protects, which the model has not heard of yet.
     pub(crate) entry_news: Mutex<Vec<String>>,
@@ -470,6 +472,7 @@ impl Tools {
             runs: Mutex::new(runs),
             confirmed: Default::default(),
             refused: Default::default(),
+            told: Default::default(),
             hooks: s.hooks,
             entry_news: Default::default(),
             rules: s.rules,
@@ -1338,8 +1341,15 @@ impl Tools {
         }
         let mut verdict = safety::classify(line, &self.root);
         let boxed = self.boxed;
-        if verdict == Verdict::Allow && truthy(a, "network") {
-            verdict = Verdict::Check { why: "this uses the internet".into(), network: true };
+        // Only the model says that this one needs the internet.
+        let asked_net =
+            truthy(a, "network") && matches!(verdict, Verdict::Allow | Verdict::Check { network: false, .. });
+        if asked_net {
+            let why = match &verdict {
+                Verdict::Check { why, .. } => format!("{why}; this uses the internet"),
+                _ => "this uses the internet".into(),
+            };
+            verdict = Verdict::Check { why, network: true };
         }
         if verdict == Verdict::Allow && !boxed {
             verdict =
@@ -1360,10 +1370,10 @@ impl Tools {
             return Err(format!("The user's rule `{r}` blocks this command. Do not work around it."));
         }
         // A rule never covers internet access, or leaving the sandbox, that only the model asked for.
-        let asked_net = truthy(a, "network") && safety::classify(line, &self.root) == Verdict::Allow;
         let ruled = rule == Decision::Allow && !asked_net && !outside;
         // Exactly this command: `curl` to one address says nothing about another.
-        let key = line.trim().to_string();
+        // Nor does a yes without the internet cover the same command with it.
+        let key = line.trim().to_string() + if asked_net { "\n(with internet)" } else { "" };
         let git = safety::only_git(line);
         let how = match verdict {
             Verdict::Deny(why) => return Err(format!("This command is never allowed: {why}.")),
@@ -1591,6 +1601,16 @@ impl Tools {
             }
         }
         cmd.envs(QUIET).envs([("CI", "1"), ("PYTHONDONTWRITEBYTECODE", "1")]);
+        match crate::apps::variables(self.router.home(), how.boxed, |k| std::env::var_os(k).is_some()) {
+            Ok(v) => drop(cmd.envs(v)),
+            Err(e) if !self.told.swap(true, Ordering::Relaxed) => self.ui.event(Event::Notice(format!(
+                "If you set up HyperFrames with /apps, it is not held at its version now. {e}"
+            ))),
+            Err(_) => {}
+        }
+        if how.boxed {
+            crate::apps::own_npx(self.router.home(), &mut cmd);
+        }
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }

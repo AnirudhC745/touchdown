@@ -85,6 +85,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("Gemfile") && has("Rakefile") && any_file(&root.join("test"), 8, |n, _| ruby_test(n)) {
         return Some("bundle exec rake test".into());
     }
+    if has("shard.yml") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.cr")) {
+        return Some("crystal spec".into());
+    }
     // A `test` script of composer.json knows the project's own options. It needs the packages installed. A broken
     // file counts as no script, so that Pest and PHPUnit are still found below.
     if has("composer.json") && has("vendor/autoload.php") {

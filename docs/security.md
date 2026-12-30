@@ -20,10 +20,10 @@
 - A command the second model allows can use the internet, and it can read your project. A model can be wrong.
 - Reading files outside your secret folders is possible from inside the sandbox.
 - A command that you type yourself after `!` runs **outside** the sandbox too, with your keys, like one in your own terminal. Neither the agent, a project nor a pasted text can start one. The model sees its output, and only secrets that Touchdown knows or recognizes are hidden in it.
-- Tool servers (MCP) and your own hooks run outside the sandbox. A project's hooks run inside it, and only after you accept them. A tool that its server calls "read only" is reviewed like any other.
+- Tool servers (MCP) and your own hooks run outside the sandbox. The one that `/apps` sets up for Blender lets the agent run code in Blender, which can do anything that you can. A project's hooks run inside it, and only after you accept them. A tool that its server calls "read only" is reviewed like any other.
 - A command that your own `allow` rule covers runs without asking you.
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
-- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Touchdown asks before it adds one, but cannot judge whether it is a good one.
+- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Commands in the sandbox can read all files in `~/.config/touchdown/skills`, but not `.env` files, and cannot change them. So keep no keys there. Touchdown asks before it adds one, but cannot judge whether it is a good one.
 - Undo does not cover files that git ignores, such as a local database, a project inside the project, folders such as `node_modules`, `dist` and `build`, or anything outside the project.
 - Git itself can run your project's hooks, for example those of husky, when the agent commits. They run in the sandbox, but with access to `.git`.
 - Keys in `~/.npmrc` can be read inside the sandbox, because npm needs that file.
@@ -34,7 +34,7 @@ Use *Ask* mode or a separate user account for projects you do not trust.
 
 ## Package caches
 
-Package managers keep what they download, and run it again later. A command in the sandbox can read your caches, but it keeps its own downloads in `~/.cache/touchdown/box`. This covers npm, uv, pip, Homebrew, Deno and tools that follow `XDG_CACHE_HOME`. A cache folder that you set for your own terminal does not count there. Nothing changes outside the sandbox.
+Package managers keep what they download, and run it again later. A command in the sandbox can read your caches, but it keeps its own downloads in `~/.cache/touchdown/box`. This covers npm, uv, pip, Homebrew, Deno, HyperFrames and tools that follow `XDG_CACHE_HOME`. A cache folder that you set for your own terminal does not count there. Nothing changes outside the sandbox.
 
 - **The first time, a package is downloaded again**, although you may have it already. This needs the internet, so an install that found everything in your own cache before can ask for it once.
 - **It takes space**, up to as much as your own caches if the agent installs the same packages. `du -sh ~/.cache/touchdown/box` shows how much. You can delete the folder whenever no agent is working: `rm -rf ~/.cache/touchdown/box`. Your own caches stay as they are.

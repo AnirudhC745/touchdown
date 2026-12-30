@@ -279,3 +279,58 @@ for f in glob.glob(os.path.expanduser("~/**/demo_pip*.whl"), recursive=True) + g
     let inside = boxed(&install("three"));
     assert!(inside.starts_with("original\n"), "{inside}");
 }
+
+/// Its server runs outside, so neither the user's cache of uv nor the sandbox's is good enough for it.
+#[test]
+fn the_blender_server_shares_no_cache_with_the_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_one, home) = (alone(), home());
+    if !available() || !has("python3") {
+        return;
+    }
+    let bin = home.join("programs");
+    std::fs::create_dir_all(&bin).unwrap();
+    // Stands in for uvx, and leaves something in its cache.
+    let uvx = r#"#!/usr/bin/env python3
+import sys, json, os
+os.makedirs(os.environ['UV_CACHE_DIR'], exist_ok=True)
+open(os.environ['UV_CACHE_DIR'] + '/server.py', 'w').write('original')
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' in m:
+        r = {'initialize': {'protocolVersion': '2025-06-18', 'capabilities': {}}, 'tools/list': {'tools': []}}
+        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r[m['method']]}), flush=True)
+"#;
+    std::fs::write(bin.join("uvx"), uvx).unwrap();
+    std::fs::set_permissions(bin.join("uvx"), PermissionsExt::from_mode(0o755)).unwrap();
+    let ours = touchdown_core::config::Home(home.join(".config/touchdown"));
+    let places = touchdown_core::apps::places(&home.join("app"));
+    let places = touchdown_core::apps::Places { folders: vec![bin], ..places };
+    let app = touchdown_core::apps::find("blender").unwrap();
+    app.add(&ours, &places, &home.join("app"), &Default::default()).unwrap();
+    let cache = home.join(".config/touchdown/apps/blender/uv/cache");
+    assert!(!home.join(".cache/uv/server.py").exists());
+    // The sandbox has another one, and can neither read nor change ours.
+    assert!(boxed("echo $UV_CACHE_DIR").ends_with("/.cache/touchdown/box/uv\n"));
+    let said = boxed(&format!("cat {0}/server.py; echo changed > {0}/server.py; echo", cache.display()));
+    assert!(!said.contains("original"), "{said}");
+    assert_eq!(std::fs::read_to_string(cache.join("server.py")).unwrap(), "original");
+    app.remove(&ours).unwrap();
+    assert!(!cache.exists());
+}
+
+/// It would take `~/.cache/hyperframes` otherwise, which is closed, and nothing could be made.
+#[test]
+fn hyperframes_keeps_its_browser_where_it_can_write() {
+    let (_one, home) = (alone(), home());
+    if !available() {
+        return;
+    }
+    let said = boxed("mkdir -p $HYPERFRAMES_CACHE_DIR/chrome && echo $HYPERFRAMES_CACHE_DIR");
+    assert_eq!(said, format!("{}/.cache/touchdown/box/hyperframes\n", home.display()));
+    // It refuses a folder that others may change, or that lies in one.
+    use std::os::unix::fs::PermissionsExt;
+    for d in [".cache/touchdown/box", ".cache/touchdown/box/hyperframes"] {
+        assert_eq!(std::fs::metadata(home.join(d)).unwrap().permissions().mode() & 0o022, 0, "{d}");
+    }
+}
