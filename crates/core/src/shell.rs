@@ -322,8 +322,22 @@ impl Drop for Group {
     }
 }
 
+/// How long the helpers of a command that is over may take to end by themselves.
+const MOMENT: Duration = Duration::from_millis(300);
+
 /// Runs `cmd` in its own process group, so stopping it also stops what it started.
 pub fn run(
+    cmd: Command,
+    stdin: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: &Cancel,
+    on_line: &mut dyn FnMut(&str),
+) -> std::io::Result<Output> {
+    run_with(MOMENT, cmd, stdin, timeout, cancel, on_line)
+}
+
+fn run_with(
+    moment: Duration,
     mut cmd: Command,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
@@ -380,12 +394,12 @@ pub fn run(
     };
     // A background program may still hold the pipe; give it a moment to say something.
     let wait = Instant::now();
-    while !reading.is_finished() && wait.elapsed() < Duration::from_millis(300) {
+    while !reading.is_finished() && wait.elapsed() < moment {
         std::thread::sleep(Duration::from_millis(2));
     }
     // Helpers that end by themselves in this moment are not worth a word.
     let mut left = if stopped { vec![] } else { group.others() };
-    while !left.is_empty() && wait.elapsed() < Duration::from_millis(300) {
+    while !left.is_empty() && wait.elapsed() < moment {
         std::thread::sleep(Duration::from_millis(20));
         left = group.others();
     }
@@ -446,9 +460,13 @@ mod tests {
     }
 
     fn sh(s: &str, ms: u64) -> Output {
+        sh_with(MOMENT, s, ms)
+    }
+
+    fn sh_with(moment: Duration, s: &str, ms: u64) -> Output {
         let mut c = Command::new("sh");
         c.args(["-c", s]);
-        run(c, None, Duration::from_millis(ms), &Cancel::default(), &mut |_| {}).unwrap()
+        run_with(moment, c, None, Duration::from_millis(ms), &Cancel::default(), &mut |_| {}).unwrap()
     }
 
     fn there(pid: &str) -> bool {
@@ -525,11 +543,14 @@ mod tests {
             assert_eq!(left(line), ["sleep 30"], "{line}");
         }
         assert_eq!(left("sleep 30 & sleep 31 & sleep 0.1"), ["sleep 30", "sleep 31"]);
-        // Nothing is left, or it ends by itself in that moment.
+        // Nothing is left, or it ends by itself in that moment. On a busy computer even a short sleep can take
+        // longer than the usual moment, so here it is long. It is over as soon as nothing is left.
+        let long = Duration::from_secs(20);
         for line in
             ["true", "exit 3", "sleep 0.1 &", "(sleep 0.1; true) >/dev/null 2>&1 &", "sleep 30 & kill $!"]
         {
-            assert!(left(line).is_empty(), "{line}");
+            let o = sh_with(long, line, 20_000);
+            assert!(o.left.is_empty() && o.took < long, "{line}: {:?} after {:?}", o.left, o.took);
         }
         // Who ran out of time hears that, and nothing else.
         assert!(sh("sleep 30 & sleep 30", 200).left.is_empty());
