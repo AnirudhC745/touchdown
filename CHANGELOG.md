@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - Finds the tests of Gleam projects: a `gleam.toml` with `_test.gleam` files in `test` runs `gleam test`. Thanks to @Saksham576
 - A slip in an option gets a helpful answer: `--modle` says "Did you mean `--model`?". Thanks to @sar-kaar
+- `touchdown stats` shows the time as hours and minutes, such as `3h 47m`, instead of a long count of seconds
 
 ## 0.12.0 - 2026-12-30
 
