@@ -2072,7 +2072,12 @@ fn a_command_of_the_user_does_not_hide_that_the_check_fails() {
     let mut a = b.agent();
     assert_eq!(a.run_for_user("echo early; exit 2").unwrap(), "early\n(exit code 2)");
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    assert_eq!(a.run_for_user("sleep 30 & echo on").unwrap(), "on\n(ended with the command: `sleep 30`)");
+    {
+        // It runs in the shell of whoever runs the tests. Zsh gives programs in the background a lower priority,
+        // and says so if they have the lowest already, as under `nice -n 20`. Other shells do not know the word.
+        let line = "unsetopt bgnice 2>/dev/null; sleep 30 & echo on";
+        assert_eq!(a.run_for_user(line).unwrap(), "on\n(ended with the command: `sleep 30`)");
+    }
     assert_eq!(a.turn("fix add").unwrap(), Outcome::Failing);
     a.run_for_user("cat calc.py").unwrap();
     let asked = b.chats().len();
