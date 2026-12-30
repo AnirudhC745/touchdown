@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds types, classes and functions with type signatures in Haskell files (`.hs`). Thanks to @SuNeK9
 - In lists such as `/rewind`, typing `20` no longer finds `Step 120:`. Thanks to @SuNeK9
 - The code map finds modules, types, functions and macros in Julia files (`.jl`). Thanks to @jay23606
+- Finds the tests of Zig projects: a `test` step in `build.zig` runs `zig build test`. Thanks to @jay23606
+- With one result, a step says "1 match in 1 file", "1 file" or "1 line" now, not "1 matches in 1 files". Thanks to @sar-kaar
+- `--yes=no` counted as a yes, and so skipped the question about the price of a picture, a video or speech. Options such as `--yes` and `--json` take no value now, and Touchdown says so
 
 ## 0.11.1 - 2026-12-29
 

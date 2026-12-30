@@ -72,6 +72,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if let Some(haskell) = haskell_tests(root) {
         return Some(haskell.into());
     }
+    if has("build.zig") && zig_test_step(&read("build.zig")) {
+        return Some("zig build test".into());
+    }
     if has("Gemfile") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.rb")) {
         return Some("bundle exec rspec".into());
     }
@@ -350,6 +353,18 @@ fn haskell_tests(root: &Path) -> Option<&'static str> {
             .is_ok_and(|text| text.lines().any(|line| line.to_ascii_lowercase().starts_with(start)))
     };
     any_file(root, 8, suite).then_some(command)
+}
+
+/// Whether a `build.zig` defines a `test` step, not commented out and not one with another name.
+/// Comments and white space are removed first, so a call split over several lines still matches.
+fn zig_test_step(text: &str) -> bool {
+    let code: String = text
+        .lines()
+        .filter_map(|line| line.split("//").next())
+        .collect::<String>()
+        .split_whitespace()
+        .collect();
+    code.contains(".step(\"test\",")
 }
 
 fn make_target(root: &Path, target: &str) -> bool {

@@ -182,6 +182,11 @@ struct Out {
     change: Option<Arc<Change>>,
 }
 
+/// `1 match`, `2 matches`.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn out(text: impl Into<String>, summary: impl Into<String>) -> Result<Out> {
     Ok(Out { text: text.into(), summary: summary.into(), diff: vec![], images: vec![], change: None })
 }
@@ -1035,7 +1040,7 @@ impl Tools {
         if total == 0 {
             s = "(empty file)".into();
         } else if last < first {
-            return Err(format!("{p} has only {total} lines"));
+            return Err(format!("{p} has only {}", count(total, "line", "lines")));
         } else if last < total {
             s += &format!("({total} lines in total; continue with offset {})\n", last + 1);
         }
@@ -1055,7 +1060,7 @@ impl Tools {
             if first > 1 || last < total {
                 format!("lines {first}–{last} of {total}")
             } else {
-                format!("{total} lines")
+                count(total, "line", "lines")
             },
         )
     }
@@ -1285,7 +1290,10 @@ impl Tools {
         if hits == 0 {
             return out(format!("No matches. {left_out}").trim_end(), "no matches");
         }
-        out(middle_cut(&s, MAX_OUTPUT) + &left_out, format!("{hits} matches in {} files", files.len()))
+        out(
+            middle_cut(&s, MAX_OUTPUT) + &left_out,
+            format!("{} in {}", count(hits, "match", "matches"), count(files.len(), "file", "files")),
+        )
     }
 
     fn list(&self, a: &Value) -> Result<Out> {
@@ -1304,7 +1312,7 @@ impl Tools {
             301.. => s += &format!("({n} files in total)\n"),
             _ => {}
         }
-        out(s, format!("{n} files"))
+        out(s, count(n, "file", "files"))
     }
 
     // ---- commands ---------------------------------------------------------------------------
