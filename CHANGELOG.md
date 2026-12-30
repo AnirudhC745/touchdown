@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Blender, HyperFrames and video editing are ready to connect. Type `/apps`, or `touchdown apps` in a terminal, choose one, see what it sets up and what it may do, and agree once. It works in the same conversation, and the same place removes it. Touchdown does not install programs: if one is missing, it says which. Blender, its server and HyperFrames are other people's projects, and we are not partners. See [Blender, HyperFrames and video editing](docs/extending.md#blender-hyperframes-and-video-editing)
+- Skills in `~/.config/touchdown/skills` can run the programs they bring. The sandbox and the fixed rules refused them, because your keys are in the folder above. The keys stay closed, and so do `.env` files in a skill. This works where there is a sandbox
+- A command that was reviewed for another reason, such as files outside the project, now gets the internet that the agent asked for. Before, it ran without and could hang. The review now says that the command uses the internet, and a rule or a yes for the same command without it does not count
+- The check is found by itself for Crystal projects (`crystal spec`). Thanks to @sar-kaar
+
 ## 0.11.2 - 2026-12-30
 
 **Please update.** On Linux, and on macOS where `.git`, `.brain`, `.mcp.json` or `.touchdown` is a link, a command in the sandbox could put its own version of them into your project. This is in all earlier versions.

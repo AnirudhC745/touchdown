@@ -144,7 +144,8 @@ impl Plugin {
             false if around(&self.folder) || around(&crate::config::user_home()) => vec![],
             false => vec![root.to_path_buf()],
         };
-        let limits = Limits { write, protect, hide, read_only_these: Some(read), network: p.network };
+        let limits =
+            Limits { write, protect, hide, read_only_these: Some(read), open: vec![], network: p.network };
         let argv: Vec<String> = self
             .command
             .iter()
@@ -165,6 +166,7 @@ impl Plugin {
                 cmd.env(k, v);
             }
         }
+        crate::config::pass_made_up_home(&mut cmd);
         cmd.env("PYTHONDONTWRITEBYTECODE", "1");
         let input = json!({"tool": tool, "arguments": args, "project": root}).to_string();
         let o = shell::run(cmd, Some(input.into_bytes()), Duration::from_secs(120), cancel, &mut |_| {})

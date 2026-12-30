@@ -36,6 +36,14 @@ impl Bed {
         let mut c = Command::new(env!("CARGO_BIN_EXE_touchdown"));
         c.arg("ref").args(args).current_dir(self.app()).stdin(Stdio::null());
         c.env("TOUCHDOWN_HOME", self.0.join("home")).env("TMPDIR", self.0.join("tmp"));
+        // A made-up home folder, where only Cargo and Rust are the real ones.
+        let real = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        for (k, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+            if std::env::var_os(k).is_none() {
+                c.env(k, real.join(folder));
+            }
+        }
+        c.env("HOME", &self.0);
         c
     }
 

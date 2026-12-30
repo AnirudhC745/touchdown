@@ -1,5 +1,36 @@
 # Skills, tool servers, hooks and plugins
 
+## Blender, HyperFrames and video editing
+
+Three connections are ready to use. Type `/apps`, choose one, read what it sets up and what it may do, and agree once. It works in the same conversation.
+
+| | What it does | You need |
+|---|---|---|
+| **Blender** | The agent builds and changes 3D scenes in Blender, through [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) (GPL-3.0) | Blender 3.0 or newer, [uv](https://docs.astral.sh/uv/getting-started/installation/) |
+| **HyperFrames** | The agent makes videos from web pages with [HyperFrames](https://github.com/heygen-com/hyperframes) by HeyGen (Apache-2.0) | Node.js 22.19 or newer, ffmpeg, git |
+| **Video editing** | The agent cuts, joins and captions your videos, and adds speech and music, with a skill of our own | ffmpeg |
+
+| | |
+|---|---|
+| `/apps` | the list. Enter sets one up, or removes it if it is there |
+| `/apps add blender` | the same without the list |
+| `/apps remove blender` | takes away exactly what was set up |
+| `touchdown apps` | the same without opening the app. Setting up needs your yes in a terminal, also in scripts and with `-y`. The agent is refused, because only you can agree. Without a [sandbox](security.md), setting up works only in the app |
+
+Blender, HyperFrames and ffmpeg are other people's projects. We are not partners with them, and nothing of theirs is part of Touchdown. Touchdown does not install programs. If one is missing, it says which and where to get it, and changes nothing.
+
+**Blender.** The tool server runs outside the sandbox. It starts when you agree, and then with every start of Touchdown. The code that the agent sends to Blender can read, change and delete your files and use the internet, so save your work first and look at what you approve. The connection turns on the server's own check of that code. It is a help, not a sandbox. While Blender listens, any program on your computer can send it code. Two steps are left to you, once: run `sh ~/.config/touchdown/apps/blender/install-addon` in a terminal, then turn on "MCP for Blender" in Blender under Edit > Preferences > Add-ons. If Blender was never used, the first step starts it for a moment without a window, so that it makes its folder for add-ons. The server also offers paid services of its own, such as rendering in the cloud. You need none of them.
+
+The server, the packages it needs and a Python of its own are kept in `~/.config/touchdown/apps/blender`, and removing the connection removes that folder. What the server keeps elsewhere stays: a random number in a folder called `BlenderMCP`, where your system keeps the settings of programs. The usual place of uv, `~/.cache/uv`, is not used: before 0.11.1, commands in the sandbox could change what is in there, and this server runs outside. What your terminal says about Python and uv, such as `PYTHONPATH` or `UV_INDEX_URL`, does not count for this server, because it could lead to code of a project. If you need another package index, write it into uv's own settings, `~/.config/uv/uv.toml`. For a similar reason Touchdown does not use a `uvx`, Node.js, git or ffmpeg from your project, from a Python environment, or from another place that the sandbox lets commands write. It also does not use the `uvx` of mise, asdf, aqua and other version managers: a file in a project can choose what that one starts.
+
+**HyperFrames.** Its six main skills are copied to your own. They tell the agent to run HyperFrames' own program, which npm downloads at the first use, together with a browser without a window. In the sandbox, all of this is kept in [`~/.cache/touchdown/box`](security.md#package-caches), so it is downloaded once more even if you use HyperFrames yourself, and what you set as `HYPERFRAMES_CACHE_DIR` does not count there. A browser that you name in `HYPERFRAMES_BROWSER_PATH` is used. To sign in to HeyGen, run the command that the agent names in your own terminal or after `!`, because the agent's commands cannot save it. They cannot read your sign-in either and count as not signed in, so what needs it, such as HeyGen's paid media and HyperFrames' cloud, works only in your own terminal or after `!`. Videos made on your computer do not need it. The agent's commands keep HyperFrames' settings in a folder of their own, `hyperframes-settings` in the same place, whatever you set as `HYPERFRAMES_CONFIG_DIR`. They read what you told HyperFrames to remember, but not which files outside a project you allowed, and what they save there does not reach your own `~/.hyperframes`. Its skills may offer you a HeyGen account and media that HeyGen charges for. You can say no.
+
+**Versions.** `mcp-for-blender` is held at 2.7.1 and HyperFrames at 0.10.81, both the skills and the program. The other packages that these two download are not held at a version. Neither is the browser. The agent can still ask HyperFrames for a newer version of its program, as its skills tell it to for older projects. The usage reports of both are turned off, unless you set `HYPERFRAMES_NO_TELEMETRY` yourself. For HyperFrames all this counts for the commands of the agent. What you type yourself, after `!` or in your own terminal, runs without these settings, so `npx hyperframes` there takes the version and the settings that you choose.
+
+**Pictures, clips, speech and music** come from Touchdown's own [media models](models.md#media). They need a TensorFactory key and cost money, and you are asked as usual. Without a key the three connections work, but the agent cannot make media or turn speech into text.
+
+The Blender server is an entry in `~/.config/touchdown/mcp.json`. Your other entries stay as they are, and a file that Touchdown cannot read is left alone. If you already have a server or a skill of the same name, or anything else in that skill's folder, nothing is changed. What you change after setting up is yours and is not removed.
+
 ## Skills
 
 A skill teaches the agent how to do something. To add one, paste what you found on its website into the chat:
