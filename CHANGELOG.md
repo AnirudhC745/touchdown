@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A search result with a link in its text could make the web search crash. Links that begin with `?`, or that carry another address inside, now lead to the right page. Thanks to @wndi1130-dot
 - If you have a rule that always allows a command, another command in the same line could use files outside the project without asking you, when the line had a quoted `&` in it. Now you are asked. This is also from @wndi1130-dot
 - A provider with one model is "ready: 1 model" now, not "1 models". Thanks to @sarthakshetty94
+- With one result, a step says "1 match in 1 file", "1 file" or "1 line" now, not "1 matches in 1 files"
 
 ## 0.10.0 - 2026-12-28
 
