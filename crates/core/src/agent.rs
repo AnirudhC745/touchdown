@@ -385,7 +385,12 @@ impl Agent {
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
         let asked = session.words(brain.dir());
-        let hooks = Hooks { list: hook_list, session: session.id.clone().into(), root: root.clone() };
+        let hooks = Hooks {
+            list: hook_list,
+            session: session.id.clone().into(),
+            root: root.clone(),
+            ..Hooks::default()
+        };
         let undo_folder = home.path("undo").join(crate::trust::fingerprint_text(&root.to_string_lossy()));
         // A helper's copy is thrown away, so there is nothing to undo in it.
         let undo = o.from.is_none().then(|| Checkpoints::open(&root, &undo_folder).map(Arc::new));
@@ -1233,9 +1238,13 @@ impl Agent {
         true
     }
 
-    /// What became of programs that stay, as a note for the model.
+    /// What became of programs that stay, and of entries that a command changed, as a note for the model.
     fn news(&self) -> String {
-        let news = self.tools.programs.as_ref().map(|p| p.news()).unwrap_or_default();
+        let mut news = self.tools.programs.as_ref().map(|p| p.news()).unwrap_or_default();
+        let told = std::mem::take(&mut *self.tools.entry_news.lock().unwrap());
+        if !told.is_empty() {
+            news += &format!("{}{})", prompt::NOTE, told.join(" "));
+        }
         self.tools.redactor.clean(&news)
     }
 

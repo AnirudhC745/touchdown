@@ -4,10 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- The code map finds types, classes and functions with type signatures in Haskell files (`.hs`)
-- In lists such as `/rewind`, typing `20` no longer finds `Step 120:`
-- The code map finds modules, types, functions and macros in Julia files (`.jl`)
-- Finds the tests of Zig projects: a `test` step in `build.zig` runs `zig build test`
+## 0.11.2 - 2026-12-30
+
+**Please update.** On Linux, and on macOS where `.git`, `.brain`, `.mcp.json` or `.touchdown` is a link, a command in the sandbox could put its own version of them into your project. This is in all earlier versions.
+
+- After each command in the sandbox, Touchdown looks whether `.git`, `.brain`, `.mcp.json` or `.touchdown` appeared in your project or, if it is a link, was replaced. It puts a link back, moves a `.git` that could start programs into a folder called `moved-by-touchdown-…`, deletes nothing, and tells you. On macOS the sandbox already refuses such changes, now also for links. See [What protects you](docs/security.md#what-protects-you)
+- The code map finds types, classes and functions with type signatures in Haskell files (`.hs`). Thanks to @SuNeK9
+- In lists such as `/rewind`, typing `20` no longer finds `Step 120:`. Thanks to @SuNeK9
+- The code map finds modules, types, functions and macros in Julia files (`.jl`). Thanks to @jay23606
+- Finds the tests of Zig projects: a `test` step in `build.zig` runs `zig build test`. Thanks to @jay23606
+- With one result, a step says "1 match in 1 file", "1 file" or "1 line" now, not "1 matches in 1 files". Thanks to @sar-kaar
 - Gemini CLI can install the ref as an extension: `gemini extensions install https://github.com/deepvariance/touchdown`. See [the ref in your agent](docs/ref-in-your-agent.md#cursor-opencode-and-gemini-cli)
 - `--yes=no` counted as a yes, and so skipped the question about the price of a picture, a video or speech. Options such as `--yes` and `--json` take no value now, and Touchdown says so
 
@@ -34,7 +40,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A search result with a link in its text could make the web search crash. Links that begin with `?`, or that carry another address inside, now lead to the right page. Thanks to @wndi1130-dot
 - If you have a rule that always allows a command, another command in the same line could use files outside the project without asking you, when the line had a quoted `&` in it. Now you are asked. This is also from @wndi1130-dot
 - A provider with one model is "ready: 1 model" now, not "1 models". Thanks to @sarthakshetty94
-- With one result, a step says "1 match in 1 file", "1 file" or "1 line" now, not "1 matches in 1 files"
 
 ## 0.10.0 - 2026-12-28
 

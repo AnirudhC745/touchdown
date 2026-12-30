@@ -86,7 +86,8 @@ impl Limits {
         const STARTS: &[&str] = &["hooks", "config", "config.worktree"];
         let own = root.join(".git");
         // In a linked worktree it is a file that names the real git folder, and git itself never changes it.
-        if !may || own.is_file() {
+        // A link that leads nowhere is no git folder either, and must not become one.
+        if !may || own.is_file() || (own.is_symlink() && !own.exists()) {
             protect.push(own.clone());
         } else if own.exists() {
             protect.extend(STARTS.iter().map(|p| own.join(p)));
@@ -161,6 +162,28 @@ fn real(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// The links on the way to `p`, each in the folder where it really is, and the place at the end, there or not.
+pub(crate) fn way(p: &Path) -> (Vec<PathBuf>, PathBuf) {
+    let parts = |p: &Path| p.components().rev().map(|c| c.as_os_str().to_owned()).collect::<Vec<_>>();
+    let (mut left, mut at, mut links) = (parts(p), PathBuf::new(), vec![]);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        match std::fs::read_link(&next) {
+            // Links can lead in a circle.
+            Ok(to) if links.len() < 40 => {
+                left.extend(parts(&to));
+                links.push(next);
+            }
+            _ => at = real(&next),
+        }
+    }
+    (links, at)
+}
+
 /// Only places that the administrator fills, the last one on NixOS. This program guards all others, so
 /// `PATH` and the environment have no say: a project can change both.
 fn bwrap(top: &Path) -> Option<PathBuf> {
@@ -233,11 +256,11 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
     Some(c)
 }
 
-/// The folders above these places that a command could rename, the outer ones first.
+/// The folders above these places that a command could rename, the outer ones first. The places are real ones.
 fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf]) -> Vec<PathBuf> {
     let write: Vec<PathBuf> = write.iter().map(|p| real(p)).collect();
     let mut above: Vec<PathBuf> = places
-        .flat_map(|p| real(p).ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
+        .flat_map(|p| p.ancestors().skip(1).map(Path::to_path_buf).collect::<Vec<_>>())
         .filter(|a| write.iter().any(|w| a.starts_with(w)))
         .collect();
     above.sort();
@@ -247,8 +270,8 @@ fn folders_above<'a>(places: impl Iterator<Item = &'a PathBuf>, write: &[PathBuf
 
 fn mac_profile(l: &Limits) -> String {
     let home = real(&user_home());
-    let q =
-        |p: &Path| format!("\"{}\"", real(p).to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    let named = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    let q = |p: &Path| named(&real(p));
     let sub = |p: &Path| format!("(subpath {})", q(p));
     let subs = |v: &[PathBuf]| v.iter().map(|p| sub(p)).collect::<Vec<_>>().join(" ");
     let mut s = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
@@ -264,8 +287,15 @@ fn mac_profile(l: &Limits) -> String {
             q(p)
         );
     }
-    if !l.protect.is_empty() {
-        s += &format!("(deny file-write* {})\n", subs(&l.protect));
+    // Git and we follow links, so a new one in the place of an old one would lead to other files.
+    let (links, protect): (Vec<_>, Vec<_>) = l.protect.iter().map(|p| way(p)).unzip();
+    let links = links.concat();
+    if !protect.is_empty() {
+        s += &format!("(deny file-write* {})\n", subs(&protect));
+    }
+    if !links.is_empty() {
+        let links: Vec<String> = links.iter().map(|p| format!("(literal {})", named(p))).collect();
+        s += &format!("(deny file-write* {})\n", links.join(" "));
     }
     if let Some(only) = &l.read_only_these {
         let mut ok = only.clone();
@@ -275,7 +305,8 @@ fn mac_profile(l: &Limits) -> String {
     let secret: Vec<_> = secret_folders(&home).into_iter().chain(l.hide.iter().cloned()).collect();
     s += &format!("(deny file-read-data file-write* {})\n", subs(&secret));
     // The rules go by path, so the folders above a closed place keep their names.
-    let above = folders_above(secret.iter().chain(&l.protect), &l.write);
+    let closed: Vec<PathBuf> = secret.iter().map(|p| real(p)).chain(protect).chain(links).collect();
+    let above = folders_above(closed.iter(), &l.write);
     if !above.is_empty() {
         let above: Vec<String> = above.iter().map(|p| format!("(literal {})", q(p))).collect();
         s += &format!("(deny file-write-unlink {})\n", above.join(" "));
@@ -347,8 +378,15 @@ fn linux_args(l: &Limits) -> Vec<String> {
     for p in folders_above(existing.into_iter(), &l.write) {
         a.extend(["--bind".into(), s(&p), s(&p)]);
     }
+    // The same for the folders around what a protected link leads through. The link itself cannot be held by a
+    // mount, and neither can what is not there: `entries` looks at those when the command is over.
+    let ways = l.protect.iter().map(|p| way(p)).filter(|(links, _)| !links.is_empty());
+    let ways: Vec<PathBuf> = ways.flat_map(|(links, end)| links.into_iter().chain([end])).collect();
+    for p in folders_above(ways.iter(), &l.write).iter().filter(|p| p.exists()) {
+        a.extend(["--bind".into(), s(p), s(p)]);
+    }
     for p in l.protect.iter().filter(|p| p.exists()) {
-        a.extend(["--ro-bind".into(), s(p), s(p)]);
+        a.extend(["--ro-bind".into(), s(&real(p)), s(&real(p))]);
     }
     // `/var/run` is often a link, and a mount through a link fails.
     let mut doors: Vec<PathBuf> = DOORS.iter().filter_map(|d| Path::new(d).canonicalize().ok()).collect();
@@ -526,6 +564,38 @@ mod tests {
             assert_eq!(text, "ok\n");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn on_linux_what_a_protected_link_leads_to_is_closed() {
+        let d = std::env::temp_dir().join(format!("td-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("app/sub/git")).unwrap();
+        std::fs::create_dir_all(d.join("out/git")).unwrap();
+        let d = d.canonicalize().unwrap();
+        let app = d.join("app");
+        for (to, end) in [("sub/git".into(), "app/sub/git"), (d.join("out/git"), "out/git")] {
+            std::os::unix::fs::symlink(to, app.join(".git")).unwrap();
+            let args = linux_args(&Limits {
+                write: vec![app.clone()],
+                protect: vec![app.join(".git"), app.join(".brain")],
+                ..Default::default()
+            });
+            let at = |how: &str, p: &Path| {
+                let p = p.to_string_lossy();
+                args.windows(3).position(|w| w[0] == how && w[1] == p && w[2] == p)
+            };
+            // The place itself, because no mount can be made at a link, and after the folder that is around it.
+            let closed = at("--ro-bind", &d.join(end)).unwrap();
+            assert!(at("--ro-bind", &app.join(".git")).is_none(), "{args:?}");
+            if end.starts_with("app") {
+                assert!(at("--bind", &app.join("sub")).unwrap() < closed, "{args:?}");
+            }
+            // Nothing is made for what is not there.
+            assert!(!args.iter().any(|a| a.contains(".brain")), "{args:?}");
+            std::fs::remove_file(app.join(".git")).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
