@@ -109,6 +109,14 @@ npx skills add deepvariance/touchdown -g -a opencode
 npx skills add deepvariance/touchdown -g -a gemini-cli
 ```
 
+Gemini CLI can also install it as an extension, and keeps it up to date:
+
+```sh
+gemini extensions install https://github.com/deepvariance/touchdown
+```
+
+Use one of the two, not both. The extension brings only the skill: no hook, no server and no key. It works from the first release after 0.11.1.
+
 ## Before a git push
 
 Save this as `.git/hooks/pre-push` in your project, and run `chmod +x .git/hooks/pre-push`:
