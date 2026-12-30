@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - The code map finds types, classes and functions with type signatures in Haskell files (`.hs`)
 - In lists such as `/rewind`, typing `20` no longer finds `Step 120:`
+- The code map finds modules, types, functions and macros in Julia files (`.jl`)
 
 ## 0.11.1 - 2026-12-29
 
