@@ -44,6 +44,20 @@ fi
 # Some version managers have an npx that looks for the next one in PATH. That must not be this one again.
 [ -n "$TOUCHDOWN_NPX" ] && [ -n "$npm_config_cache" ] && export PATH="$rest"
 export TOUCHDOWN_NPX=1
+# Their texts say `npx hyperframes`, which alone would be the newest one. A project's own stays.
+if [ -n "$HYPERFRAMES_STANDALONE_CLI_VERSION" ] && [ ! -e node_modules/.bin/hyperframes ]; then
+  name=yes left=$#
+  while [ "$left" -gt 0 ]; do
+    word=$1 left=$((left - 1))
+    shift
+    case $name$word in
+      yes-*) ;;
+      yeshyperframes) word="hyperframes@$HYPERFRAMES_STANDALONE_CLI_VERSION" name= ;;
+      *) name= ;;
+    esac
+    set -- "$@" "$word"
+  done
+fi
 [ -n "$XDG_CACHE_HOME" ] && export npm_config_cache="${npm_config_cache:-$XDG_CACHE_HOME/npm}"
 exec "$real" "$@"
 "#;
@@ -502,10 +516,7 @@ impl App {
         cancel: &Cancel,
     ) -> Result<()> {
         let start = folder.join("uvx");
-        let addon = format!(
-            "#!/bin/sh\n# Written by Touchdown.\nexec {} {BLENDER} install-addon\n",
-            quoted(&start.to_string_lossy())
-        );
+        let addon = addon_script(&start);
         fs::create_dir_all(folder)
             .and_then(|_| write_program(&start, &uvx_script(uvx, folder)))
             .and_then(|_| write_program(&folder.join(ADDON), &addon))
@@ -729,6 +740,24 @@ exec {} "$@"
         place("tools"),
         place("python"),
         quoted(&uvx.to_string_lossy())
+    )
+}
+
+/// Puts the add-on into Blender. The server's own installer finds only folders of a Blender that was used
+/// before, so Blender is asked to make its folder first.
+fn addon_script(start: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+# Written by Touchdown.
+for b in "$(command -v blender)" "$HOME/Applications/Blender.app/Contents/MacOS/Blender" /Applications/Blender.app/Contents/MacOS/Blender; do
+  [ -x "$b" ] || continue
+  "$b" --background --factory-startup --python-exit-code 1 --python-expr "import bpy; bpy.utils.user_resource('SCRIPTS', path='addons', create=True)" >/dev/null 2>&1 </dev/null && break
+done
+{} {BLENDER} install-addon && exit
+echo "If this is a new Blender: open it, save its settings under Edit > Preferences, and run this again." >&2
+exit 1
+"#,
+        quoted(&start.to_string_lossy())
     )
 }
 
@@ -1058,11 +1087,18 @@ for line in sys.stdin:
         let script = b.1.path("apps/blender/install-addon");
         assert!(t.contains(&format!("sh {}", script.display())) && !t.contains("uvx"), "{t}");
         fs::remove_file(b.0.join("bin/started")).unwrap();
-        assert!(
-            Command::new("sh").arg(&script).stdin(std::process::Stdio::null()).status().unwrap().success()
-        );
+        // A Blender that was never used has no folder for add-ons, so it is asked to make it first.
+        b.program("blender", "#!/bin/sh\necho \"blender $*\" >> \"${0%/*}/started\"\n");
+        let path = std::env::join_paths([b.0.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let real = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::env::split_paths(&path).chain(std::env::split_paths(&real)));
+        let mut c = Command::new("sh");
+        c.arg(&script).env("PATH", path.unwrap()).stdin(std::process::Stdio::null());
+        assert!(c.status().unwrap().success());
         let started = fs::read_to_string(b.0.join("bin/started")).unwrap();
-        assert_eq!(started, format!("mcp-for-blender@2.7.1 install-addon - {own}\n"));
+        let (first, then) = started.split_once('\n').unwrap();
+        assert!(first.starts_with("blender --background") && first.contains("create=True"), "{first}");
+        assert_eq!(then, format!("mcp-for-blender@2.7.1 install-addon - {own}\n"));
         // What was downloaded goes too.
         fs::create_dir_all(b.1.path("apps/blender/uv/cache/x")).unwrap();
         app.remove(&b.1).unwrap();
@@ -1400,6 +1436,37 @@ done
         assert_eq!(with(path), (Some(0), "/box/npm 1\n".into()));
         let path = format!("{}:{}:/usr/bin:/bin", next.display(), bin.display());
         assert_eq!(with(path), (Some(0), "/box/npm 1\n".into()));
+    }
+
+    #[test]
+    fn a_plain_npx_hyperframes_is_held_at_the_version_too() {
+        let b = Bed::new("held");
+        write_npx(&b.1).unwrap();
+        b.program("npx", "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
+        let run = |line: &str, version: bool| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", line]).current_dir(&b.0);
+            c.env("PATH", format!("{}:/usr/bin:/bin", b.0.join("bin").display()));
+            c.env_remove("HYPERFRAMES_STANDALONE_CLI_VERSION");
+            if version {
+                c.env("HYPERFRAMES_STANDALONE_CLI_VERSION", "0.10.81");
+            }
+            own_npx(&b.1, &mut c);
+            shell::run(c, None, Duration::from_secs(10), &Cancel::default(), &mut |_| {}).unwrap().text
+        };
+        for (line, want) in [
+            ("npx hyperframes render 'a b' '*'", "[hyperframes@0.10.81][render][a b][*]"),
+            ("npx --yes hyperframes lint", "[--yes][hyperframes@0.10.81][lint]"),
+            ("npx hyperframes@0.10.90 lint", "[hyperframes@0.10.90][lint]"),
+            ("npx cowsay hyperframes", "[cowsay][hyperframes]"),
+        ] {
+            assert_eq!(run(line, true), want);
+        }
+        assert_eq!(run("npx hyperframes lint", false), "[hyperframes][lint]");
+        // The one that a project brings is its own choice.
+        fs::create_dir_all(b.0.join("node_modules/.bin")).unwrap();
+        fs::write(b.0.join("node_modules/.bin/hyperframes"), "").unwrap();
+        assert_eq!(run("npx hyperframes lint", true), "[hyperframes][lint]");
     }
 
     #[test]

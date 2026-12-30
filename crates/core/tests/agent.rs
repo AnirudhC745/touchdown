@@ -1221,6 +1221,28 @@ fn a_projects_git_settings_start_nothing() {
     assert!(e.unwrap_err().contains("filter.x.clean"));
 }
 
+/// A command that is reviewed for another reason lost its internet, and its review did not mention it.
+#[test]
+fn a_reviewed_command_keeps_the_internet_it_asked_for() {
+    let line = "ls ~/somewhere-else";
+    let run = |net: bool| Reply::call("shell", json!({"command": line, "network": net}));
+    let b = Bed::script(&[("a.txt", "x")], vec![run(false), run(true), run(true), Reply::text("ok")]);
+    b.ui.answers.lock().unwrap().extend([Answer::Always, Answer::Always]);
+    b.agent_with(|o| o.mode = Mode::Ask).turn("go").unwrap();
+    let asked: Vec<String> = b.ui.asked.lock().unwrap().iter().map(|q| q.reason.clone()).collect();
+    let outside = "this uses files outside the project";
+    assert_eq!(asked, [outside.to_string(), format!("{outside}; this uses the internet")]);
+
+    // Nor does a rule for the command cover the internet.
+    let judge = Reply::text(r#"{"allow": false, "reason": "no internet"}"#);
+    let b = Bed::script(&[("a.txt", "x")], vec![run(false), run(true), judge, Reply::text("ok")]);
+    drop(b.agent());
+    fs::write(b.project.join(".brain/rules.toml"), format!("allow = ['{line}']\n")).unwrap();
+    b.agent().turn("go").unwrap();
+    let r = b.tool_results();
+    assert!(!r[0].contains("Blocked") && r[1].contains("no internet"), "{r:?}");
+}
+
 #[test]
 fn the_users_rules_decide() {
     let b = Bed::script(
