@@ -421,6 +421,28 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_zig() {
+    let t = temp("zig");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("build.zig", "const s = b.step(\"test\", \"Unit tests\");\n")], Some("zig build test")),
+        (&[("build.zig", "const t = b.step(\"test\");\n")], Some("zig build test")),
+        (&[("build.zig", "const s = b.step(\"test-slow\", \"Slow\");\n")], None),
+        (&[("build.zig", "// const s = b.step(\"test\", \"Run unit tests\");\n")], None),
+        (&[("build.zig", "const s = b.step(\"run\", \"Run\");\n")], None),
+        (&[("src/main.zig", "const s = b.step(\"test\", \"x\");\n")], None),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_maven_wrapper() {
     let t = temp("maven");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
