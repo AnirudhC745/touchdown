@@ -1,4 +1,5 @@
 use crate::diff::DiffLine;
+use std::time::Duration;
 
 /// What the agent reports while it works. A screen, a log or a test can listen.
 #[derive(Clone, Debug)]
@@ -74,6 +75,8 @@ pub struct Member {
     /// Messages for this helper alone.
     pub inbox: Inbox,
     pub cancel: touchdown_models::Cancel,
+    /// Lets it go on after a stop or an error.
+    pub again: crate::parallel::Again,
 }
 
 pub type Inbox = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>;
@@ -128,6 +131,11 @@ pub trait Ui: Send + Sync {
     fn event(&self, e: Event);
     /// Blocks until the user answers. Without a user, answer `No`.
     fn ask(&self, q: &Question) -> Answer;
+    /// How long somebody here gets to go on with a helper that was stopped or failed, once no other one works.
+    /// `None` where nobody can: then their work is combined at once.
+    fn time_to_go_on(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Shows nothing and refuses everything that needs a person.

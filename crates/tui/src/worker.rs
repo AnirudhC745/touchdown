@@ -5,7 +5,7 @@ use crate::picture::Picture;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use touchdown_core::apps::{App, Places};
 use touchdown_core::checkpoint::{Checkpoints, Cut, CutShort, Old};
 use touchdown_core::connect::{self, Connected, Login};
@@ -130,6 +130,10 @@ impl Ui for Link {
         let (tx, rx) = mpsc::channel();
         let _ = self.0.send(Msg::Ask(q.clone(), tx));
         rx.recv().unwrap_or(Answer::No(None))
+    }
+    fn time_to_go_on(&self) -> Option<Duration> {
+        // Enough to notice that Esc was pressed by accident. Tests need not be that patient.
+        Some(Duration::from_millis(if cfg!(test) { 3000 } else { 10_000 }))
     }
 }
 

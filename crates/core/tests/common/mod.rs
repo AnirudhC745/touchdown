@@ -20,6 +20,8 @@ pub struct Watch {
     /// Says no when the check would run without a sandbox. Otherwise yes, so that the same scripts work
     /// on computers without one.
     pub boxed_only: std::sync::atomic::AtomicBool,
+    /// How long it could go on with a helper, if it can.
+    pub time: Mutex<Option<std::time::Duration>>,
 }
 
 impl Ui for Watch {
@@ -32,6 +34,9 @@ impl Ui for Watch {
         }
         self.asked.lock().unwrap().push(q.clone());
         self.answers.lock().unwrap().pop().unwrap_or(Answer::No(None))
+    }
+    fn time_to_go_on(&self) -> Option<std::time::Duration> {
+        *self.time.lock().unwrap()
     }
 }
 
