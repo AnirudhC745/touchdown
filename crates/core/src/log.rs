@@ -63,6 +63,21 @@ fn lost(all: &[Entry]) -> String {
     if list.is_empty() { "never".into() } else { list.join(", ") }
 }
 
+/// A length of time as people read it: `8.4s`, `1m 36s` or `3h 47m`.
+fn duration(seconds: f64) -> String {
+    let seconds = seconds.max(0.0);
+    let tenths = (seconds * 10.0).round();
+    if tenths < 600.0 {
+        format!("{:.1}s", tenths / 10.0)
+    } else if seconds.round() < 3600.0 {
+        let total = seconds.round() as u64;
+        format!("{}m {:02}s", total / 60, total % 60)
+    } else {
+        let minutes = (seconds / 60.0).round() as u64;
+        format!("{}h {:02}m", minutes / 60, minutes % 60)
+    }
+}
+
 /// What `touchdown stats` shows.
 pub fn table(all: &[Entry]) -> String {
     let sum = |f: &dyn Fn(&Entry) -> f64| all.iter().map(f).sum::<f64>();
@@ -86,7 +101,10 @@ pub fn table(all: &[Entry]) -> String {
                 count("failing")
             ),
         ),
-        ("Time", format!("{time:.0}s in all, {:.1}s for the middle one", middle(&|e| e.seconds))),
+        (
+            "Time",
+            format!("{} in all, {} for the middle one", duration(time), duration(middle(&|e| e.seconds))),
+        ),
         ("  model", share(sum(&|e| e.model_seconds), time)),
         ("  tools", share(sum(&|e| e.tool_seconds), time)),
         ("  checks", share(sum(&|e| e.check_seconds), time)),
@@ -112,6 +130,16 @@ pub fn table(all: &[Entry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_read_as_seconds_minutes_or_hours() {
+        assert_eq!(duration(8.4), "8.4s");
+        assert_eq!(duration(59.96), "1m 00s");
+        assert_eq!(duration(96.0), "1m 36s");
+        assert_eq!(duration(3599.7), "1h 00m");
+        assert_eq!(duration(13596.0), "3h 47m");
+        assert_eq!(duration(4100.0), "1h 08m");
+    }
 
     #[test]
     fn keeps_a_bounded_log_and_adds_it_up() {
