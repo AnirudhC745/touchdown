@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Finds the tests of Gleam projects: a `gleam.toml` with `_test.gleam` files in `test` runs `gleam test`
+
 ## 0.11.2 - 2026-12-30
 
 **Please update.** On Linux, and on macOS where `.git`, `.brain`, `.mcp.json` or `.touchdown` is a link, a command in the sandbox could put its own version of them into your project. This is in all earlier versions.

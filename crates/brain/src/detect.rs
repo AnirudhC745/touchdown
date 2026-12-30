@@ -72,6 +72,9 @@ pub fn check_command(root: &Path) -> Option<String> {
     if let Some(haskell) = haskell_tests(root) {
         return Some(haskell.into());
     }
+    if has("gleam.toml") && any_file(&root.join("test"), 8, |n, _| n.ends_with("_test.gleam")) {
+        return Some("gleam test".into());
+    }
     if has("build.zig") && zig_test_step(&read("build.zig")) {
         return Some("zig build test".into());
     }
