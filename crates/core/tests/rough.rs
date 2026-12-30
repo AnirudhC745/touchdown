@@ -8,7 +8,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use touchdown_core::{Outcome, session::Session};
+use touchdown_core::{Event, Outcome, session::Session};
 use touchdown_models::fake::Answer as Reply;
 use touchdown_models::{Cancel, Message};
 
@@ -161,4 +161,40 @@ fn a_search_with_very_many_matches_stays_short_and_counts_all() {
     let first = all[0].split(':').next().unwrap();
     assert_eq!(all[0].matches(&format!("{first}:")).count(), 40);
     assert!(all[0] == all[1] && all[1] == all[2]);
+}
+
+#[test]
+fn one_result_is_not_called_many() {
+    let summary = |tool: &str, args: serde_json::Value| {
+        let files = [
+            ("one/a.txt", "needle\n"),
+            ("two/a.txt", "needle\nneedle\n"),
+            ("two/b.txt", "needle\n"),
+            ("same/a.txt", "needle\nneedle\n"),
+            ("same/empty.txt", ""),
+        ];
+        let b = Bed::script(&files, vec![Reply::call(tool, args)]);
+        b.agent().turn("go").unwrap();
+        let events = b.ui.events.lock().unwrap();
+        events.iter().find_map(|e| match e {
+            Event::ToolEnd { summary, .. } => Some(summary.clone()),
+            _ => None,
+        })
+    };
+    let search = |path: &str| summary("search", json!({"pattern": "needle", "path": path})).unwrap();
+    assert_eq!(search("one"), "1 match in 1 file");
+    assert_eq!(search("same"), "2 matches in 1 file");
+    assert_eq!(search("two"), "3 matches in 2 files");
+    let list = |path: &str| summary("list_files", json!({"path": path})).unwrap();
+    assert_eq!(list("one"), "1 file");
+    assert_eq!(list("two"), "2 files");
+    let read = |path: &str| summary("read_file", json!({"path": path})).unwrap();
+    assert_eq!(read("one/a.txt"), "1 line");
+    assert_eq!(read("two/a.txt"), "2 lines");
+    assert_eq!(read("same/empty.txt"), "0 lines");
+
+    let later =
+        |path: &str| result(&[(path, "x\n")], |_| {}, "read_file", json!({"path": path, "offset": 5}));
+    assert!(later("a.txt").contains("a.txt has only 1 line"), "{}", later("a.txt"));
+    assert!(!later("a.txt").contains("1 lines"));
 }

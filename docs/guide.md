@@ -168,6 +168,8 @@ Everything else that a command leaves in the background is stopped when the comm
 
 Press `Esc` twice, or type `/rewind`, and choose an earlier message. You can take back the chat, the files, or both, and your message returns to the input line to change it. Files that you edited yourself since then are left alone.
 
+Type to filter the list. A number matches from its first digit. For example, `52` finds `Step 520:`, while `20` skips it and finds `Step 20:`.
+
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
 `F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself.
@@ -203,7 +205,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake with a configured `build` folder, Haskell, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, PHP, Deno, CMake with a configured `build` folder, Haskell, Zig, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
