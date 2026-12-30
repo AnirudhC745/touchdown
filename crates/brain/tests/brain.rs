@@ -421,6 +421,31 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_gleam() {
+    let t = temp("gleam");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("gleam.toml", "name = \"app\"\n"), ("test/app_test.gleam", "")], Some("gleam test")),
+        (&[("gleam.toml", "name = \"app\"\n"), ("test/unit/app_test.gleam", "")], Some("gleam test")),
+        (&[("gleam.toml", "name = \"app\"\n")], None),
+        (&[("gleam.toml", "name = \"app\"\n"), ("test/app.gleam", "")], None),
+        (&[("test/app_test.gleam", "")], None),
+        (
+            &[("Makefile", "test:\n"), ("gleam.toml", "name = \"app\"\n"), ("test/app_test.gleam", "")],
+            Some("make test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_zig() {
     let t = temp("zig");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
