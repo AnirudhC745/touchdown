@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use touchdown_brain::Brain;
 use touchdown_models::Cancel;
 
+mod install;
 pub mod season;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,7 +394,7 @@ impl Game {
         if now.check.missing {
             return Ok(Verdict {
                 output: end_of(text),
-                ..Verdict::new(Call::NoCall, "A program that the tests need is not installed.")
+                ..Verdict::new(Call::NoCall, install::program(&self.root, &self.line, text))
             });
         }
         if now.check.closed {
@@ -488,7 +489,8 @@ impl Game {
         } else if let Some(python) = no_pytest(&self.line, text) {
             Some(self.get_pytest(python))
         } else if let Some(p) = lacks(text) {
-            Some(format!("{p}."))
+            let how = absent(text).map(|n| install::package(&self.root, &self.line, text, n));
+            Some(format!("{p}.{}", how.unwrap_or_default()))
         } else if all.is_empty() && now.counts.extras.is_empty() && !says_fail(text) {
             Some("The check fails, but its output does not say that a test failed.".into())
         } else {
@@ -630,18 +632,7 @@ impl Game {
     }
 
     fn get_pytest(&self, python: &str) -> String {
-        let list = touchdown_brain::pytest_list(&self.root).map(|f| crate::text::join_words(&[f]));
-        let what = list.map_or("pytest".into(), |f| format!("-r {f}"));
-        let how = match python.contains('/') {
-            true => format!("{python} -m pip install {what}"),
-            // Many systems let pip install nothing outside such a folder, and the check looks there first.
-            false => {
-                format!("{python} -m venv .venv && .venv/bin/python -m pip install {what}")
-            }
-        };
-        format!(
-            "No tests ran. This project uses pytest, and `{python}` does not have it. Install it, with all that your tests need: {how}"
-        )
+        install::pytest(&self.root, &self.line, python)
     }
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
@@ -1923,16 +1914,16 @@ fn signs(text: &str) -> Vec<String> {
 /// The Python that was asked for pytest alone and does not have it, so that no test ran.
 pub(crate) fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
     static LINE: OnceLock<Regex> = OnceLock::new();
-    let asked = LINE
-        .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern"));
+    let asked = LINE.get_or_init(|| {
+        Regex::new(r"^(?:cd \S+ && )?(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern")
+    });
     let python = asked.captures(line)?.get(1)?.as_str();
     text.lines().any(|l| l.trim_end().ends_with(": No module named pytest")).then_some(python)
 }
 
-/// Something that has to be installed. The code can also be at fault, for example with a wrong import.
-fn lacks(text: &str) -> Option<String> {
+/// The package or module that was not found.
+fn absent(text: &str) -> Option<&str> {
     static PACKAGE: OnceLock<Regex> = OnceLock::new();
-    static PROGRAM: OnceLock<Regex> = OnceLock::new();
     let package = PACKAGE.get_or_init(|| {
         Regex::new(concat!(
             r#"No module named '?([\w.-]+)|Cannot find (?:module|package) ['"]([^./'"][^'"]*)['"]"#,
@@ -1943,8 +1934,13 @@ fn lacks(text: &str) -> Option<String> {
         ))
         .expect("built-in pattern")
     });
-    if let Some(c) = package.captures(text) {
-        let name = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+    package.captures(text)?.iter().skip(1).flatten().next().map(|m| m.as_str())
+}
+
+/// Something that has to be installed. The code can also be at fault, for example with a wrong import.
+fn lacks(text: &str) -> Option<String> {
+    static PROGRAM: OnceLock<Regex> = OnceLock::new();
+    if let Some(name) = absent(text) {
         return Some(format!(
             "The package or module `{}` was not found. It may not be installed",
             crate::text::one_line(name, 80)

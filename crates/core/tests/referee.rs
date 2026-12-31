@@ -681,6 +681,49 @@ fn no_call_when_the_project_uses_pytest_and_it_is_not_installed() {
     }
 }
 
+/// The first thing that somebody sees who has just cloned a project.
+#[test]
+fn what_is_not_installed_comes_with_the_command_that_installs_it() {
+    let b = bed(&[
+        ("package.json", r#"{"devDependencies":{"vitest":"^3"},"dependencies":{"zod":"^4"}}"#),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+        (".gitignore", "node_modules\n"),
+    ]);
+    let script =
+        |name: &str| format!("echo \"Error: Cannot find package '{name}' imported from a.js\"; exit 1");
+    let says = |check: &str, parts: &[&str]| {
+        let v = judge(&b, check);
+        assert_eq!(v.call, Call::NoCall, "{check}: {v:?}");
+        for p in parts {
+            assert!(v.reason.contains(p), "{check}: {}", v.reason);
+        }
+        v.reason
+    };
+    let vitest = "echo 'sh: vitest: command not found'; exit 127";
+    says(vitest, &["`vitest`", "Run `pnpm install` once yourself, then try again."]);
+    says(&script("zod/v4"), &["`zod/v4` was not found", "Run `pnpm install` once"]);
+    // With the packages there, another install changes nothing for a name that the project never asked for.
+    put(&b, "node_modules/vitest/package.json", "{}");
+    says(&script("zod"), &["Run `pnpm install` once"]);
+    let other = says(&script("left-pad"), &["package.json does not list `left-pad`."]);
+    assert!(!other.contains("install` once"), "{other}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_python_package_that_is_missing_comes_with_the_command_that_installs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = bed(&[("requirements.txt", "PyYAML\npytest\n"), (".gitignore", ".venv\n")]);
+    let python =
+        "#!/bin/sh\necho \"E   ModuleNotFoundError: No module named 'yaml'\"\necho 'ERROR a.py'\nexit 2\n";
+    put(&b, ".venv/bin/python", python);
+    fs::set_permissions(b.project.join(".venv/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    let v = judge(&b, ".venv/bin/python -m pytest -q");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    let how = "`yaml` was not found. It may not be installed. To install what the project lists: .venv/bin/python -m pip install -r requirements.txt";
+    assert!(v.reason.contains(how), "{}", v.reason);
+}
+
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {

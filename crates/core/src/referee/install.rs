@@ -1,0 +1,235 @@
+//! What has to be installed before the tests can say something: the one next step for the user.
+
+use crate::text::one_line;
+use regex::Regex;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Programs that install packages. Where one of them is missing, it cannot install anything itself.
+const TOOLS: &[&str] = &["npm", "pnpm", "yarn", "bun", "node", "npx", "corepack"];
+
+/// The folder that the check goes to first, as in `cd web && npm test`, and how to say that.
+fn place(root: &Path, line: &str) -> (PathBuf, String) {
+    let to = line.trim().strip_prefix("cd ").and_then(|l| l.split_once(" && ")).map(|l| l.0.trim());
+    match to.filter(|d| !d.contains([' ', '"', '\'', '$', '~', '`']) && root.join(d).is_dir()) {
+        Some(d) => (root.join(d), format!(" in `{d}`")),
+        None => (root.into(), String::new()),
+    }
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    fs::read_to_string(dir.join(file)).unwrap_or_default()
+}
+
+/// The check did not start, because the shell did not find a program.
+pub(super) fn program(root: &Path, line: &str, text: &str) -> String {
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        Regex::new(r"(?m)([^\s:]+): (?:command )?not found\s*$|command not found: (\S+)\s*$")
+            .expect("built-in pattern")
+    });
+    let name = name.captures(text).and_then(|c| c.iter().skip(1).flatten().next()).map(|m| m.as_str());
+    let Some(name) = name else { return "A program that the tests need is not installed.".into() };
+    let (dir, at) = place(root, line);
+    let said = format!("The program `{}`, which the tests need, is not installed.", one_line(name, 60));
+    match dir.join("package.json").is_file() && !dir.join("node_modules").exists() && !TOOLS.contains(&name) {
+        true => format!(
+            "{said} The packages of this project are not installed. Run `{} install`{at} once yourself, then try again.",
+            touchdown_brain::package_tool(&dir)
+        ),
+        false => said,
+    }
+}
+
+/// How to get a package that was not found, after a sentence that names it.
+pub(super) fn package(root: &Path, line: &str, text: &str, name: &str) -> String {
+    let (dir, at) = place(root, line);
+    let is = |says: &[&str]| says.iter().any(|s| text.contains(&format!("{s}{name}")));
+    if is(&["No module named '", "No module named ", "No package metadata was found for "]) {
+        let python = python_of(line);
+        return match python.and_then(|p| environment(&dir, p, false)) {
+            Some(how) => format!(" To install what the project lists{at}: {how}"),
+            None => String::new(),
+        };
+    }
+    let script = ["module", "package"].iter().any(|w| is(&[&format!("Cannot find {w} '")]));
+    if !(script || is(&["Failed to resolve import \""])) || !dir.join("package.json").is_file() {
+        return String::new();
+    }
+    let name = script_package(name);
+    match dir.join("node_modules").exists() && !listed(&dir, name) {
+        true => format!(" package.json{at} does not list `{}`.", one_line(name, 60)),
+        false => format!(
+            " Run `{} install`{at} once yourself, then try again.",
+            touchdown_brain::package_tool(&dir)
+        ),
+    }
+}
+
+/// `zod/v4` belongs to the package `zod`, and `@a/b/c` to `@a/b`.
+fn script_package(name: &str) -> &str {
+    let parts = if name.starts_with('@') { 2 } else { 1 };
+    name.match_indices('/').nth(parts - 1).map_or(name, |(at, _)| &name[..at])
+}
+
+/// Whether package.json asks for this package.
+fn listed(dir: &Path, name: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(&read(dir, "package.json")).unwrap_or_default();
+    ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+        .iter()
+        .any(|k| v[k].get(name).is_some())
+}
+
+fn python_of(line: &str) -> Option<&str> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let line_ =
+        LINE.get_or_init(|| Regex::new(r"^(?:cd \S+ && )?(\S*python[\d.]*) ").expect("built-in pattern"));
+    Some(line_.captures(line.trim())?.get(1)?.as_str())
+}
+
+/// What to say when `python` does not have pytest.
+pub(super) fn pytest(root: &Path, line: &str, python: &str) -> String {
+    let (dir, at) = place(root, line);
+    let how = environment(&dir, python, true).unwrap_or_default();
+    format!(
+        "No tests ran. This project uses pytest, and `{python}` does not have it. Install it{at}, with all that your tests need: {how}"
+    )
+}
+
+/// The command that installs what the tests need, for the tool that this project uses. Without `anyway` only
+/// if the project says somewhere what it needs.
+fn environment(dir: &Path, python: &str, anyway: bool) -> Option<String> {
+    let has = |f: &str| dir.join(f).is_file();
+    let project = read(dir, "pyproject.toml");
+    if has("uv.lock") {
+        return Some("uv sync".into());
+    }
+    if has("pdm.lock") {
+        return Some("pdm install".into());
+    }
+    // These two keep the packages far from the project, where the check finds them only when they start it.
+    let far = |install: &str, tool: &str| match python.contains('/') {
+        true => install.into(),
+        false => format!("{install}, and then start it with: {tool} run {} ref", crate::shell::own_command()),
+    };
+    if has("poetry.lock") || project.contains("[tool.poetry]") {
+        return Some(far("poetry install", "poetry"));
+    }
+    if has("Pipfile") {
+        return Some(far("pipenv install --dev", "pipenv"));
+    }
+    let list = touchdown_brain::pytest_list(dir);
+    let what = match list {
+        Some(f) => format!("-r {}", crate::text::join_words(&[f])),
+        None if has("requirements.txt") => "-r requirements.txt pytest".into(),
+        None if project.contains("[build-system]") || has("setup.py") => "-e . pytest".into(),
+        None if anyway => "pytest".into(),
+        None => return None,
+    };
+    // An environment that uv made has no pip.
+    if python.starts_with(".venv/") && read(dir, ".venv/pyvenv.cfg").lines().any(|l| l.starts_with("uv = ")) {
+        return Some(format!("uv pip install {what}"));
+    }
+    let active = ["VIRTUAL_ENV", "CONDA_PREFIX"].iter().any(|v| std::env::var_os(v).is_some());
+    Some(match python.contains('/') || active {
+        true => format!("{python} -m pip install {what}"),
+        // Many systems let pip install nothing outside such a folder, and the check looks there first.
+        false => format!("{python} -m venv .venv && .venv/bin/python -m pip install {what}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("td-install-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (f, text) in files {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn each_python_tool_gets_its_own_command() {
+        let project = "[project]\nname = \"a\"\n";
+        for (i, (files, python, want)) in [
+            (vec![("uv.lock", ""), ("pyproject.toml", project)], "python3", "uv sync"),
+            (vec![("pdm.lock", "")], "python3", "pdm install"),
+            (vec![("poetry.lock", "")], ".venv/bin/python", "poetry install"),
+            (
+                vec![("requirements.txt", "pytest\n")],
+                "venv/bin/python",
+                "venv/bin/python -m pip install -r requirements.txt",
+            ),
+            (
+                vec![("requirements.txt", "flask\n")],
+                ".venv/bin/python",
+                ".venv/bin/python -m pip install -r requirements.txt pytest",
+            ),
+            (vec![("setup.py", "")], ".venv/bin/python", ".venv/bin/python -m pip install -e . pytest"),
+            (
+                vec![("requirements.txt", "pytest\n"), (".venv/pyvenv.cfg", "home = /x\nuv = 0.9.1\n")],
+                ".venv/bin/python",
+                "uv pip install -r requirements.txt",
+            ),
+            (vec![("pyproject.toml", project)], ".venv/bin/python", ".venv/bin/python -m pip install pytest"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = folder(&format!("py{i}"), &files);
+            assert_eq!(environment(&dir, python, true).as_deref(), Some(want), "{files:?}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+        // The packages of these two are far away, so the ref has to be started by them.
+        for (tool, file, text) in
+            [("poetry", "pyproject.toml", "[tool.poetry]\nname = \"a\"\n"), ("pipenv", "Pipfile", "")]
+        {
+            let dir = folder(tool, &[(file, text)]);
+            let how = environment(&dir, "python3", true).unwrap();
+            assert!(
+                how.starts_with(&format!("{tool} install")) && how.contains(&format!("{tool} run ")),
+                "{how}"
+            );
+            assert!(how.ends_with(" ref"), "{how}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+        // Where the project does not say what it needs, there is no command to give.
+        let dir = folder("none", &[("a.py", "")]);
+        assert_eq!(environment(&dir, ".venv/bin/python", false), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_package_of_a_module() {
+        for (module, package) in [("zod", "zod"), ("zod/v4", "zod"), ("@a/b", "@a/b"), ("@a/b/c/d", "@a/b")] {
+            assert_eq!(script_package(module), package);
+        }
+    }
+
+    #[test]
+    fn names_the_program_that_is_missing() {
+        let dir = folder("sh", &[("package.json", "{}"), ("web/package.json", "{}"), ("web/yarn.lock", "")]);
+        for text in [
+            "sh: vitest: command not found\n",
+            "sh: 1: vitest: not found\n",
+            "zsh:1: command not found: vitest",
+        ] {
+            let said = program(&dir, "npm test", text);
+            assert!(said.contains("`vitest`") && said.contains("Run `npm install` once"), "{said}");
+        }
+        let said = program(&dir, "cd web && yarn test", "/bin/sh: jest: command not found\n");
+        assert!(said.contains("Run `yarn install` in `web` once"), "{said}");
+        // It cannot install itself, and what is there already does not help.
+        let said = program(&dir, "npm test", "sh: npm: command not found\n");
+        assert_eq!(said, "The program `npm`, which the tests need, is not installed.");
+        fs::create_dir(dir.join("node_modules")).unwrap();
+        let said = program(&dir, "npm test", "sh: docker: command not found\n");
+        assert_eq!(said, "The program `docker`, which the tests need, is not installed.");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -283,7 +283,8 @@ fn dotnet_tests(root: &Path) -> Option<String> {
     }
 }
 
-fn package_tool(root: &Path) -> &'static str {
+/// The program that installs the packages of package.json and runs its scripts.
+pub fn package_tool(root: &Path) -> &'static str {
     [("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("bun.lock", "bun")]
         .iter()
         .find(|(f, _)| root.join(f).exists())
