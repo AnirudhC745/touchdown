@@ -442,7 +442,7 @@ impl Season<'_> {
             return Some(format!("No tests ran. {}", crate::cargo::CLOSED));
         }
         if let Some(u) = &r.check.unfetched {
-            return Some(format!("No tests ran. {}", u.why()));
+            return Some(u.untested());
         }
         if no_tests(&r.check.text, r.counts.passed) {
             return Some("No tests ran.".into());

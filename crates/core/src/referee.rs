@@ -400,7 +400,7 @@ impl Game {
             return no_call(&format!("No tests ran. {}", crate::cargo::CLOSED));
         }
         if let Some(u) = &now.check.unfetched {
-            let mut reason = format!("No tests ran. {} {}", u.why(), u.advice());
+            let mut reason = format!("{} {}", u.untested(), u.advice());
             // The change can be to blame, for example with a wrong name. Nobody can tell from here.
             match self.point.as_ref().ok().and_then(|p| Some((eyes?.changed(p)?, p))) {
                 Some((mut files, p)) => {

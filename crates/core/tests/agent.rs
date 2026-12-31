@@ -2681,3 +2681,62 @@ fn only_commands_without_internet_do_not_try_again() {
     let all = b.fake.chats().last().unwrap()["messages"].to_string();
     assert!(all.contains("cargo=0 npm=0 uv=0.") && all.contains("cargo= npm= uv=."), "{all}");
 }
+
+/// The second look writes `file` and runs it with `run`. The main model makes `change`.
+fn looked_with(files: &[(&str, &str)], change: Vec<Reply>, file: (&str, &str), run: &str) -> Bed {
+    let mut main = change.into_iter();
+    let write = json!({"path": file.0, "content": file.1});
+    let end = format!("One test.\nWhy it_works: \"make it work\"\nRun: `{run}`");
+    let mut wrote = false;
+    let b = Bed::new(files, move |v| {
+        if !v["messages"].to_string().contains("Somebody made this change for it") {
+            return main.next().unwrap_or(Reply::text("done"));
+        }
+        match std::mem::replace(&mut wrote, true) {
+            true => Reply::text(&end),
+            false => Reply::call("write_file", write.clone()),
+        }
+    });
+    git(&b.project, &["add", "."]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b.router.config.write().unwrap().second_look = true;
+    b
+}
+
+/// What the second look said in the end.
+fn seen(b: &Bed) -> String {
+    let events = b.ui.events.lock().unwrap();
+    let ends = events.iter().filter_map(|e| match e {
+        Event::ToolEnd { title, summary, .. } if title == "Second look" => Some(summary.clone()),
+        _ => None,
+    });
+    ends.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn code_whose_tests_could_not_start_did_not_fail_them() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    // Before the change, a package was needed that nobody can download here.
+    let plain = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+    let needs = "[dependencies]\nmade-up = { version = \"1\", registry = \"far\" }\n[workspace]\n";
+    let files = [
+        ("Cargo.toml", &*plain.replace("[workspace]\n", needs)),
+        (".cargo/config.toml", "[registries.far]\nindex = \"sparse+http://made-up.invalid/\"\n"),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", "pub fn one() -> u8 {\n    1\n}\n"),
+    ];
+    let change = vec![edit("Cargo.toml", needs, "[workspace]\n"), edit("src/lib.rs", "1\n", "2 - 1\n")];
+    let test = ("tests/new_test.rs", "#[test]\nfn it_works() {\n    assert_eq!(app::one(), 1);\n}\n");
+    let b = looked_with(&files, change, test, "cargo test -q --test new_test");
+    b.agent_with(|o| o.check = Some("cargo test -q".into())).turn("make it work").unwrap();
+    assert_eq!(seen(&b), "new tests pass, but could not run on the code as it was");
+    // Or the change brings the program that runs them.
+    let change =
+        vec![shell("printf 'sh \"$1\"' > run-it; chmod +x run-it; echo 2 > a.py"), Reply::text("done")];
+    let test = ("test_new.sh", "echo '1 passed in 0.1s'\n");
+    let b = looked_with(&[("a.py", "1\n")], change, test, "./run-it test_new.sh");
+    b.agent_with(|o| o.check = Some("true".into())).turn("make it work").unwrap();
+    assert_eq!(seen(&b), "new tests pass, but could not run on the code as it was");
+}

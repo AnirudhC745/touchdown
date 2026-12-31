@@ -406,4 +406,8 @@ fn a_commit_whose_packages_cannot_be_downloaded_broke_nothing() {
     let r = record_with(&b, 3, |o| o.check = Some("cargo test -q".into()));
     assert_eq!(calls(&r), [Touchdown, NoCall, Touchdown], "{r:?}");
     assert!(r.rows[1].reason.contains("Cargo could not get packages such as `made-up`"), "{r:?}");
+    // The same when another part ran before it.
+    let r = record_with(&b, 3, |o| o.check = Some("echo 3 passed in 0.1s && cargo test -q".into()));
+    assert_eq!(calls(&r), [Touchdown, NoCall, Touchdown], "{r:?}");
+    assert!(r.rows[1].reason.starts_with("The first part passes"), "{r:?}");
 }
