@@ -85,8 +85,11 @@ pub(crate) fn refused(text: &str, root: &Path) -> bool {
     let mut near = false;
     while let Some(l) = lines.next() {
         let why = |l: &str| NO.iter().any(|n| l.contains(n));
-        let place = l.contains("failed to ") && places.iter().flatten().any(|p| l.contains(p));
-        near |= place && (why(l) || lines.peek().is_some_and(|l| why(l)));
+        let place = places.iter().flatten().any(|p| l.contains(p));
+        let cargo = l.contains("failed to ") && (why(l) || lines.peek().is_some_and(|l| why(l)));
+        // Since 1.101, git itself can say it: `error: cannot open '…/FETCH_HEAD': Read-only file system`.
+        let git = ["error: ", "fatal: "].iter().any(|s| l.trim_start().starts_with(s)) && why(l);
+        near |= place && (cargo || git);
     }
     let Ok(root) = root.canonicalize() else { return false };
     if near {
@@ -606,6 +609,31 @@ mod tests {
 
         fn clean(&self) {
             clean(&self.0.join("list"));
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_seen_in_the_words_of_cargo_and_of_git() {
+        let b = Bed::new("words");
+        let at = users().join("git/db/demo-0123456789abcdef").display().to_string();
+        let git = |place: &str, why: &str| {
+            format!(
+                "    Updating git repository `file:///demo`\nerror: cannot open '{place}/FETCH_HEAD': {why}\n"
+            )
+        };
+        for why in ["Read-only file system", "Operation not permitted"] {
+            assert!(refused(&git(&at, why), &b.0), "{why}");
+        }
+        let cargo =
+            format!("error: failed to open `{at}/x`\n\nCaused by:\n  Permission denied (os error 13)\n");
+        assert!(refused(&cargo, &b.0));
+        // Somewhere else, for another reason, or in the words of a program.
+        for no in [
+            git("/srv/demo", "Read-only file system"),
+            git(&at, "No such file or directory"),
+            format!("my test read {at}/FETCH_HEAD: Permission denied\n"),
+        ] {
+            assert!(!refused(&no, &b.0), "{no}");
         }
     }
 
