@@ -11,7 +11,7 @@ const SHARED: &[&str] = &[
     "go/pkg",
     ".cache/go-build",
     "Library/Caches/go-build",
-    ".pnpm-store",
+    OLD_PNPM,
     ".local/share/pnpm/store",
     "Library/pnpm/store",
     ".yarn/berry",
@@ -27,6 +27,9 @@ const SHARED: &[&str] = &[
     ".gradle/workers",
     ".gradle/wrapper",
 ];
+
+/// Where pnpm kept its packages up to version 6.
+const OLD_PNPM: &str = ".pnpm-store";
 
 /// The folder around these is closed, so a tool could not make it when it runs for the first time.
 const FIRST_USE: &[(&str, &str)] = &[
@@ -100,6 +103,18 @@ pub(crate) fn writable() -> Vec<PathBuf> {
     SHARED.iter().map(|s| home.join(s)).chain([own()]).collect()
 }
 
+/// Whether pnpm 6 or older made the lock file of this project. pnpm 7 began with 5.4.
+fn has_old_pnpm(root: &Path) -> bool {
+    let (at, mut start) = (root.join("pnpm-lock.yaml"), String::new());
+    // Anything else than a file could keep us waiting.
+    if at.is_file()
+        && let Ok(f) = std::fs::File::open(at)
+    {
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(f, 21), &mut start);
+    }
+    start.strip_prefix("lockfileVersion: 5.").is_some_and(|v| v.starts_with(['0', '1', '2', '3']))
+}
+
 /// Makes the folders. `bwrap` can only open what is there.
 pub(crate) fn prepare(write: &[PathBuf]) {
     let own = own();
@@ -109,7 +124,12 @@ pub(crate) fn prepare(write: &[PathBuf]) {
     let (home, root) = (user_home(), &write[0]);
     for s in SHARED {
         let at = home.join(s);
-        if FIRST_USE.iter().any(|(sign, f)| s.starts_with(f) && root.join(sign).exists()) {
+        if *s == OLD_PNPM {
+            // Right in the home, so nothing else tells whether this user has it.
+            if has_old_pnpm(root) {
+                let _ = std::fs::create_dir(at);
+            }
+        } else if FIRST_USE.iter().any(|(sign, f)| s.starts_with(f) && root.join(sign).exists()) {
             let _ = std::fs::create_dir_all(at);
         } else if cfg!(target_os = "linux") && !s.starts_with(".cache") {
             // Only for tools that this user has: without the folder around it, this does nothing.

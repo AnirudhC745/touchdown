@@ -472,3 +472,30 @@ fn a_crystal_spec_that_is_gone_is_no_repair() {
     assert_eq!(calls(&r), [Touchdown, NoGood, Touchdown], "{r:?}");
     assert_eq!(r.rows[1].repaired, None, "{r:?}");
 }
+
+/// The script must not hold a whole name, because the search looks in every file.
+#[test]
+fn an_rspec_test_that_passes_again_is_a_repair_and_one_that_is_gone_is_not() {
+    let run = r#"grep -q bad lib/cart.rb || { printf '\n2 examples, 0 failures\n'; exit 0; }
+printf '\n2 examples, 2 failures\n\nFailed examples:\n\nrspec ./spec/cart_spec.rb:3 # Cart%s adds up\nrspec ./spec/cart_spec.rb:7 # Cart when %s is zero\n' '#total' empty
+exit 1
+"#;
+    let spec = |name: &str| {
+        format!(
+            "RSpec.describe Cart do\n  describe '#total' do\n    {name} do\n    end\n  end\n  context \"when empty\" do\n    it('is zero') do\n    end\n  end\nend\n"
+        )
+    };
+    let (there, skipped) = (spec("it 'adds up'"), spec("xit 'adds up'"));
+    let first = [("run.sh", run), ("lib/cart.rb", "good"), ("spec/cart_spec.rb", &*there)];
+    let b = Bed::script(&first, vec![]);
+    commit(&b, "first", &[]);
+    commit(&b, "Faster", &[("lib/cart.rb", "bad")]);
+    commit(&b, "Repair it", &[("lib/cart.rb", "good")]);
+    commit(&b, "Tidy", &[("lib/cart.rb", "bad")]);
+    commit(&b, "Skip it", &[("lib/cart.rb", "good"), ("spec/cart_spec.rb", &skipped)]);
+    let r = record_with(&b, 5, |o| o.check = Some("sh run.sh".into()));
+    assert_eq!(calls(&r), [Touchdown, NoGood, Touchdown, NoGood, Touchdown], "{r:?}");
+    assert_eq!(r.rows[1].failed, ["Cart#total adds up", "Cart when empty is zero"]);
+    assert_eq!(r.rows[1].repaired, Some((r.rows[2].commit.clone(), 1)));
+    assert_eq!(r.rows[3].repaired, None, "{r:?}");
+}
