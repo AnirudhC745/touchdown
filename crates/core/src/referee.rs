@@ -1946,9 +1946,9 @@ fn signs(text: &str) -> Vec<String> {
 /// The Python that was asked for pytest alone and does not have it, so that no test ran.
 pub(crate) fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
     static LINE: OnceLock<Regex> = OnceLock::new();
-    let asked = LINE.get_or_init(|| {
-        Regex::new(r"^(?:cd \S+ && )?(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern")
-    });
+    let asked = LINE
+        .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|\n]*)?$").expect("built-in pattern"));
+    let line = crate::text::after_cd(line).map_or(line, |l| l.1);
     let python = asked.captures(line)?.get(1)?.as_str();
     text.lines().any(|l| l.trim_end().ends_with(": No module named pytest")).then_some(python)
 }
@@ -2806,6 +2806,25 @@ fn leads_back(dir: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_check_that_is_pytest_alone_lacks_pytest() {
+        let said = "/usr/bin/python3: No module named pytest";
+        let quoted = ["cd 'my back' && python3 -m pytest -q", r"cd 'it'\''s' && python3 -m pytest -q"];
+        let double = "cd \"my back\" && python3 -m pytest -q";
+        let plain = ["python3 -m pytest -q", "cd api && .venv/bin/python -m pytest"];
+        for line in plain.into_iter().chain(quoted).chain([double]) {
+            assert!(no_pytest(line, said).is_some(), "{line}");
+        }
+        // Something else runs after it, so its message does not mean that nothing was tested.
+        for line in [
+            "python3 -m pytest -q; npm test",
+            "python3 -m pytest -q\nnpm test",
+            "cd 'a; b && python3 -m pytest -q",
+        ] {
+            assert_eq!(no_pytest(line, said), None, "{line}");
+        }
+    }
 
     const NO_SHARD: &str = "Showing last frame. Use --error-trace for full trace.\n\nIn src/cart.cr:1:1\n\n 1 | require \"far/deep\"\n     ^\nError: can't find file 'far/deep'\n\nIf you're trying to require a shard:\n- Did you remember to run `shards install`?\n";
 
