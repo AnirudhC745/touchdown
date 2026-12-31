@@ -499,6 +499,18 @@ fn a_test_that_failed_before_is_not_held_against_new_work() {
     assert!(git(&b.project, &["branch"]).contains("touchdown/"));
 }
 
+/// Two tests are called `adds`. The first one failed at the start, and with the new work it is the second one.
+#[test]
+fn another_test_with_the_same_name_is_no_old_failure() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let check = "grep -q a a.py && { echo 'not ok 1 - adds'; echo 'ok 2 - adds'; } || { echo 'ok 1 - adds'; \
+                 echo 'not ok 2 - adds'; }; echo '# pass 1'; echo '# fail 1'; exit 1";
+    b.agent_with(|o| o.check = Some(check.into())).turn("do both").unwrap();
+    let said = b.tool_results()[0].clone();
+    assert!(!said.contains("as it did before") && said.contains("the check fails on it"), "{said}");
+    assert_eq!(b.read("a.py"), "a\n");
+}
+
 /// The tests ran on the combined work and failed, but on the project as it was they never came to an end.
 #[test]
 fn nobody_is_blamed_or_cleared_when_the_start_could_not_be_tested() {

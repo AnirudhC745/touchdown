@@ -4,6 +4,7 @@
 
 use regex::Regex;
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 
 macro_rules! re {
     ($pattern:expr) => {{
@@ -22,6 +23,8 @@ pub(super) struct Runs {
     pub failed: Vec<String>,
     /// Files, where the name alone does not say which test it is.
     pub places: Vec<String>,
+    /// Names that several tests can have, each with the file or whatever else tells them apart.
+    pub which: Vec<(String, String)>,
 }
 
 impl Runs {
@@ -54,12 +57,238 @@ pub(super) fn read(text: &str) -> Vec<Runs> {
 /// The same name more than once: in other classes that the tool does not tell, or run again with other
 /// settings. Each one stays, so that one failure more does not look like an old one.
 pub(super) fn once(names: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = HashMap::new();
     let mut nth = |n: String| {
         let times = seen.entry(n.clone()).and_modify(|t| *t += 1).or_insert(1);
         if *times == 1 { n } else { format!("{n} (time {times})") }
     };
     names.into_iter().map(&mut nth).collect()
+}
+
+/// The name without what [`once`] added.
+pub(super) fn bare(name: &str) -> &str {
+    re!(r" \(time \d+\)$").find(name).map_or(name, |m| &name[..m.start()])
+}
+
+/// Which of the tests with the same name failed: `2 of 3`. Names that only one test has are left out.
+fn numbered(all: &[(String, bool)]) -> Vec<(String, String)> {
+    let mut total = HashMap::new();
+    all.iter().for_each(|(n, _)| *total.entry(n).or_insert(0) += 1);
+    let mut seen = HashMap::new();
+    let mut out = vec![];
+    for (name, bad) in all {
+        let nth = seen.entry(name).or_insert(0);
+        *nth += 1;
+        if *bad && total[name] > 1 {
+            out.push((name.clone(), format!("{nth} of {}", total[name])));
+        }
+    }
+    out
+}
+
+/// Tests under their groups, each group two further in. `item` has the space before a test, its mark and its
+/// title. Every line has to be one of these, or the path that comes out is one that no test has.
+fn tree(lines: &[&str], item: &Regex, bad: impl Fn(&str) -> bool) -> Vec<(String, bool)> {
+    let (mut out, mut groups) = (vec![], Vec::<(usize, &str)>::new());
+    for l in lines {
+        let part = l.trim_start();
+        let deep = l.len() - part.len();
+        if part.is_empty() || deep < 2 {
+            continue;
+        }
+        groups.retain(|g| g.0 < deep);
+        if let Some(c) = item.captures(l) {
+            let title = c.get(3).map_or("", |m| m.as_str());
+            let path: Vec<&str> = groups.iter().map(|g| g.1).chain([title]).collect();
+            out.push((path.join(" › "), bad(&c[2])));
+        } else {
+            groups.push((deep, part.trim_end()));
+        }
+    }
+    out
+}
+
+/// What tools say that list every test, also those that passed: see [`numbered`]. Jest and Vitest do that
+/// only sometimes. Their names have the file already, so only two tests in one file can share one.
+pub(super) fn listed(text: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let point = re!(r"^\s*(not )?ok \d+ - (.+?)(?: # .*)?\s*$");
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tap: Vec<_> =
+        lines.iter().filter_map(|l| point.captures(l)).map(|c| (words(&c[2]), c.get(1).is_some())).collect();
+    let mut out = numbered(&tap);
+    let heads = |re: &Regex| -> Vec<(usize, String)> {
+        lines.iter().enumerate().filter_map(|(i, l)| Some((i, re.captures(l)?[1].to_string()))).collect()
+    };
+    let jest = heads(re!(r"^ ?(?:FAIL|PASS) +(\S.*?)(?: \([\d.]+ ?m?s[^()]*\))?$"));
+    let item = re!(r"^( {2,})([✓✕○✎]) (?:skipped |todo )?(.+?)(?: \(\d[\d.]* m?s\))?$");
+    for (n, (at, file)) in jest.iter().enumerate() {
+        let part = &lines[at + 1..jest.get(n + 1).map_or(lines.len(), |j| j.0)];
+        let end = part.iter().position(|l| l.starts_with("  ● ")).unwrap_or(part.len());
+        let found = numbered(&tree(&part[..end], item, |m| m == "✕"));
+        out.extend(found.into_iter().map(|(n, w)| (format!("{file} › {n}"), w)));
+    }
+    let vitest = heads(re!(r"^ ❯ (\S.*?) \(\d+ tests?\b.*\).*$"));
+    let item = re!(r"^( {3,})([✓×↓✗]) (.+?)(?: \d+ms)?$");
+    for (at, file) in vitest {
+        let part = lines[at + 1..].iter().take_while(|l| l.starts_with("   "));
+        let all: Vec<_> = part
+            .filter_map(|l| item.captures(l))
+            .map(|c| (format!("{file} > {}", &c[3]), "×✗".contains(&c[2])))
+            .collect();
+        out.extend(numbered(&all));
+    }
+    out
+}
+
+/// What the test runner of Node says failed.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Node {
+    /// File, groups and title.
+    pub names: Vec<String>,
+    /// How many it counts. A test around others fails with them and is counted, but it has no name here.
+    pub count: u32,
+    /// The names add up to that.
+    pub whole: bool,
+    pub which: Vec<(String, String)>,
+}
+
+/// A test or a group in the output of Node. It comes after all that is in it.
+#[derive(Default)]
+struct Point<'a> {
+    deep: usize,
+    /// The groups around it, and its title.
+    path: Vec<String>,
+    /// The line without the space before it. `None` for TAP.
+    line: Option<&'a str>,
+    bad: bool,
+    group: bool,
+    /// In TAP: it is a `describe`, and it failed only because of what is in it.
+    suite: bool,
+    follows: bool,
+    file: Option<String>,
+}
+
+/// Node writes one of these two, and it says nowhere which file a test that passed is in:
+/// ```text
+///     not ok 1 - adds                         ▶ cart
+///       ---                                     ✖ adds (0.4ms)
+///       type: 'test'                          ✖ cart (0.8ms)
+///       location: '/w/test/a.test.js:4:3'     ℹ suites 1
+///       ...                                   ℹ fail 1
+/// not ok 1 - cart                             ✖ failing tests:
+/// # suites 1                                  test at test/a.test.js:4:3
+/// # fail 1                                    ✖ adds (0.4ms)
+/// ```
+pub(super) fn node(text: &str) -> Option<Node> {
+    let lines: Vec<&str> = text.lines().collect();
+    let sum = |re: &Regex| total::<1>(re, &lines).map(|n| n[0]);
+    let suites = sum(re!(r"^(?:#|ℹ) suites (\d+)$"))?;
+    let tests = sum(re!(r"^(?:#|ℹ) tests (\d+)$")).unwrap_or(0);
+    let count = sum(re!(r"^(?:#|ℹ) (?:fail|cancelled) (\d+)$")).unwrap_or(0);
+    let in_tap = sum(re!(r"^# (?:fail|cancelled) (\d+)$")).unwrap_or(0);
+    let tap = re!(r"^( *)(not ok|ok) \d+ - (.*?)( # (?:SKIP|TODO|EXPECTED FAILURE)\b.*)?$");
+    let spec = re!(r"^( *)([✔✖﹣⚠▶]) (.+)$");
+    let time = re!(r"^(.*) \(\d[\d.]*ms\)( # .*)?$");
+    let known = re!(r"^( +)(type|location|failureType): '(.*)'$");
+    let mut all: Vec<Point> = vec![];
+    let mut list: Vec<(String, &str)> = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        let mut p = if let Some(c) = tap.captures(l) {
+            let title = c[3].replace("\\#", "#").replace("\\\\", "\\");
+            let deep = c[1].len();
+            let bad = &c[2] == "not ok" && c.get(4).is_none();
+            let mut p = Point { deep, path: vec![title], bad, ..Point::default() };
+            for l in lines[i + 1..].iter().take_while(|l| l.trim() != "...").take_while(|l| !tap.is_match(l))
+            {
+                // What an error says stands further in.
+                match known.captures(l).filter(|k| k[1].len() == deep + 2) {
+                    Some(k) if &k[2] == "type" => p.suite = &k[3] == "suite",
+                    Some(k) if &k[2] == "location" => p.file = Some(place(&k[3])),
+                    Some(k) => p.follows = &k[3] == "subtestsFailed",
+                    None => {}
+                }
+            }
+            p
+        } else if let Some(c) = spec.captures(l).filter(|_| *l != "✖ failing tests:") {
+            let timed = time.captures(&c[3]);
+            // Before a group, only its name.
+            if &c[2] == "▶" && timed.is_none() {
+                continue;
+            }
+            let line = l.trim();
+            let (title, note) = match &timed {
+                Some(t) => (t[1].to_string(), t.get(2).is_some()),
+                None => (c[3].to_string(), c[3].ends_with(" # TODO") || c[3].ends_with(" # SKIP")),
+            };
+            let at = i.checked_sub(1).and_then(|i| lines[i].strip_prefix("test at "));
+            if let Some(at) = at {
+                if &c[2] == "✖" && !note {
+                    list.push((place(at), line));
+                }
+                continue;
+            }
+            let bad = &c[2] == "✖" && !note;
+            Point { deep: c[1].len(), path: vec![title], line: Some(line), bad, ..Point::default() }
+        } else {
+            continue;
+        };
+        for inner in all.iter_mut().rev().take_while(|q| q.deep > p.deep) {
+            inner.path.insert(0, p.path[0].clone());
+            p.group = true;
+        }
+        all.push(p);
+    }
+    let mut whole = all.len() as u32 >= tests.saturating_add(suites);
+    whole &= all.iter().filter(|p| p.line.is_none() && p.bad && !p.suite).count() == in_tap as usize;
+    // Of tests with the same line, the first in the list is the first above. An older version marks a group
+    // that failed like all others.
+    let words = |l: &str| l.trim_start_matches(['✖', '▶']).to_string();
+    let mut by_line = HashMap::<String, VecDeque<usize>>::new();
+    for (i, p) in all.iter().enumerate() {
+        if let Some(l) = p.line.filter(|l| l.starts_with(['✖', '▶'])) {
+            by_line.entry(words(l)).or_default().push_back(i);
+        }
+    }
+    let named = list.len() as u32;
+    for (file, line) in list {
+        match by_line.get_mut(&words(line)).and_then(VecDeque::pop_front) {
+            Some(i) => (all[i].file, all[i].bad) = (Some(file), true),
+            None => whole = false,
+        }
+    }
+    for p in all.iter_mut().filter(|p| p.line.is_some() && p.file.is_none()) {
+        whole &= !p.bad || p.group;
+        p.follows = true;
+    }
+    let around = all.iter().filter(|p| p.line.is_some() && p.group && p.follows).count() as u32;
+    let in_spec = count - in_tap.min(count);
+    whole &= in_spec <= named + around && named <= in_spec.saturating_add(suites);
+    let title = |p: &Point| {
+        let path = p.path.join(" › ").split_whitespace().collect::<Vec<_>>().join(" ");
+        match &p.file {
+            // A file that could not run has its own name.
+            Some(f) if *f != path && !path.ends_with(&format!("/{f}")) => format!("{f} › {path}"),
+            Some(f) => f.clone(),
+            None => path,
+        }
+    };
+    let listed: Vec<(String, bool)> = all.iter().map(|p| (p.path.join(" › "), p.bad && !p.follows)).collect();
+    let bad: Vec<&Point> = all.iter().filter(|p| p.bad && !p.follows).collect();
+    // `numbered` leaves out names that only one test has.
+    let mut twins = HashMap::<String, VecDeque<String>>::new();
+    numbered(&listed).into_iter().for_each(|(n, w)| twins.entry(n).or_default().push_back(w));
+    let which = bad.iter().filter_map(|p| {
+        let nth = twins.get_mut(&p.path.join(" › "))?.pop_front()?;
+        Some((title(p), nth))
+    });
+    let which = which.collect();
+    Some(Node { names: once(bad.into_iter().map(title).collect()), count, whole, which })
+}
+
+/// Without the line and the column.
+fn place(at: &str) -> String {
+    re!(r"(?::\d+){1,2}$").replace(at, "").into_owned()
 }
 
 /// pnpm runs several scripts at once and puts `folder script: ` before each line. This puts the lines of
@@ -114,7 +343,7 @@ fn names(re: &Regex, lines: &[&str]) -> Vec<String> {
 fn mocha(lines: &[&str]) -> Option<Runs> {
     let count = |i: usize, re: &Regex| numbers::<1>(re, lines.get(i)?).map(|n| n[0]);
     let mut out = None;
-    let mut i = 0;
+    let (mut i, mut start) = (0, 0);
     while i < lines.len() {
         let Some(passed) = count(i, re!(r"^  (\d+) passing(?: \(\S+\))?$")) else {
             i += 1;
@@ -123,6 +352,9 @@ fn mocha(lines: &[&str]) -> Option<Runs> {
         i += 1;
         let run = out.get_or_insert(Runs::default());
         run.passed += passed;
+        let item = re!(r"^( {2,})(\d+\)|[✔✓√-]) (.+?)(?: \(\d+ms\))?$");
+        let all = tree(&lines[start..i - 1], item, |m| m.ends_with(')'));
+        run.which.extend(numbered(&all));
         if let Some(n) = count(i, re!(r"^  (\d+) pending$")) {
             run.skipped += n;
             i += 1;
@@ -145,9 +377,17 @@ fn mocha(lines: &[&str]) -> Option<Runs> {
                 i += 1;
             }
             if let Some(name) = title.join(" › ").strip_suffix(':') {
+                // Some reporters list no tests. Then only the file can tell two with the same name apart.
+                if !all.iter().any(|(n, _)| n == name) {
+                    let file = re!(r"(?:at (?:async )?Context\.\S+ \(|resolves\. \()(.+?)(?::\d+)*\)$");
+                    let said = lines[i..].iter().take_while(|l| !re!(r"^  \d+\) ").is_match(l));
+                    let at = said.filter_map(|l| file.captures(l)).next();
+                    run.which.extend(at.map(|c| (name.to_string(), c[1].to_string())));
+                }
                 run.failed.push(name.into());
             }
         }
+        start = i;
     }
     out
 }
@@ -159,14 +399,14 @@ fn maven(lines: &[&str]) -> Option<Runs> {
     let new = re!(r"^\[ERROR\] ([\w$.]+\S.*?) -- Time elapsed: [\d.,]+ s <<< (?:ERROR|FAILURE)!$");
     let broken = failures + errors;
     let passed = ran.checked_sub(broken + skipped)?;
-    Some(Runs { passed, skipped, broken, failed: names(new, lines), places: vec![] })
+    Some(Runs { passed, skipped, broken, failed: names(new, lines), ..Runs::default() })
 }
 
 fn gradle(lines: &[&str]) -> Option<Runs> {
     let sum = re!(r"^(\d+) tests? completed, (\d+) failed(?:, (\d+) skipped)?$");
     let [ran, broken, skipped] = total(sum, lines)?;
     let failed = names(re!(r"^([^\s>].* > .+) FAILED$"), lines);
-    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, places: vec![] })
+    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, ..Runs::default() })
 }
 
 fn minitest(lines: &[&str]) -> Option<Runs> {
@@ -181,7 +421,7 @@ fn minitest(lines: &[&str]) -> Option<Runs> {
         failed.push(re!(r"#test_\d{4}_").replace(&c[1], "#").into_owned());
     }
     let broken = failures + errors;
-    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, places: vec![] })
+    Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, ..Runs::default() })
 }
 
 /// ```text
@@ -222,7 +462,7 @@ fn test_unit(lines: &[&str]) -> Option<Runs> {
     let broken = failures.checked_add(errors)?;
     let skipped = pendings.checked_add(omissions)?;
     let passed = ran.checked_sub(broken.checked_add(skipped)?)?;
-    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+    Some(Runs { passed, skipped, broken, failed, ..Runs::default() })
 }
 
 /// It counts what went wrong and not the tests that failed, so the lines of the tests are counted here.
@@ -245,7 +485,7 @@ fn xctest(lines: &[&str]) -> Option<Runs> {
         }
     }
     let broken = ran.checked_sub(passed + skipped)?;
-    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+    Some(Runs { passed, skipped, broken, failed, ..Runs::default() })
 }
 
 fn swift_testing(lines: &[&str]) -> Option<Runs> {
@@ -270,7 +510,14 @@ fn swift_testing(lines: &[&str]) -> Option<Runs> {
     let broken = ran.checked_sub(passed + skipped)?;
     let mut places = names(places, lines);
     places.dedup();
-    Some(Runs { passed, skipped, broken, failed, places })
+    let issue = re!(
+        r"^\S+ +Test (\S.*?)(?: with \d+ test cases?)? recorded an issue(?: with .+)? at ([^\s:]+\.swift):\d+:\d+: "
+    );
+    // The file of an issue can be one with helpers, so it only counts where two tests that failed share a name.
+    let shared = |n: &str| failed.iter().filter(|f| *f == n).count() > 1;
+    let which = lines.iter().filter_map(|l| issue.captures(l));
+    let which = which.filter(|c| shared(&c[1])).map(|c| (c[1].to_string(), c[2].to_string())).collect();
+    Some(Runs { passed, skipped, broken, failed, places, which })
 }
 
 fn ava(lines: &[&str]) -> Option<Runs> {
@@ -319,7 +566,18 @@ fn dotnet(lines: &[&str]) -> Option<Runs> {
     failed.retain(|n| n.split('(').next().is_some_and(|n| n.contains('.')));
     // Two test programs that run at once can write into each other's lines.
     failed.retain(|n| !n.contains("[xUnit.net ") && !n.contains("[FAIL]"));
-    Some(Runs { passed, skipped, broken, failed, places: vec![] })
+    // The same tests can run with several versions of .NET, and each run ends with a line that says which.
+    let run = re!(r"^(?:Failed|Passed)! .*? - (\S+\.dll \(.+\))$");
+    let (mut open, mut which) = (vec![], vec![]);
+    for l in lines {
+        if let Some(c) = run.captures(l) {
+            which.extend(open.drain(..).map(|n: String| (n, c[1].to_string())));
+        } else {
+            open.extend(names(re!(r"^  Failed (\S.*) \[[^\[\]]+\]$"), &[l]));
+        }
+    }
+    which.retain(|(n, _)| failed.iter().filter(|f| *f == n).count() > 1);
+    Some(Runs { passed, skipped, broken, failed, which, ..Runs::default() })
 }
 
 fn exunit(lines: &[&str]) -> Option<Runs> {
@@ -538,7 +796,7 @@ fn rspec(lines: &[&str]) -> Option<Runs> {
     let item = re!(r#"^rspec ('[^']+'|"[^"]+"|\S+(?:\\ \S+)*) # (\S.*)$"#);
     // Two files can describe the same thing in the same words. The line in the file moves too easily.
     let file = re!(r"^.*?\.rb");
-    let (mut failed, mut places) = (vec![], vec![]);
+    let (mut failed, mut places, mut which) = (vec![], vec![], vec![]);
     let (mut in_failed, mut listed) = (false, false);
     for &l in lines {
         if l == "Failed examples:" {
@@ -548,6 +806,7 @@ fn rspec(lines: &[&str]) -> Option<Runs> {
                 failed.push(c[2].trim_end().to_string());
                 let at = c[1].trim_matches(['\'', '"']);
                 let at = file.find(at).map_or(at, |f| f.as_str()).to_string();
+                which.push((c[2].trim_end().to_string(), at.clone()));
                 if !places.contains(&at) {
                     places.push(at);
                 }
@@ -557,7 +816,7 @@ fn rspec(lines: &[&str]) -> Option<Runs> {
             }
         }
     }
-    Some(Runs { passed, skipped, broken, failed, places })
+    Some(Runs { passed, skipped, broken, failed, places, which })
 }
 
 fn crystal(lines: &[&str]) -> Option<Runs> {
@@ -566,7 +825,7 @@ fn crystal(lines: &[&str]) -> Option<Runs> {
     let broken = failures.checked_add(errors)?;
     let passed = broken.checked_add(skipped).and_then(|n| ran.checked_sub(n))?;
     let item = re!(r"^crystal spec (.+?\.cr):\d+ # (\S.*)$");
-    let (mut failed, mut places) = (vec![], vec![]);
+    let (mut failed, mut places, mut which) = (vec![], vec![], vec![]);
     let (mut in_failed, mut listed) = (false, false);
     for &l in lines {
         if l == "Failed examples:" {
@@ -575,6 +834,7 @@ fn crystal(lines: &[&str]) -> Option<Runs> {
             if let Some(c) = item.captures(l) {
                 failed.push(c[2].trim_end().to_string());
                 let at = c[1].to_string();
+                which.push((c[2].trim_end().to_string(), at.clone()));
                 if !places.contains(&at) {
                     places.push(at);
                 }
@@ -584,7 +844,7 @@ fn crystal(lines: &[&str]) -> Option<Runs> {
             }
         }
     }
-    Some(Runs { passed, skipped, broken, failed, places })
+    Some(Runs { passed, skipped, broken, failed, places, which })
 }
 
 /// Headings of Jest that are about no single test.
@@ -626,7 +886,7 @@ pub(super) fn jest(text: &str) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::results::{Checked, read};
+    use crate::results::{Checked, read, without_root};
 
     // Lines of real runs. Where a project is named, it is one of the public projects that `touchdown ref`
     // was tried on in December 2026: some of their code was broken on purpose. The other samples are from
@@ -1071,6 +1331,8 @@ Failed!  - Failed:     1, Passed:   929, Skipped:     0, Total:   930, Duration:
 ";
         let name = "GuardClauses.UnitTests.GuardAgainstNegativeOrZero.ThrowsGivenZeroIntValue";
         reads(text, 1858, 2, 0, &[name, &format!("{name} (time 2)")]);
+        let c = read(false, text);
+        assert!(c.failed.iter().all(|n| c.same_test(&c, n)), "{:?}", c.which);
         all_or_none(text, &format!("  Failed {name} [< 1 ms]\n"));
         // A line of the other program inside this one is no name.
         let mixed = text.replacen("  Failed G", "  Failed [xUnit.net 00:00:00.92]     A.B [FAIL]G", 1);
@@ -1425,5 +1687,275 @@ crystal spec spec/cart_spec.cr:7 # Cart empties
         // Go has names with a `/` for the parts of a test. Only there the outer name goes.
         let go = "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/big (0.00s)\nFAIL\tx 0.1s\n";
         assert_eq!(read(false, go).failed, ["TestA/big"]);
+    }
+
+    // The two groups of `node --test` in one file, each with a test called `adds`. The first one fails.
+    const NODE_TAP: &str = "\
+TAP version 13
+# Subtest: cart
+    # Subtest: adds
+    not ok 1 - adds
+      ---
+      type: 'test'
+      location: '/w/test/a.test.js:4:26'
+      failureType: 'testCodeFailure'
+      ...
+    1..1
+not ok 1 - cart
+  ---
+  type: 'suite'
+  location: '/w/test/a.test.js:4:1'
+  failureType: 'subtestsFailed'
+  ...
+# Subtest: order
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      type: 'test'
+      ...
+    1..1
+ok 2 - order
+  ---
+  type: 'suite'
+  ...
+1..2
+# tests 2
+# suites 2
+# pass 1
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+";
+    const NODE_SPEC: &str = "\
+▶ cart
+  ✖ adds (0.374541ms)
+✖ cart (0.635959ms)
+▶ order
+  ✔ adds (0.036292ms)
+✔ order (0.070458ms)
+ℹ tests 2
+ℹ suites 2
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+
+✖ failing tests:
+
+test at test/a.test.js:4:26
+✖ adds (0.374541ms)
+";
+    // Node 18 writes a group that failed like any other.
+    const NODE_18_SPEC: &str = "\
+▶ cart
+  ✖ adds (0.553125ms)
+
+▶ cart (1.205291ms)
+
+▶ order
+  ✔ adds (0.042625ms)
+▶ order (0.112125ms)
+
+ℹ tests 2
+ℹ suites 2
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+
+✖ failing tests:
+
+test at test/a.test.js:4:26
+✖ adds (0.553125ms)
+";
+
+    #[test]
+    fn node_names_have_the_file_and_the_groups() {
+        for text in [NODE_TAP, NODE_SPEC, NODE_18_SPEC] {
+            let text = &*without_root(text, "/w".as_ref());
+            let c = reads(text, 1, 1, 0, &["test/a.test.js › cart › adds"]);
+            assert_eq!(c.each.as_ref(), Some(&c.failed));
+            assert!(c.which.is_empty(), "{c:?}");
+            // A count that does not fit, or a line that is lost.
+            let more = text.replace("fail 1", "fail 3").replace("tests 2", "tests 4");
+            let lost = text.replacen("✖ adds", "adds", 1).replacen("    not ok 1 - adds", "", 1);
+            for bad in [more, lost] {
+                let c = read(false, &bad);
+                assert!(c.failed.is_empty() && c.each.is_none(), "{bad}{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn node_says_which_of_two_tests_with_one_name_failed() {
+        // Both groups are called `cart` now, so they differ only in their place.
+        let same = |text: &str| read(false, &without_root(text, "/w".as_ref()).replace("order", "cart"));
+        for text in [NODE_TAP, NODE_SPEC, NODE_18_SPEC] {
+            let c = same(text);
+            assert!(c.which["test/a.test.js › cart › adds"].iter().eq(["1 of 2"]), "{text}");
+        }
+    }
+
+    #[test]
+    fn node_counts_a_test_around_others_but_does_not_name_it() {
+        let text = "\
+TAP version 13
+    not ok 1 - child
+      ---
+      type: 'test'
+      location: 'a.test.js:12:67'
+      failureType: 'testCodeFailure'
+      error: |-
+        type: 'suite'
+      ...
+    1..1
+not ok 1 - parent
+  ---
+  type: 'test'
+  location: 'a.test.js:12:1'
+  failureType: 'subtestsFailed'
+  ...
+not ok 2 - a \\# b # TODO
+  ---
+  type: 'test'
+  location: 'a.test.js:14:1'
+  failureType: 'testCodeFailure'
+  ...
+    not ok 1 - one
+      ---
+      type: 'test'
+      location: 'b.test.js:4:70'
+      failureType: 'cancelledByParent'
+      ...
+not ok 3 - hook \\# 1
+  ---
+  type: 'suite'
+  location: 'b.test.js:4:1'
+  failureType: 'hookFailed'
+  ...
+not ok 4 - c.test.js
+  ---
+  type: 'test'
+  location: 'c.test.js:1:1'
+  failureType: 'testCodeFailure'
+  ...
+# tests 5
+# suites 1
+# pass 0
+# fail 3
+# cancelled 1
+# skipped 0
+# todo 1
+";
+        let names =
+            ["a.test.js › parent › child", "b.test.js › hook # 1 › one", "b.test.js › hook # 1", "c.test.js"];
+        assert!(reads(text, 0, 4, 1, &names).each.is_some());
+        let text = "\
+▶ parent
+  ✖ child (0.1ms)
+✖ parent (0.5ms)
+✖ a # b (0.1ms) # TODO
+▶ hook # 1
+  ✖ one
+✖ hook # 1 (0.05ms)
+✖ c.test.js (16.9ms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 0
+ℹ fail 3
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 1
+
+✖ failing tests:
+
+test at a.test.js:12:67
+✖ child (0.1ms)
+
+test at a.test.js:14:1
+✖ a # b (0.1ms) # TODO
+
+test at b.test.js:4:70
+✖ one
+
+test at b.test.js:4:1
+✖ hook # 1 (0.05ms)
+
+test at c.test.js:1:1
+✖ c.test.js (16.9ms)
+";
+        assert!(reads(text, 0, 4, 1, &names).each.is_some());
+    }
+
+    #[test]
+    fn tools_that_list_every_test_say_which_one_failed() {
+        // Mocha, two files with the same group.
+        let mocha = "\
+> mocha
+
+  cart
+    1) adds
+
+  cart
+    ✔ adds
+
+
+  1 passing (24ms)
+  1 failing
+
+  1) cart
+       adds:
+
+      AssertionError [ERR_ASSERTION]: 1 == 2
+      at Context.<anonymous> (mo/b.js:2:50)
+      at process.processImmediate (node:internal/timers:485:21)
+";
+        let which = |text: &str| read(false, text).which.into_values().flatten().collect::<Vec<_>>();
+        assert_eq!(which(mocha), ["1 of 2"]);
+        assert_eq!(which(&mocha.replacen("  cart\n    ✔", "  order\n    ✔", 1)), [""; 0]);
+        // Its reporter `dot` lists none, so the file has to do.
+        let dot = format!("  !.\n\n{}", &mocha[mocha.find("  1 passing").unwrap()..]);
+        assert_eq!(which(&dot), ["mo/b.js"]);
+        let slow = dot
+            .replace(
+                "AssertionError [ERR_ASSERTION]: 1 == 2",
+                "Error: Timeout of 20ms exceeded. If returning a Promise, ensure it resolves. (mo/b.js)",
+            )
+            .replace(
+                "at Context.<anonymous> (mo/b.js:2:50)",
+                "at listOnTimeout (node:internal/timers:588:17)",
+            );
+        assert_eq!(which(&slow), ["mo/b.js"]);
+        let jest = "\
+FAIL je/a.test.js
+  cart
+    ✓ adds (1 ms)
+    ✕ adds (2 ms)
+    ✓ fine
+
+  ● cart › adds
+
+    expect(received).toBe(expected) // Object.is equality
+
+Tests:       1 failed, 2 passed, 3 total
+";
+        assert_eq!(which(jest), ["2 of 2"]);
+        let vitest = "\
+> vitest run
+ ❯ a.test.mjs (3 tests | 1 failed) 3ms
+   ✓ cart > adds 0ms
+   × cart > adds 2ms
+     → expected 1 to be 2 // Object.is equality
+   ✓ cart > fine 0ms
+
+ FAIL  a.test.mjs > cart > adds
+AssertionError: expected 1 to be 2 // Object.is equality
+
+      Tests  1 failed | 2 passed (3)
+";
+        assert_eq!(which(vitest), ["2 of 2"]);
     }
 }

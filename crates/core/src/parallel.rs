@@ -4,9 +4,10 @@
 use crate::agent::{Agent, Lead, Options, Outcome, can_go_on};
 use crate::git::{self, run as git};
 use crate::redact::is_secret_file;
-use crate::results::Check;
+use crate::results::{Check, Checked};
 use crate::router::Router;
 use crate::text::one_line;
+use crate::tools::Tools;
 use crate::ui::{Answer, Change, Event, Inbox, Member, Question, Ui};
 use crate::{Result, config};
 use std::path::{Path, PathBuf};
@@ -471,7 +472,7 @@ impl Work<'_> {
                     ));
                 } else if !ok {
                     old = self.failed_before(place, start)?;
-                    report.old_failure = nothing_new(&old, &check);
+                    report.old_failure = nothing_new(&old, &check, &a.tools);
                     report.start_unknown = matches!(old, Start::Unknown);
                 }
                 if !ok && !unknown && !report.old_failure {
@@ -486,10 +487,10 @@ impl Work<'_> {
                         .event(Event::Notice(format!("The combined work fails its check.{more} Fixing it.")));
                     let goals: Vec<&str> = self.tasks.iter().map(|t| t.0.as_str()).collect();
                     let leave = match &old {
-                        Start::Failed(old) if !old.is_empty() => {
+                        Start::Failed(old) if !old.failed.is_empty() => {
                             format!(
                                 "\n\nThese failed before the changes, so leave them alone: {}",
-                                old.join(", ")
+                                old.failed.join(", ")
                             )
                         }
                         Start::Unknown => "\n\nThe project could not be tested before the changes, so nobody knows whether they did this. If it is an older problem, leave it alone and say so.".into(),
@@ -507,7 +508,8 @@ impl Work<'_> {
                         && matches!(old, Start::Failed(_))
                         && matches!(done, Ok(Outcome::Failing | Outcome::Finished))
                     {
-                        report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c));
+                        report.old_failure =
+                            a.tools.run_check().is_some_and(|c| nothing_new(&old, &c, &a.tools));
                     }
                 }
                 report.check = (!report.old_failure && !unknown).then_some(ok);
@@ -528,7 +530,9 @@ impl Work<'_> {
         )?;
         Ok(match a.tools.run_check() {
             Some(c) if c.ok => Start::Passed,
-            Some(c) if !c.unknown() && !c.killed => Start::Failed(c.failed),
+            Some(c) if !c.unknown() && !c.killed => {
+                Start::Failed(a.tools.last_check.lock().unwrap().clone().unwrap_or_default().into())
+            }
             _ => Start::Unknown,
         })
     }
@@ -572,24 +576,24 @@ impl Work<'_> {
 /// What the check says about the project as it was before the agents started.
 enum Start {
     Passed,
-    /// The names of what failed, as far as they can be read.
-    Failed(Vec<String>),
+    /// With the names of what failed, as far as they can be read.
+    Failed(Box<Checked>),
     /// It did not run to its end, so nobody knows.
     Unknown,
 }
 
 /// Whether everything that fails now also failed before. If the names cannot be read, a check that
 /// failed before says nothing about the new work, so it is not held against it.
-fn nothing_new(old: &Start, check: &Check) -> bool {
+fn nothing_new(old: &Start, check: &Check, tools: &Tools) -> bool {
     let Start::Failed(old) = old else { return false };
     if check.ok || check.unknown() || check.killed {
         return false;
     }
-    let now = crate::results::read(false, &check.text).failed;
-    if old.is_empty() || now.is_empty() {
-        old.is_empty() == now.is_empty()
+    let now = tools.last_check.lock().unwrap().clone().unwrap_or_default();
+    if old.failed.is_empty() || now.failed.is_empty() {
+        old.failed.is_empty() == now.failed.is_empty()
     } else {
-        now.iter().all(|n| old.contains(n))
+        now.failed.iter().all(|n| old.failed.contains(n) && now.same_test(old, n))
     }
 }
 

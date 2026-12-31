@@ -1242,6 +1242,12 @@ impl Game {
         if all.is_none() {
             return unknown("the check fails there too, but its output does not name every failure");
         }
+        if let Some(name) = before.iter().find(|n| !same.counts.same_test(&old.counts, n)) {
+            let name = crate::text::one_line(name, 80);
+            return Ok(Before::Unknown(format!(
+                "more than one test is called `{name}`, and perhaps another one of them failed there"
+            )));
+        }
         if stops {
             return unknown(
                 "the check has several steps and stops at the first failure, so some tests may not have run",

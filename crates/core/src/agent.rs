@@ -893,8 +893,7 @@ impl Agent {
             text += &format!("\n\n{}", check.hint);
         }
         let before = self.before.lock().unwrap().clone();
-        let old = before.map(|b| self.tools.failed_with(&b)).unwrap_or_default();
-        let old: Vec<String> = check.failed.iter().filter(|f| old.contains(f)).cloned().collect();
+        let old = before.map(|b| self.tools.failed_with(&b, &check.failed)).unwrap_or_default();
         if !old.is_empty() {
             text += &format!(
                 "\n\nAlready failed before you changed anything in this turn: {}. Leave these alone unless the user asked for them.",

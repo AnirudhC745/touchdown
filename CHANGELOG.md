@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
+- `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. For all test tools, `FAILED BEFORE TOO` now needs the same test, not only the same name, and otherwise the verdict is `NO CALL`
 
 ## 0.14.0 - 2026-12-31
 
