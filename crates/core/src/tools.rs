@@ -18,7 +18,7 @@ use crate::sandbox::{self, Limits};
 use crate::skills::Skill;
 use crate::text::{middle_cut, one_line, some};
 use crate::ui::{Answer, Change, Event, Question, Ui};
-use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
+use crate::{Result, fetch, folders, mcp, parallel, plugins, prompt, shell};
 use ignore::{DirEntry, WalkState};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
@@ -140,8 +140,12 @@ pub struct Tools {
     pub(crate) for_ref: bool,
     /// Commands can run in a sandbox.
     pub(crate) boxed: bool,
-    /// The user's answer to running the check without one.
-    pub(crate) open_check: Mutex<Option<bool>>,
+    /// The user's answers to running a check without one: that of the project under an empty name, and the own
+    /// checks of projects in it, each by its line.
+    pub(crate) open_check: Mutex<HashMap<String, bool>>,
+    /// While the own check of a project runs: its last result. That is nothing for the next start.
+    own_result: Mutex<Option<Checked>>,
+    pub(crate) projects: Mutex<folders::Projects>,
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
     /// Where programs can stay after the command. `None` where nobody would see them.
@@ -489,6 +493,8 @@ impl Tools {
             for_ref: false,
             boxed: s.boxed,
             open_check: Default::default(),
+            own_result: Default::default(),
+            projects: Default::default(),
             outside: s.outside.into(),
             programs: s.programs,
             next_id: AtomicU64::new(1),
@@ -1110,6 +1116,8 @@ impl Tools {
         drop(wrote);
         if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
+            // Git may ignore it, and then nothing else sees it.
+            self.projects.lock().unwrap().changed([self.shown(full)].into_iter());
         }
         Ok(())
     }
@@ -1423,6 +1431,7 @@ impl Tools {
         }
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
+            self.projects.lock().unwrap().go = true;
         }
         let closed = self.cargo_closed(how.boxed, &o);
         let started = !closed && self.unfetched(how, &o).is_none();
@@ -1691,6 +1700,10 @@ impl Tools {
 
     /// Reports a finished run of the project's check, and keeps it for the next start.
     fn checked(&self, mut c: Checked) {
+        if let Some(own) = &mut *self.own_result.lock().unwrap() {
+            *own = c;
+            return;
+        }
         {
             let mut whole = self.whole.lock().unwrap();
             c.seconds = if c.seconds > 0.0 { c.seconds } else { *whole };
@@ -1754,7 +1767,7 @@ impl Tools {
     /// The same, but with `near` a new failure in the closest tests is reported before the rest has run.
     pub(crate) fn check_from(&self, near: bool) -> Option<Check> {
         let line = self.check.as_deref()?;
-        if !self.boxed && !self.may_run_open(line) {
+        if !self.boxed && !self.may_run_open(line, false) {
             self.ui.event(Event::Notice(format!(
                 "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `{} trust` allows it.",
                 self.redactor.clean(line),
@@ -1762,6 +1775,26 @@ impl Tools {
             )));
             return None;
         }
+        Some(self.check_line(line, near))
+    }
+
+    /// The own check of a project in this repository, and whether it passed without a test. `None` when the user
+    /// does not let it run.
+    pub(crate) fn check_own(&self, line: &str) -> Option<(Check, bool)> {
+        if !self.boxed && !self.may_run_open(line, true) {
+            return None;
+        }
+        // Nothing of this counts for the check of the whole repository.
+        let known = std::mem::take(&mut *self.confirmed.lock().unwrap());
+        *self.own_result.lock().unwrap() = Some(Checked::default());
+        let check = self.check_line(line, false);
+        let own = self.own_result.lock().unwrap().take();
+        *self.confirmed.lock().unwrap() = known;
+        let empty = own.is_some_and(|c| c.ok && c.passed == Some(0));
+        Some((check, empty))
+    }
+
+    fn check_line(&self, line: &str, near: bool) -> Check {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
@@ -1792,7 +1825,7 @@ impl Tools {
         let text = middle_cut(&self.redactor.clean(&text), 12_000);
         let output = text.clone();
         self.ui.event(Event::ToolEnd { id, title, ok: done.ok, summary, diff: vec![], output, change: None });
-        Some(Check { text, hint: self.redactor.clean(&hint), ..done })
+        Check { text, hint: self.redactor.clean(&hint), ..done }
     }
 
     /// Pytest is not installed. What `unittest` can run may still show what broke, but never that all is well.
@@ -1825,20 +1858,25 @@ impl Tools {
     }
 
     /// The tests may be written by the model, and without a sandbox nothing holds them back. A second
-    /// model would only see the name of the test command, so the user decides, once for each project.
-    fn may_run_open(&self, line: &str) -> bool {
+    /// model would only see the name of the test command, so the user decides, once for each project. `own` is
+    /// for the check of one of several projects, where the answer is for this line only.
+    fn may_run_open(&self, line: &str, own: bool) -> bool {
         let trust = crate::trust::Trust(self.router.home());
-        let (name, print) = (crate::trust::open_check(&self.base), crate::trust::fingerprint_text(line));
-        let mut answer = self.open_check.lock().unwrap();
+        let (name, print) = match own {
+            true => (crate::trust::open_own_check(&self.base, line), crate::trust::fingerprint_text(line)),
+            false => (crate::trust::open_check(&self.base), crate::trust::fingerprint_text(line)),
+        };
+        let mut answers = self.open_check.lock().unwrap();
         if trust.has(&name, &print) {
             return true;
         }
-        *answer.get_or_insert_with(|| {
+        *answers.entry(if own { line.into() } else { String::new() }).or_insert_with(|| {
+            let (this, each) = if own { ("this", "command") } else { ("the", "project") };
             let why = format!(
-                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. {}",
+                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this {each}. {}",
                 crate::sandbox::advice()
             );
-            let yes = self.ask("Run the check without a sandbox?", line, &why, None).is_ok();
+            let yes = self.ask(&format!("Run {this} check without a sandbox?"), line, &why, None).is_ok();
             if yes {
                 let _ = trust.set(&name, Some(&print));
             }
