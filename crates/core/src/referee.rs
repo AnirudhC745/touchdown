@@ -239,6 +239,9 @@ pub fn call(
         let names = redactor(&game.router, &game.root).clean(&names.collect::<Vec<_>>().join(", "));
         v.notes.push(format!("Not counted, because the same code gave two answers: {names}"));
     }
+    if v.call == Call::NoGood {
+        v.notes.extend(asks_git(&game.root, &v.failed));
+    }
     if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
         game.count(&mut place, eyes, &looked, &mut v);
         v.tests = looked.files;
@@ -2274,6 +2277,30 @@ fn made_on_linux(path: &Path) -> Option<SystemTime> {
     }
     let secs = u64::try_from(s.stx_btime.tv_sec).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, s.stx_btime.tv_nsec))
+}
+
+/// The files of failed tests that ask git what is not committed. Any edit can make such a test fail, but so can a
+/// real break, so this is only a hint.
+fn asks_git(root: &Path, failed: &[String]) -> Option<String> {
+    const LARGEST: u64 = 1_000_000;
+    static ASKS: OnceLock<Regex> = OnceLock::new();
+    // Also as a list of words: `["git", "status"]`.
+    let asks = ASKS.get_or_init(|| {
+        Regex::new(r#"\bgit["',\s\[]+(?:status|diff|diff-index|diff-files)\b"#).expect("built-in pattern")
+    });
+    let file = |t: &String| {
+        let name = t.split("::").next()?.split(" › ").next()?;
+        let plain = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        let path = root.join(name);
+        let small = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= LARGEST);
+        (plain && small && !is_secret_file(Path::new(name)))
+            .then(|| fs::read_to_string(&path).ok().filter(|text| asks.is_match(text)))
+            .flatten()?;
+        Some(format!("`{name}`"))
+    };
+    let files: BTreeSet<String> = failed.iter().filter_map(file).collect();
+    let all = crate::text::some(&files.into_iter().collect::<Vec<_>>());
+    (!all.is_empty()).then(|| format!("The tests in {all} ask git, so they may look at uncommitted changes."))
 }
 
 /// What happened to the tests since a commit.

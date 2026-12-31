@@ -2243,6 +2243,22 @@ fn runs(b: &Bed, which: &str) -> usize {
     fs::read_to_string(b.dir.join("plan").join(format!("runs-{which}"))).unwrap().len()
 }
 
+/// A test that wants a clean git tree fails after any edit, but it can also guard a folder. So it stays
+/// `NO GOOD`, with a word about what it looks at.
+#[test]
+fn a_test_that_looks_at_open_files_stays_no_good_with_a_note() {
+    let run = "if [ -z \"$(git status --porcelain)\" ]; then echo '3 passed in 0.1s'; exit 0; fi\n\
+               echo 'FAILED test_a.py::clean'\necho '1 failed, 2 passed in 0.1s'\nexit 1\n";
+    for (test, noted) in [("run(['git', 'status', '--porcelain'])\n", true), ("run('git log')\n", false)] {
+        let b = bed(&[("run.sh", run), ("test_a.py", test), ("migrations/1.sql", "one\n")]);
+        put(&b, "migrations/1.sql", "two\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_a.py::clean".to_string()][..]), "{v:?}");
+        let note = "The tests in `test_a.py` ask git, so they may look at uncommitted changes.";
+        assert_eq!(v.notes.iter().any(|n| n == note), noted, "{v:?}");
+    }
+}
+
 /// Twice in the project, twice in a copy, and it passed at the commit: that can all be chance.
 #[test]
 fn a_test_that_passes_in_the_end_blames_nobody() {
