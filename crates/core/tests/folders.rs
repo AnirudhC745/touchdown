@@ -17,7 +17,8 @@ def main():
     bad, broken, good, names = [], [], 0, {}
     found = []
     for top in [a for a in sys.argv[1:] if a[0] != '-'] or ['.']:
-        for d, _, files in os.walk(top):
+        for d, dirs, files in os.walk(top):
+            dirs.sort()  # as pytest does
             for f in sorted(files):
                 if f.startswith('test_') and f.endswith('.py') and '.venv' not in d:
                     p = os.path.normpath(os.path.join(d, f))
