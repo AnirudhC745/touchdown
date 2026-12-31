@@ -2038,7 +2038,14 @@ impl<W: Write> App<W> {
                     "auto" => Mode::Auto,
                     "ask" => Mode::Ask,
                     "plan" => Mode::Plan,
-                    _ => worker::next_mode(self.mode),
+                    "" => worker::next_mode(self.mode),
+                    // A slip must never give the agent more rights.
+                    _ => {
+                        return self.say(&dim(&format!(
+                            "The choices are auto, ask and plan. It is still {}.",
+                            self.mode.name()
+                        )));
+                    }
                 };
                 self.set_mode(m);
                 self.say(&dim(match m {
@@ -5160,6 +5167,28 @@ for line in sys.stdin:
         assert!(d(&mut b));
         b.write("http");
         assert!(!d(&mut b) && b.app.form.is_some());
+    }
+
+    #[test]
+    fn a_slip_in_the_mode_changes_nothing() {
+        for (mode, next) in [(Mode::Plan, Mode::Auto), (Mode::Ask, Mode::Plan), (Mode::Auto, Mode::Ask)] {
+            let mut b = Bed::new(&format!("slip-{}", mode.name()), vec![], mode);
+            let now = |b: &Bed| (b.app.mode, *b.app.ready.as_ref().unwrap().tools.mode.read().unwrap());
+            for slip in ["aks", "Auto", "plan b", "auto."] {
+                b.write(&format!("/mode {slip}"));
+                b.key(KeyCode::Enter);
+                assert_eq!(now(&b), (mode, mode), "{slip}");
+                let s = b.see();
+                let says = format!("The choices are auto, ask and plan. It is still {}.", mode.name());
+                assert!(s.contains(&says) && b.fake.chats().is_empty(), "{s}");
+            }
+            // Alone it goes to the next one, and a known word is taken.
+            b.app.submit("/mode".into());
+            assert_eq!(now(&b), (next, next));
+            b.write("/mode ask");
+            b.key(KeyCode::Enter);
+            assert_eq!(now(&b), (Mode::Ask, Mode::Ask));
+        }
     }
 
     #[test]

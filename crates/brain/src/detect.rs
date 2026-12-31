@@ -131,7 +131,11 @@ pub fn check_command(root: &Path) -> Option<String> {
             return Some("deno test".into());
         }
     }
-    has("build/CTestTestfile.cmake").then(|| ctest.into())
+    if has("build/CTestTestfile.cmake") {
+        return Some(ctest.into());
+    }
+    // Comes last, and only where not even a build is known, so nothing that was found before changes.
+    (build_command(root).is_none() && deep_pytest(root)).then(|| format!("{} -m pytest -q", python_of(root)))
 }
 
 /// Whether the `Cargo.toml` in the root has this table, or a table in it.
@@ -444,13 +448,7 @@ pub fn pytest_list(root: &Path) -> Option<String> {
 
 fn python(root: &Path) -> Option<String> {
     let (python, dir, uses) = python_tests(root)?;
-    // Only pytest runs plain functions and classes without a base. Unittest passes over them in silence.
-    let plain = |l: &str| {
-        l.starts_with("def test_")
-            || l.starts_with("async def test_")
-            || l.starts_with("class Test") && !l.contains('(')
-    };
-    let plain = |t: &String| t.lines().any(plain);
+    let plain = |t: &String| t.lines().any(only_pytest);
     Some(match uses {
         Pytest::Named => format!("{python} -m pytest -q"),
         Pytest::NotNamed(tests) if pytest_list(root).is_some() || tests.iter().any(plain) => {
@@ -458,6 +456,13 @@ fn python(root: &Path) -> Option<String> {
         }
         Pytest::NotNamed(_) => unittest(python, dir),
     })
+}
+
+/// Only pytest runs plain functions and classes without a base. Unittest passes over them in silence.
+fn only_pytest(l: &str) -> bool {
+    l.starts_with("def test_")
+        || l.starts_with("async def test_")
+        || l.starts_with("class Test") && !l.contains('(')
 }
 
 /// For a project whose check needs pytest: what runs a part of its tests without it. `None` when its settings
@@ -493,12 +498,96 @@ fn python_tests(root: &Path) -> Option<(&'static str, &'static str, Pytest)> {
         }
     }
     let (dir, _) = *tests.first()?;
-    let python = [".venv/bin/python", "venv/bin/python"].into_iter().find(|p| root.join(p).exists());
-    let config = ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini"]
-        .iter()
-        .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("pytest")));
+    let config = pytest_settings(root);
     let texts: Vec<String> = tests.iter().take(20).filter_map(|(_, p)| fs::read_to_string(p).ok()).collect();
     let named = config || root.join("conftest.py").exists() || texts.iter().any(|t| t.contains("pytest"));
     let uses = if named { Pytest::Named } else { Pytest::NotNamed(texts) };
-    Some((python.unwrap_or("python3"), dir, uses))
+    Some((python_of(root), dir, uses))
+}
+
+fn python_of(root: &Path) -> &'static str {
+    let own = [".venv/bin/python", "venv/bin/python"].into_iter().find(|p| root.join(p).exists());
+    own.unwrap_or("python3")
+}
+
+/// Whether the settings of the project name pytest.
+fn pytest_settings(root: &Path) -> bool {
+    ["pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini"]
+        .iter()
+        .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("pytest")))
+}
+
+/// Folders with the code of others, or with what a build made.
+const NOT_OURS: &[&str] = &[
+    "node_modules",
+    "site-packages",
+    "dist-packages",
+    "venv",
+    "env",
+    "virtualenv",
+    "vendor",
+    "vendored",
+    "_vendor",
+    "_vendored",
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+    "extern",
+    "external",
+    "externals",
+    "deps",
+    "build",
+    "dist",
+    "target",
+    "__pycache__",
+];
+
+/// How many files and folders are looked at. Projects without a check pay for this at every start.
+const MOST_SEEN: usize = 20_000;
+
+/// Whether there are tests for pytest anywhere below the root that belong to the project. What git ignores
+/// and hidden folders do not count. Unittest finds tests in deeper folders only if each one is a package, and
+/// says that all is well when it finds none, so its tests alone are no reason for a check here.
+fn deep_pytest(root: &Path) -> bool {
+    let ours = |e: &ignore::DirEntry| {
+        let folder = e.depth() > 0 && e.file_type().is_some_and(|t| t.is_dir());
+        // Another repository, or an environment for Python with a name of its own.
+        let foreign = || [".git", "pyvenv.cfg", "conda-meta"].iter().any(|f| e.path().join(f).exists());
+        !folder || !NOT_OURS.contains(&&*e.file_name().to_string_lossy()) && !foreign()
+    };
+    // Where tests usually are comes first, so that the limit rarely matters.
+    let place = |n: &std::ffi::OsStr| {
+        let n = n.to_string_lossy();
+        (!(n == "conftest.py" || n.starts_with("test")), n != "src")
+    };
+    let all = WalkBuilder::new(root)
+        .require_git(false)
+        .max_depth(Some(12))
+        .sort_by_file_name(move |a, b| place(a).cmp(&place(b)).then_with(|| a.cmp(b)))
+        .filter_entry(ours)
+        .build();
+    let mut named = pytest_settings(root) || pytest_list(root).is_some();
+    let (mut tests, mut read) = (false, 0);
+    for e in all.take(MOST_SEEN).flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+        let name = e.file_name().to_string_lossy();
+        // The names that pytest itself looks for.
+        let test = name.ends_with("_test.py") || name.starts_with("test_") && name.ends_with(".py");
+        if name == "conftest.py" {
+            named = true;
+        } else if test && read < 200 && e.metadata().is_ok_and(|m| m.len() < 1 << 20) {
+            read += 1;
+            let text = fs::read_to_string(e.path()).unwrap_or_default();
+            // Pytest ends with an error when a file with such a name has no tests.
+            tests |= text
+                .lines()
+                .map(str::trim_start)
+                .any(|l| ["def test", "async def test", "class Test"].iter().any(|t| l.starts_with(t)));
+            named |= text.contains("pytest") || text.lines().any(only_pytest);
+        }
+        if tests && named {
+            return true;
+        }
+    }
+    false
 }
