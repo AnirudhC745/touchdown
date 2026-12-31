@@ -227,7 +227,7 @@ pub fn call(
         now: None,
         then: None,
         unsteady: vec![],
-        newer: None,
+        brought: vec![],
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
     let ours = o.check.is_none() && !set;
@@ -293,9 +293,8 @@ struct Game {
     then: Option<Checked>,
     /// Tests that looked broken, and then gave another answer for the same code.
     unsteady: Vec<String>,
-    /// A file in both copies that git ignores and that may have changed since the commit. What broke because of it
-    /// fails in both.
-    newer: Option<String>,
+    /// The files that git ignores and both copies got. What broke because of one fails in both.
+    brought: Vec<String>,
 }
 
 /// A suite that is slower than this is repeated less often.
@@ -516,13 +515,22 @@ impl Game {
 
     fn decide(&self, now: &Run, before: Before) -> Verdict {
         let mut v = self.decide_all(now, before);
-        // The new failures passed there with the same file, so they are sure. The others are not.
-        if let (Call::NoGood, Some(file), false) = (v.call, &self.newer, v.failed_before.is_empty()) {
-            let these = crate::text::some(&std::mem::take(&mut v.failed_before));
-            v.notes.push(format!(
-                "We cannot tell since when these fail, because they may need `{file}`, which is not in git and may have changed: {these}"
-            ));
+        if v.call != Call::NoGood || self.brought.is_empty() {
+            return v;
         }
+        let names: Vec<String> = self.brought.iter().take(3).map(|p| format!("`{p}`")).collect();
+        let files = match &names[..] {
+            [one] => format!("{one}, which git ignores"),
+            _ => format!("files that git ignores, such as {}", names.join(", ")),
+        };
+        // The new failures passed there with the same files, so they are sure. The others are not.
+        if !v.failed_before.is_empty() {
+            let these = crate::text::some(&std::mem::take(&mut v.failed_before));
+            v.notes.push(format!("We cannot tell since when these fail: {these}. They may need {files}"));
+        }
+        v.notes.push(format!(
+            "The tests at the earlier commit ran with your {files}. If that is generated, generate it again and run the ref once more"
+        ));
         v
     }
 
@@ -530,7 +538,7 @@ impl Game {
         let (text, mut all) = (&now.check.text, now.check.failed.clone());
         let what = fails(&all);
         let there = self.point.as_ref().map_or("", |p| &p.words);
-        let sure = self.newer.is_none();
+        let sure = self.brought.is_empty();
         // Why nobody can blame the code, unless the last commit shows that it did better.
         let missing = outside(text);
         let excuse = if let Some(why) = missing {
@@ -738,7 +746,7 @@ impl Game {
             let run = self.fresh(place, &more, true).and_then(|dir| self.in_copy(place, &dir, &line));
             match run.ok().filter(|r| !r.check.ok && fits(r)) {
                 Some(run) => {
-                    self.newer = more.newer.clone();
+                    self.brought = more.brought.clone();
                     (state, same, took) = (more, run, began.elapsed())
                 }
                 None => state.brings_nothing = true,
@@ -1006,7 +1014,7 @@ impl Game {
                 self.fresh(place, &more, true).and_then(|dir| self.each_step(place, &dir, &script, &steps));
             match run.ok().flatten().filter(|all| fits(all)) {
                 Some(all) => {
-                    self.newer = more.newer.clone();
+                    self.brought = more.brought.clone();
                     (state, same, took) = (more, all, began.elapsed())
                 }
                 None => state.brings_nothing = true,
@@ -2754,12 +2762,6 @@ struct State {
     brought: Vec<String>,
     /// Bringing them did not help.
     brings_nothing: bool,
-    /// The doubt is about `ignored` alone.
-    only_ignored: bool,
-    /// The first of the brought files that may have changed since the commit.
-    newer: Option<String>,
-    /// When the commit was made. `None` if its date cannot be true.
-    time: Option<SystemTime>,
 }
 
 impl State {
@@ -2812,7 +2814,7 @@ impl State {
         let cargo = root.join("Cargo.toml").exists();
         let cmake = root.join("CMakeLists.txt").exists();
         let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
-        let (mut locks, mut lacking, mut only_ignored) = (vec![], vec![], true);
+        let (mut locks, mut lacking) = (vec![], vec![]);
         let time = eyes.time(&commit).ok_or("that commit has no date")?;
         // Another clock can have been wrong. Then nothing shows what is older than the commit.
         let time = Some(time).filter(|t| *t <= SystemTime::now());
@@ -2830,9 +2832,8 @@ impl State {
                 // Also a report that the run writes itself. A test can read the one of the run before: in the copies
                 // that is missing, and the user's own is from the changed code.
                 doubt.get_or_insert_with(|| not_in_git(p));
-                match is_new {
-                    true => only_ignored = false,
-                    false => lacking.push(p.to_string()),
+                if !is_new {
+                    lacking.push(p.to_string());
                 }
             } else if p.ends_with('/') {
                 return Err("there is another git project inside this one".into());
@@ -2842,7 +2843,6 @@ impl State {
                     // Git keeps no parts of a second.
                     Some((first, _)) if time.is_some_and(|t| first >= t + Duration::from_secs(1)) => {}
                     _ => {
-                        only_ignored = false;
                         doubt.get_or_insert(format!(
                             "the tests may need `{p}`, and it is not clear whether it was there then"
                         ));
@@ -2856,7 +2856,6 @@ impl State {
             WANTS.contains(&name) || name.starts_with("requirements") && name.ends_with(".txt")
         };
         if changed.iter().map(|c| &c.0).chain(&new).any(|p| wants(p)) {
-            only_ignored = false;
             doubt.get_or_insert("the packages that the project needs changed since then".into());
         }
         let objects = eyes.path("objects")?;
@@ -2873,9 +2872,6 @@ impl State {
             ignored: lacking,
             brought: vec![],
             brings_nothing: false,
-            only_ignored,
-            newer: None,
-            time,
         })
     }
 
@@ -2883,8 +2879,8 @@ impl State {
     /// a build wrote. `None` when there are none, or one may hold a secret.
     ///
     /// Both get the same file, so a test that passes at the commit and fails now shows a break in what git
-    /// knows. But a break in such a file is in both copies too, and looks old. So the doubt stays, unless the
-    /// file was there before the commit and did not change since.
+    /// knows. But a test that fails in both shows nothing: the file itself can be broken, or lead to the user's
+    /// own folder, which is closed to a copy. So the doubt always stays, however old the file is.
     fn with_ignored(&self, root: &Path, secrets: &crate::redact::Redactor) -> Option<State> {
         const MOST: usize = 50;
         const LARGEST: u64 = 1_000_000;
@@ -2901,14 +2897,7 @@ impl State {
         if code.is_empty() || code.len() > MOST || !code.iter().all(open) {
             return None;
         }
-        let old = |p: &String| times(&root.join(p), true).is_some_and(|t| self.time.is_some_and(|c| t.1 < c));
-        let left = |p: &&String| !code.contains(p) || !old(p);
-        let doubt = match self.only_ignored {
-            true => self.ignored.iter().find(left).map(|p| not_in_git(p)),
-            false => self.doubt.clone(),
-        };
-        let newer = code.iter().find(|p| !old(p)).cloned();
-        Some(State { doubt, newer, brought: code, ..self.clone() })
+        Some(State { brought: code, ..self.clone() })
     }
 
     /// The reason, with what the copies lack: that is where to look.

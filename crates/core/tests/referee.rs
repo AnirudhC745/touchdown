@@ -2037,11 +2037,6 @@ fn with_version(check: &str) -> Bed {
 
 const SHOP_CHECKS: [&str; 2] = ["python3 -B run.py", "npm test"];
 
-fn age(b: &Bed, file: &str, seconds: u64) {
-    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
-    fs::File::options().write(true).open(b.project.join(file)).unwrap().set_modified(then).unwrap();
-}
-
 #[test]
 fn a_break_is_seen_next_to_code_that_git_ignores() {
     needs!("python3");
@@ -2064,7 +2059,10 @@ fn a_break_is_seen_next_to_code_that_git_ignores() {
         put(&b, "src/shop/__init__.py", code);
         let v = judge(&b, check);
         assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &[adds.clone()][..]), "{v:?}");
-        assert_eq!(v.failed_before, ["test_shop.py::old"]);
+        // It failed there too, but the ignored file could be the reason for that.
+        assert!(v.failed_before.is_empty(), "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("since when these fail: test_shop.py::old. ")), "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("If that is generated, generate it again")), "{v:?}");
     }
 }
 
@@ -2080,15 +2078,19 @@ fn a_break_in_code_that_git_ignores_is_never_called_old() {
         let v = judge(&b, check);
         assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
         assert!(v.reason.contains("the tests may need `src/shop/_version.py`"), "{v:?}");
-        // With its time set back, the file system still knows when it changed.
-        age(&b, "src/shop/_version.py", 3600);
+        // Also when it is older than the commit, because the harmless part of the work was committed.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        git(&b.project, &["add", "-A"]);
+        commit_at(&b, "a comment", 0);
+        put(&b, "ok.sh", "# another comment\n");
         let v = judge(&b, check);
         assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
     }
 }
 
+/// Nobody can see why a test fails in both copies, so an old failure stays without a verdict.
 #[test]
-fn code_that_git_ignores_and_that_did_not_change_since_the_commit_is_no_doubt() {
+fn an_old_failure_next_to_code_that_git_ignores_is_no_call() {
     needs!("python3");
     needs!("npm");
     for check in SHOP_CHECKS {
@@ -2100,35 +2102,67 @@ fn code_that_git_ignores_and_that_did_not_change_since_the_commit_is_no_doubt() 
         commit_at(&b, "old", 0);
         put(&b, "ok.sh", "# a comment\n");
         let v = judge(&b, check);
-        assert_eq!(
-            (v.call, v.failed_before),
-            (Call::FailedBefore, vec!["test_shop.py::old".into()]),
-            "{}",
-            v.reason
-        );
-        // Something else that git ignores is one.
-        put(&b, ".env", "A=1\n");
-        let v = judge(&b, check);
-        assert_eq!(v.call, Call::NoCall, "{v:?}");
-        assert!(v.reason.contains("`.env`"), "{}", v.reason);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("the tests may need `src/shop/_version.py`"), "{v:?}");
     }
 }
 
-/// Another clock was wrong when the commit was made. Then every file looks older than it.
+/// The ignored file leads to the user's own folder, which the sandbox closes to a copy. So the test fails in both
+/// copies, but not because of what broke it.
+#[test]
+fn a_generated_file_that_leads_to_the_project_makes_no_failure_old() {
+    needs!("python3");
+    let run = "import gen, app\nbad = ['app'] * (app.value() != gen.want()) + ['more'] * (app.more() != 1)\n\
+               for b in bad: print(f'FAILED test_a.py::{b} - broken')\n\
+               print(f'{len(bad)} failed, {3 - len(bad)} passed in 0.1s' if bad else '3 passed in 0.1s')\nraise SystemExit(bool(bad))\n";
+    let app = "def value(): return 3\ndef more(): return 1\n";
+    let b = bed(&[("run.py", run), ("app.py", app), ("data.txt", "3\n"), (".gitignore", "gen.py\n")]);
+    let root = b.project.canonicalize().unwrap().display().to_string();
+    // In pieces, because the long names of temporary folders look like a key, and then the file stays behind.
+    let root: Vec<String> = root.chars().collect::<Vec<_>>().chunks(9).map(|c| c.iter().collect()).collect();
+    put(
+        &b,
+        "gen.py",
+        &format!(
+            "R = ''.join({root:?})\ndef want():\n    try: return int(open(R + '/data.txt').read())\n    except OSError: return 0\n"
+        ),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    commit_at(&b, "later than gen.py", 0);
+    let check = "python3 -B run.py";
+    assert_eq!(judge(&b, check).call, Call::Touchdown);
+    for (file, text) in [("app.py", app.replace('3', "4")), ("data.txt", "5\n".into())] {
+        put(&b, file, &text);
+        let v = judge(&b, check);
+        assert!(v.call != Call::FailedBefore && v.failed_before.is_empty(), "{file}: {v:?}");
+        assert!(!v.boxed || v.call == Call::NoCall, "{file}: {v:?}");
+        git(&b.project, &["checkout", "-q", "."]);
+    }
+    // What passes there with the same file, and fails now, is broken. With 0, a copy gives the right answer too.
+    let app = app.replace('3', "0");
+    put(&b, "app.py", &app);
+    put(&b, "data.txt", "0\n");
+    commit(&b, "zero");
+    put(&b, "app.py", &app.replace('1', "2"));
+    let v = judge(&b, check);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_a.py::more".to_string()][..]), "{v:?}");
+    assert!(v.failed_before.is_empty(), "{v:?}");
+}
+
+/// Another clock was wrong when the commit was made. Then every file looks older than it, also one that git does
+/// not know and that was changed since.
 #[test]
 fn a_commit_from_the_future_shows_nothing_about_the_age_of_a_file() {
     needs!("python3");
-    needs!("npm");
-    for check in SHOP_CHECKS {
-        let b = with_version(check);
-        put(&b, "readme", "more");
-        git(&b.project, &["add", "-A"]);
-        commit_at(&b, "from tomorrow", 24 * 3600);
-        put(&b, "src/shop/_version.py", "plus = 2\n");
-        put(&b, "ok.sh", "# a comment\n");
-        let v = judge(&b, check);
-        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
-    }
+    let run = "good = open('plus').read() == '1'\n\
+               print('3 passed in 0.1s' if good else 'FAILED test_a.py::plus - broken\\n1 failed, 2 passed in 0.1s')\n\
+               raise SystemExit(not good)\n";
+    let b = bed(&[("run.py", run), ("readme", "")]);
+    commit_at(&b, "from tomorrow", 24 * 3600);
+    put(&b, "plus", "2");
+    put(&b, "readme", "more");
+    let v = judge(&b, "python3 -B run.py");
+    assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
 }
 
 /// `version` breaks because of the ignored file, so it fails in both copies. Only `adds` is known to be new.
@@ -2149,8 +2183,8 @@ fn what_an_ignored_file_can_have_broken_is_not_called_old_next_to_a_break() {
         let v = judge(&b, check);
         assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_shop.py::adds".to_string()][..]), "{v:?}");
         assert!(v.failed_before.is_empty() && !v.reason.contains("there too"), "{v:?}");
-        let note = "We cannot tell since when these fail, because they may need `src/shop/_version.py`";
-        assert!(v.notes.iter().any(|n| n.contains(note) && n.contains("test_shop.py::version")), "{v:?}");
+        let note = "We cannot tell since when these fail: test_shop.py::version. They may need `src/shop/_version.py`, which git ignores";
+        assert!(v.notes.iter().any(|n| n.contains(note)), "{v:?}");
     }
 }
 
