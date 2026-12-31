@@ -419,6 +419,11 @@ impl Game {
             }
             return Ok(Verdict { output: signs(text), ..Verdict::new(Call::NoCall, reason) });
         }
+        if let Some(name) = no_shard(&self.root, text) {
+            return no_call(&format!(
+                "No tests ran. The shard `{name}` is in shard.yml, but not in `lib`. Run `shards install` once yourself, then try again."
+            ));
+        }
         let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
             return no_call("No tests ran.");
@@ -1789,7 +1794,33 @@ fn broken_code(text: &str) -> bool {
         r"(?m)^\s*--> \S+:\d+:\d+|\b(SyntaxError|IndentationError|TabError)\b|error TS\d+:",
         r"|COMPILATION ERROR|\[build failed\]|\[setup failed\]",
     );
-    !results::problems(text).is_empty() || finds(&CODE, code, text)
+    !results::problems(text).is_empty() || finds(&CODE, code, text) || no_crystal(text)
+}
+
+/// Whether Crystal could not compile the code, as 1.22.3 says it. A shard that is not there is no error of
+/// the code.
+fn no_crystal(text: &str) -> bool {
+    static AT: OnceLock<Regex> = OnceLock::new();
+    let at = AT.get_or_init(|| Regex::new(r"(?m)^In \S+\.cr:\d+:\d+$").expect("built-in pattern"));
+    let Some(at) = at.find_iter(text).last() else { return false };
+    text[at.end()..].lines().any(|l| l.starts_with("Error: ")) && shard(text).is_none()
+}
+
+/// What Crystal could not find among its own files and the shards. A path such as `./a` is the project's own.
+fn shard(text: &str) -> Option<&str> {
+    static GONE: OnceLock<Regex> = OnceLock::new();
+    let gone = r"(?m)^Error: can't find file '([^./'][^']*)'$";
+    let gone = GONE.get_or_init(|| Regex::new(gone).expect("built-in pattern"));
+    Some(gone.captures(text)?.get(1)?.as_str())
+}
+
+/// The shard that shard.yml asks for and that is not in `lib`. Without it nothing compiles, whatever else is
+/// in the code.
+fn no_shard<'a>(root: &Path, text: &'a str) -> Option<&'a str> {
+    let name = shard(text)?.split('/').next()?;
+    let list = fs::read_to_string(root.join("shard.yml")).ok()?;
+    let asks = list.lines().any(|l| l.starts_with(' ') && l.trim().trim_end_matches(':') == name);
+    (asks && fs::symlink_metadata(root.join("lib").join(name)).is_err()).then_some(name)
 }
 
 /// Whether the output says that tests or the code itself are at fault, for tools whose failures have no
@@ -1901,6 +1932,7 @@ fn lacks(text: &str) -> Option<String> {
             r#"No module named '?([\w.-]+)|Cannot find (?:module|package) ['"]([^./'"][^'"]*)['"]"#,
             r#"|Failed to resolve import "([^./"][^"]*)"|no required module provides package ([^\s;]+)"#,
             r"|failed to (?:get|download|load source for dependency) `([^`]+)`|no matching package named `([^`]+)`",
+            r"|(?m:^Error: can't find file '([^./'][^']*)'$)",
             r"|cannot load such file -- ([^\s./][^\s]*)|No package metadata was found for ([\w.-]+)",
         ))
         .expect("built-in pattern")
@@ -1926,7 +1958,8 @@ fn lacks(text: &str) -> Option<String> {
 const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
 
 /// Common words, so these are packages only next to the file that asks for them.
-const PACKAGES_OF: &[(&str, &str)] = &[("vendor", "composer.json"), ("deps", "mix.exs")];
+const PACKAGES_OF: &[(&str, &str)] =
+    &[("vendor", "composer.json"), ("deps", "mix.exs"), ("lib", "shard.yml")];
 
 /// What the test command builds again from the code, and the project files that say so. `dist` is not one of
 /// them: tests in JavaScript can need it, and nothing builds it for them.
@@ -1955,6 +1988,7 @@ const LOCKS: &[&str] = &[
     "composer.lock",
     "mix.lock",
     "Package.resolved",
+    "shard.lock",
 ];
 
 /// Leftovers that change no test.
@@ -1996,6 +2030,8 @@ const WANTS: &[&str] = &[
     "composer.lock",
     "mix.exs",
     "mix.lock",
+    "shard.yml",
+    "shard.lock",
 ];
 
 /// Files that decide which tests run.
@@ -2071,7 +2107,7 @@ struct Looked {
 fn is_code(path: &str) -> bool {
     const ENDS: &[&str] = &[
         "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte", "py", "go", "rs", "java",
-        "kt", "rb", "php", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "ex", "dart",
+        "kt", "rb", "php", "c", "cc", "cpp", "h", "hpp", "cs", "swift", "ex", "dart", "cr",
     ];
     path.rsplit_once('.').is_some_and(|(_, e)| ENDS.contains(&e))
 }
@@ -2738,6 +2774,8 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    const NO_SHARD: &str = "Showing last frame. Use --error-trace for full trace.\n\nIn src/cart.cr:1:1\n\n 1 | require \"far/deep\"\n     ^\nError: can't find file 'far/deep'\n\nIf you're trying to require a shard:\n- Did you remember to run `shards install`?\n";
+
     #[test]
     fn only_folders_of_programs_that_ended_are_removed() {
         let temp = std::env::temp_dir().join(format!("td-sweep-{}", std::process::id()));
@@ -2831,6 +2869,7 @@ mod tests {
             "importlib.metadata.PackageNotFoundError: No package metadata was found for toolz",
             "make: pytest: No such file or directory",
             "sh: 1: jest: not found",
+            NO_SHARD,
         ] {
             assert!(lacks(text).is_some(), "{text}");
         }
@@ -2842,7 +2881,11 @@ mod tests {
         {
             assert!(says_fail(text), "{text}");
         }
-        for text in ["10 examples, 0 failures", "something went wrong"] {
+        // Crystal 1.22.3.
+        let broken = NO_SHARD.replace("can't find file 'far/deep'", "undefined method 'sizes' for Cart");
+        let own = NO_SHARD.replace("'far/deep'", "'./gone' relative to '/w/src/cart.cr'");
+        assert!(says_fail(&broken) && says_fail(&own) && lacks(&own).is_none());
+        for text in ["10 examples, 0 failures", "something went wrong", NO_SHARD] {
             assert!(!says_fail(text), "{text}");
         }
     }

@@ -953,6 +953,20 @@ fn needs(path: &str, text: &str, all: bool) -> String {
             }
             t.to_string()
         }
+        // Each shard has a version of its own there, unlike the project's, which is not further in.
+        "shard.lock" => text.into(),
+        "shard.yml" => {
+            let mut asks = false;
+            let mut own = |l: &&str| {
+                if !l.starts_with([' ', '#']) && !l.trim().is_empty() {
+                    asks = l.starts_with("dependencies:")
+                        || l.starts_with("development_dependencies:")
+                        || all && l.starts_with("crystal:");
+                }
+                asks && !l.trim().is_empty() && !l.trim_start().starts_with('#')
+            };
+            text.lines().filter(|l| own(l)).collect::<Vec<_>>().join("\n")
+        }
         _ => raw(),
     }
 }

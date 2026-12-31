@@ -426,3 +426,28 @@ fn a_commit_whose_packages_cannot_be_downloaded_broke_nothing() {
     assert_eq!(calls(&r), [Touchdown, NoCall, Touchdown], "{r:?}");
     assert!(r.rows[1].reason.starts_with("The first part passes"), "{r:?}");
 }
+
+#[test]
+fn a_commit_that_breaks_crystal_code_is_named() {
+    let run = "grep -q broken src/cart.cr && { printf 'In src/cart.cr:1:1\\n\\nError: undefined method\\n'; exit 1; }\ngrep -q bad src/cart.cr && { printf '\\n2 examples, 1 failures, 0 errors, 0 pending\\n\\nFailed examples:\\n\\ncrystal spec spec/cart_spec.cr:4 # Cart #total adds them up\\n'; exit 1; }\nprintf '\\n2 examples, 0 failures, 0 errors, 0 pending\\n'\n";
+    let spec =
+        "describe Cart do\n  describe \"#total\" do\n    it \"adds them up\" do\n    end\n  end\nend\n";
+    let yml = |version: &str| {
+        format!(
+            "name: cart\nversion: {version}\n\ndependencies:\n  tax:\n    github: a/tax\n    version: 1.0.{version}\n"
+        )
+    };
+    let b = Bed::script(&[("run.sh", run), ("src/cart.cr", "good"), ("spec/cart_spec.cr", spec)], vec![]);
+    commit(&b, "first", &[("shard.yml", &yml("1"))]);
+    commit(&b, "Faster", &[("src/cart.cr", "bad")]);
+    commit(&b, "Repair it", &[("src/cart.cr", "good")]);
+    commit(&b, "Tidy", &[("src/cart.cr", "broken")]);
+    commit(&b, "Repair that", &[("src/cart.cr", "good")]);
+    let r = record_with(&b, 5, |o| o.check = Some("sh run.sh".into()));
+    assert_eq!(calls(&r), [Touchdown, NoGood, Touchdown, NoGood, Touchdown], "{r:?}");
+    assert_eq!(r.rows[1].failed, ["Cart #total adds them up"]);
+    // Another version of a shard can be the reason too.
+    commit(&b, "Newer tax", &[("src/cart.cr", "bad"), ("shard.yml", &yml("2"))]);
+    let r = record_with(&b, 1, |o| o.check = Some("sh run.sh".into()));
+    assert!(calls(&r) == [NoCall] && r.rows[0].reason.contains("shard.yml"), "{r:?}");
+}
