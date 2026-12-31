@@ -441,6 +441,9 @@ impl Season<'_> {
         if r.check.closed {
             return Some(format!("No tests ran. {}", crate::cargo::CLOSED));
         }
+        if let Some(u) = &r.check.unfetched {
+            return Some(format!("No tests ran. {}", u.why()));
+        }
         if no_tests(&r.check.text, r.counts.passed) {
             return Some("No tests ran.".into());
         }
@@ -794,6 +797,7 @@ fn copy_of(r: &Run) -> Run {
         timed_out: c.timed_out,
         missing: c.missing,
         closed: c.closed,
+        unfetched: c.unfetched.clone(),
         text: c.text.clone(),
         hint: c.hint.clone(),
         failed: c.failed.clone(),

@@ -10,6 +10,7 @@ pub(crate) mod blocked;
 pub(crate) mod coverage;
 pub(crate) mod extras;
 mod runs;
+pub(crate) mod unfetched;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +69,8 @@ pub struct Check {
     pub missing: bool,
     /// The sandbox kept Cargo from getting packages before anything was tested.
     pub closed: bool,
+    /// Or there was no internet to get them from.
+    pub unfetched: Option<unfetched::Unfetched>,
     pub text: String,
     /// What running it again showed about a failure, for the model.
     pub hint: String,
@@ -77,7 +80,7 @@ pub struct Check {
 impl Check {
     /// Nobody knows whether the work passes: that is neither good nor bad.
     pub fn unknown(&self) -> bool {
-        self.timed_out || self.missing || self.closed
+        self.timed_out || self.missing || self.closed || self.unfetched.is_some()
     }
 }
 

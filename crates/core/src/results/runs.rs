@@ -523,7 +523,7 @@ fn crystal(lines: &[&str]) -> Option<Runs> {
     let [ran, failures, errors, skipped] = total(sum, lines)?;
     let broken = failures.checked_add(errors)?;
     let passed = broken.checked_add(skipped).and_then(|n| ran.checked_sub(n))?;
-    let item = re!(r"^crystal spec (.+\.cr):\d+ # (\S.*)$");
+    let item = re!(r"^crystal spec (.+?\.cr):\d+ # (\S.*)$");
     let (mut failed, mut places) = (vec![], vec![]);
     let (mut in_failed, mut listed) = (false, false);
     for &l in lines {
@@ -1217,6 +1217,7 @@ rspec ./spec/cart_spec.rb:12 # Cart adds an item
 
     #[test]
     fn crystal() {
+        // Crystal 1.22.3, a small project with one spec of each kind.
         let text = "\
 Finished in 131 microseconds
 5 examples, 1 failures, 1 errors, 1 pending

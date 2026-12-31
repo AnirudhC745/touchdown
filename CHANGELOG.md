@@ -3,8 +3,12 @@
 The format follows [Keep a Changelog](https://keepachangelog.com), and versions follow [Semantic Versioning](https://semver.org).
 
 ## Unreleased
-- Crystal's `crystal spec` failures and errors are counted correctly, and failed examples are shown by name
-- `touchdown stats` also shows the cost by model when you used more than one, the most expensive first
+
+- Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
+- `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
+- `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
+- Commands without internet fail at once when Cargo, npm or uv wants to download something. Before, Cargo tried for 11 seconds and npm for more than a minute
+
 ## 0.14.0 - 2026-12-31
 
 - The agent can no longer read your sign-ins of Cargo, RubyGems, Terraform, `glab` and `hub`, nor Maven's `settings-security.xml`. If you use a private registry with Cargo, get new packages from there yourself with `cargo fetch`. See [Private packages](docs/security.md#private-packages)
