@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-31
+
 - The folders of Edge, Arc, Vivaldi, Opera, Chromium and Safari are closed to the agent, like those of Chrome, Brave and Firefox, on Linux also when they come from Flatpak or Snap
 - Commands in the sandbox can no longer talk to programs of yours that listen on a socket, such as an SSH agent, tmux or an editor. Databases in temporary folders, sockets in the project and servers that a test starts work as before, and git can still sign commits with an SSH agent that it could reach before. See [Security](docs/security.md#programs-that-listen)
 - In a repository that only holds projects, such as `backend` and `frontend`, each project that the agent changed now also runs its own check, after the check that ran before. The end names the projects that were tested and those that were not. Before, a broken frontend could end with "Check passed". A frontend whose tests already failed before the change now ends as failing too, as in a repository with only that frontend. Without a sandbox, each of these commands is a question of its own, and `touchdown trust` covers them. Nothing changes for other repositories, nor where only one project is recognised. See [The check](docs/guide.md#the-check)
