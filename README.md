@@ -129,6 +129,12 @@ Found a bug or have an idea? [Open an issue](https://github.com/deepvariance/tou
 
 If Touchdown is useful to you, a star helps other people find it.
 
+## People who built this
+
+Fifteen people from outside have changed Touchdown so far. Thanks to them it finds definitions in Haskell, Julia, Dart, Terraform, GraphQL and SCSS, runs the tests of Crystal, Gleam, Zig and Flutter projects, and reads the failures of RSpec, PHPUnit and test-unit.
+
+[@AnirudhC745](https://github.com/AnirudhC745), [@Ankitkumar1141](https://github.com/Ankitkumar1141), [@drdixit](https://github.com/drdixit), [@flaviomartil](https://github.com/flaviomartil), [@isMeeet](https://github.com/isMeeet), [@jay23606](https://github.com/jay23606), [@MonikaDvorackova](https://github.com/MonikaDvorackova), [@sahinlokman](https://github.com/sahinlokman), [@Saksham576](https://github.com/Saksham576), [@sar-kaar](https://github.com/sar-kaar), [@sarthakshetty94](https://github.com/sarthakshetty94), [@SuNeK9](https://github.com/SuNeK9), [@surya57596](https://github.com/surya57596), [@wndi1130-dot](https://github.com/wndi1130-dot), [@yowanda](https://github.com/yowanda), and the declared AI agent of [@CalibratedGhosts](https://github.com/CalibratedGhosts).
+
 ## License
 
 [Apache 2.0](LICENSE)
