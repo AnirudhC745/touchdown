@@ -158,6 +158,32 @@ fn a_tool_can_keep_its_packages_on_the_first_use() {
     assert!(home.join(".gradle/caches/9").exists() && !home.join(".gradle/init.gradle").exists());
 }
 
+/// It lies right in the home, so everybody would get it.
+#[test]
+fn the_folder_of_an_old_pnpm_is_only_made_for_its_projects() {
+    let (_one, home) = (alone(), home());
+    if !available() {
+        return;
+    }
+    let (project, store) = (home.join("web"), home.join(".pnpm-store"));
+    std::fs::create_dir_all(&project).unwrap();
+    let _ = std::fs::remove_dir_all(&store);
+    for lock in [None, Some("lockfileVersion: 5.4\n"), Some("lockfileVersion: '9.0'\n")] {
+        if let Some(text) = lock {
+            std::fs::write(project.join("pnpm-lock.yaml"), text).unwrap();
+        }
+        assert_eq!(boxed_in(&project, "echo ran"), "ran\n");
+        assert!(!store.exists(), "{lock:?}");
+    }
+    std::fs::write(project.join("pnpm-lock.yaml"), "lockfileVersion: 5.3\n\nspecifiers:\n").unwrap();
+    let said = boxed_in(&project, "mkdir -p ~/.pnpm-store/v3 ~/.pnpm-other");
+    assert!(store.join("v3").exists() && !home.join(".pnpm-other").exists(), "{said}");
+    // One that is there stays open for every project.
+    std::fs::remove_file(project.join("pnpm-lock.yaml")).unwrap();
+    boxed_in(&project, "touch ~/.pnpm-store/new");
+    assert!(store.join("new").exists());
+}
+
 /// Otherwise the next command could write wherever that link leads.
 #[test]
 fn an_open_folder_cannot_become_a_link() {
