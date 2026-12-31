@@ -200,12 +200,23 @@ fn test_unit(lines: &[&str]) -> Option<Runs> {
     );
     let [ran, failures, errors, pendings, omissions] = total(sum, lines)?;
     let rule = re!(r"^=+$");
-    // The name is the test and its class. What follows it is the message, and a `:` before that.
-    let head = re!(r"^(?:Failure|Error): (\S.*?\([\w:]+\))(?::.*)?$");
+    // The name is the test and its class, and a message can follow after a `:`. The class starts with a capital
+    // letter, and the name or the message can hold a `(Word)` too. When two places could be the class, it is not
+    // clear where the name ends, so no name is given.
+    let class = re!(r"\([A-Z][\w:]*\)(?::|$)");
     let failed: Vec<String> = lines
         .windows(2)
         .filter(|w| rule.is_match(w[0]))
-        .filter_map(|w| Some(head.captures(w[1])?[1].to_string()))
+        .filter_map(|w| {
+            let line = w[1].strip_prefix("Failure: ").or_else(|| w[1].strip_prefix("Error: "))?;
+            let mut ends = class.find_iter(line);
+            let end = ends.next()?;
+            if ends.next().is_some() {
+                return None;
+            }
+            let name = &line[..end.end()];
+            Some(name.strip_suffix(':').unwrap_or(name).to_string())
+        })
         .collect();
     let broken = failures.checked_add(errors)?;
     let skipped = pendings.checked_add(omissions)?;
@@ -862,6 +873,37 @@ Finished in 0.001 seconds.
 100% passed
 ";
         assert_eq!(numbers(&read(true, pass)), [Some(2), None, Some(0)]);
+        // A name can hold `(nil)`, which is not a class: the name is cut only before the class `(CartTest)`.
+        let cut = "Started
+F
+===============================================================================
+Failure: test: returns (nil): when empty(CartTest)
+.x.rb:1:in `t'
+===============================================================================
+F
+===============================================================================
+Failure: test: returns (nil): when full(CartTest)
+.x.rb:2:in `t'
+===============================================================================
+2 tests, 2 assertions, 2 failures, 0 errors, 0 pendings, 0 omissions, 0 notifications
+";
+        reads(
+            cut,
+            0,
+            2,
+            0,
+            &["test: returns (nil): when empty(CartTest)", "test: returns (nil): when full(CartTest)"],
+        );
+        // Two places could be the class, so the name is not clear and none is given.
+        let unclear = "Started
+E
+===============================================================================
+Error: test: f(x)(CartTest): RuntimeError: bad (Baz): x
+.x.rb:1:in `t'
+===============================================================================
+1 tests, 0 assertions, 0 failures, 1 errors, 0 pendings, 0 omissions, 0 notifications
+";
+        assert!(read(false, unclear).failed.is_empty());
     }
 
     #[test]
