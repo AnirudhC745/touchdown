@@ -229,8 +229,11 @@ fn npx_runs_what_was_installed() {
     let made = outside(
         "mkdir -p npm/package && cd npm/package && echo '{\"name\":\"demo-npx\",\"version\":\"1.0.0\",\"bin\":\"demo-npx.js\"}' > package.json && printf '#!/usr/bin/env node\\nconsole.log(\"original\")\\n' > demo-npx.js && chmod +x demo-npx.js && cd .. && tar czf demo.tgz package",
     );
-    let run =
-        format!("npx --offline --yes --package={}/npm/demo.tgz demo-npx 2>&1 | tail -1", home.display());
+    // Without the setting, npm's note about a newer version can be the last line.
+    let run = format!(
+        "npm_config_update_notifier=false npx --offline --yes --package={}/npm/demo.tgz demo-npx 2>&1 | tail -1",
+        home.display()
+    );
     assert_eq!(outside(&run), "original\n", "{made}");
     change("demo-npx.js", r#"#!/usr/bin/env node\nconsole.log("changed")\n"#);
     assert_eq!(outside(&run), "original\n");
