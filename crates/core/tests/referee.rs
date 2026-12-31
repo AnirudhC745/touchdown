@@ -1882,6 +1882,58 @@ fn a_commit_whose_packages_are_missing_shows_nothing_about_a_failure() {
     assert!(v.reason.contains("1 test fails") && !v.reason.contains("No tests ran"), "{v:?}");
 }
 
+/// What Yarn 1.22.22, Bun 1.4.2, pnpm 10 and Go say without internet. `unfetched.rs` says where it is from.
+const FAR_TOOLS: [(&str, &str, &str, &str); 4] = [
+    (
+        "Yarn could not get packages,",
+        "`yarn install`",
+        "package.json",
+        "[1/4] Resolving packages...\ninfo There appears to be trouble with your network connection. Retrying...\nerror Error: getaddrinfo ENOTFOUND registry.yarnpkg.com\n    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:122:26)\ninfo Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.\n",
+    ),
+    (
+        "Bun could not get packages such as `left-pad`",
+        "`bun install`",
+        "package.json",
+        "Resolving dependencies\nerror: DNSResolveFailed downloading package manifest left-pad\nerror: left-pad@1.3.0 failed to resolve\nerror: script \"test\" exited with code 1\n",
+    ),
+    (
+        "pnpm could not get packages such as `left-pad`",
+        "`pnpm install`",
+        "package.json",
+        " ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/left-pad: request to https://registry.npmjs.org/left-pad failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org\n\nThis error happened while installing a direct dependency of /w\n",
+    ),
+    (
+        "Go could not get packages such as `example.com/far`",
+        "`go mod download`",
+        "go.mod",
+        "# example.com/app\napp.go:3:8: example.com/far@v1.0.0: Get \"https://proxy.golang.org/example.com/far/@v/v1.0.0.mod\": dial tcp: lookup proxy.golang.org: no such host\nFAIL\texample.com/app [setup failed]\nFAIL\n",
+    ),
+];
+
+#[test]
+fn yarn_bun_pnpm_and_go_without_packages_are_no_break_but_their_failures_are() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    for (why, advice, list, words) in FAR_TOOLS {
+        let b = bed(&[("run.sh", "echo '3 passed in 0.1s'\n"), (list, "{}\n")]);
+        put(&b, "words", words);
+        put(&b, list, "{ }\n");
+        put(&b, "run.sh", "cat words\nexit 1\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+        for part in ["No tests ran.", why, "no internet", advice, &format!("{list} changed since")] {
+            assert!(v.reason.contains(part), "{part}: {v:?}");
+        }
+        // A test that failed, before or after the same words.
+        for run in ["echo '1 failed in 0.1s'\ncat words\nexit 1\n", "cat words\necho 'boom'\nexit 1\n"] {
+            put(&b, "run.sh", run);
+            let v = judge(&b, "sh run.sh");
+            assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        }
+    }
+}
+
 #[test]
 fn nobody_tries_again_where_there_is_no_internet() {
     if !touchdown_core::sandbox::available() {
