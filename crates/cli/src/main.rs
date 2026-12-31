@@ -26,11 +26,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use touchdown_brain::Brain;
+use touchdown_core::agent::{check_of, own_checks};
 use touchdown_core::bench::{self, Runner};
 use touchdown_core::connect::no_model;
 use touchdown_core::referee::season;
 use touchdown_core::session::Session;
-use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
+use touchdown_core::trust::{Trust, fingerprint_text, open_check, open_own_check, project_extras};
 use touchdown_core::{
     Agent, Config, Home, Mode, Options, Outcome, Question, Router, Ui, config, fetch, parallel, plugins,
     sandbox, skills,
@@ -393,11 +394,12 @@ fn start(raw: Vec<String>) -> Res {
             let root = config::project_root(&dir)?;
             let trust = Trust(&home);
             // Without a sandbox, running the project's tests needs a yes as well.
-            let check = match a.get("check") {
-                Some(c) => Some(c.to_string()),
+            let (check, own) = match a.get("check") {
+                Some(c) => (Some(c.to_string()), vec![]),
                 None => {
                     let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
-                    touchdown_core::agent::check_of(&b, &root)
+                    let own = if sandbox::available() { vec![] } else { own_checks(&b, &root) };
+                    (check_of(&b, &root), own)
                 }
             };
             let check =
@@ -408,12 +410,13 @@ fn start(raw: Vec<String>) -> Res {
                 wants.push((x.name, x.print));
                 list = x.summary;
             }
-            if let Some(c) = check {
-                wants.push((open_check(&root), fingerprint_text(&c)));
+            let check = check.map(|c| (open_check(&root), c)).into_iter();
+            for (name, c) in check.chain(own.into_iter().map(|c| (open_own_check(&root, &c), c))) {
+                wants.push((name, fingerprint_text(&c)));
                 list.push(format!("run the check `{c}` without a sandbox, so nothing contains it"));
             }
             if command == "untrust" {
-                trust.set(&open_check(&root), None)?;
+                trust.forget_checks(&root)?;
                 for (name, _) in &wants {
                     trust.set(name, None)?;
                 }
@@ -461,7 +464,7 @@ fn start(raw: Vec<String>) -> Res {
             if a.words.is_empty() {
                 println!(
                     "{}",
-                    touchdown_core::agent::check_of(&b, &root).unwrap_or_else(|| format!(
+                    check_of(&b, &root).unwrap_or_else(|| format!(
                         "No check command found. Set one: {} check \"npm test\"",
                         touchdown_core::shell::own_command()
                     ))

@@ -11,9 +11,8 @@ const TOOLS: &[&str] = &["npm", "pnpm", "yarn", "bun", "node", "npx", "corepack"
 
 /// The folder that the check goes to first, as in `cd web && npm test`, and how to say that.
 fn place(root: &Path, line: &str) -> (PathBuf, String) {
-    let to = line.trim().strip_prefix("cd ").and_then(|l| l.split_once(" && ")).map(|l| l.0.trim());
-    match to.filter(|d| !d.contains([' ', '"', '\'', '$', '~', '`']) && root.join(d).is_dir()) {
-        Some(d) => (root.join(d), format!(" in `{d}`")),
+    match crate::text::after_cd(line).filter(|(d, _)| root.join(d).is_dir()) {
+        Some((d, _)) => (root.join(&d), format!(" in `{}`", one_line(&d, 80))),
         None => (root.into(), String::new()),
     }
 }
@@ -28,7 +27,7 @@ pub(super) fn no_tests(root: &Path, dir: &Path, args: &str) -> String {
     let found = folders_with_tests(root, dir);
     if let Some((folder, check)) = found.first() {
         let names: Vec<String> = found.iter().take(4).map(|f| format!("`{}`", one_line(&f.0, 80))).collect();
-        let line = format!("cd {} && {check}", crate::text::join_words(std::slice::from_ref(folder)));
+        let line = format!("cd {} && {check}", crate::text::folder_word(folder));
         let line =
             if line.contains(['"', '$', '`']) { crate::text::quote(&line) } else { format!("\"{line}\"") };
         return format!(
@@ -194,10 +193,7 @@ pub(super) fn only_absent<'a>(root: &Path, line: &str, text: &'a str, failed: &[
 /// there a step can fail without a trace, or not run at all.
 fn steps(line: &str) -> Option<Vec<String>> {
     let line = line.trim();
-    let rest = line
-        .strip_prefix("cd ")
-        .and_then(|l| l.split_once(" && "))
-        .filter(|(d, _)| d.chars().all(|c| c.is_alphanumeric() || "-_./".contains(c)));
+    let rest = crate::text::after_cd(line);
     let steps = super::plain_steps(&format!("true && {}", rest.map_or(line, |r| r.1)))?;
     Some(steps[1..].to_vec())
 }

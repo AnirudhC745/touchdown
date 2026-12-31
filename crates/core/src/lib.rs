@@ -13,6 +13,7 @@ pub mod diff;
 mod edit;
 mod entries;
 pub mod fetch;
+mod folders;
 pub mod git;
 pub mod hooks;
 #[cfg(test)]

@@ -32,6 +32,26 @@ pub fn is_loose(root: &Path) -> bool {
     near_check(root).is_none() && !is_python(root) && python_of(root) == "python3" && deep_pytest(root)
 }
 
+/// Whether nothing in this folder itself can be checked, so that it may only hold projects.
+pub fn is_only_a_folder(root: &Path) -> bool {
+    near_check(root).is_none()
+        && !is_python(root)
+        && python_of(root) == "python3"
+        && build_command(root).is_none()
+}
+
+/// Whether a folder with these files is a project: surely, or if it has a check.
+pub fn says_project(names: &[String]) -> Option<bool> {
+    let sure = "package.json cargo.toml go.mod pom.xml build.gradle build.gradle.kts package.swift mix.exs \
+                composer.json gemfile pubspec.yaml deno.json deno.jsonc build.zig gleam.toml shard.yml \
+                cmakelists.txt pyproject.toml setup.py setup.cfg requirements.txt";
+    let maybe = "makefile gnumakefile justfile .justfile taskfile.yml taskfile.yaml gradlew tox.ini pytest.ini \
+                 .venv venv env stack.yaml cabal.project";
+    let net = |n: &str| is_dotnet(n) || n.ends_with(".sln") || n.ends_with(".slnx");
+    let has = |all: &str| names.iter().any(|n| all.split_whitespace().any(|a| n.eq_ignore_ascii_case(a)));
+    (has(sure) || names.iter().any(|n| net(n))).then_some(true).or_else(|| has(maybe).then_some(false))
+}
+
 /// The check that this folder names itself, or that its first folders with tests show.
 fn near_check(root: &Path) -> Option<String> {
     let has = |f: &str| root.join(f).exists();
@@ -163,7 +183,7 @@ fn near_check(root: &Path) -> Option<String> {
 }
 
 /// Whether the project itself is one in Python, by the files in its root.
-fn is_python(root: &Path) -> bool {
+pub fn is_python(root: &Path) -> bool {
     let list = |n: &str| n.starts_with("requirements") && n.ends_with(".txt");
     ["pyproject.toml", "setup.py", "setup.cfg"].iter().any(|f| root.join(f).is_file())
         || pytest_settings(root)
@@ -553,7 +573,11 @@ fn pytest_settings(root: &Path) -> bool {
         .any(|f| fs::read_to_string(root.join(f)).is_ok_and(|t| t.contains("pytest")))
 }
 
-/// Folders with the code of others, or with what a build made.
+/// Whether a folder of this name holds the code of others, or what a build made.
+pub fn is_foreign(name: &str) -> bool {
+    NOT_OURS.contains(&name)
+}
+
 const NOT_OURS: &[&str] = &[
     "node_modules",
     "site-packages",
