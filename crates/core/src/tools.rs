@@ -1424,7 +1424,9 @@ impl Tools {
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
         }
-        let whole = self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
+        let closed = self.cargo_closed(how.boxed, &o);
+        let whole =
+            !closed && self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
         if o.code.is_some() && whole {
             let seconds = o.took.as_secs_f64();
             self.checked(Checked { seconds, ..self.results(o.code == Some(0), &o) });
@@ -1459,6 +1461,11 @@ impl Tools {
             text += "\n(Git's settings are read-only here, so what git wanted to note there, such as the upstream of a branch, is not saved. The rest may have worked: look with git status. If the setting matters, set it with a `git config` command of its own; the user is then asked.)";
         } else if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
             text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own. What stood before them in this line may have run already, so do not repeat it.)";
+        } else if closed {
+            text += &format!(
+                "\n({} What stood before Cargo in this line may have run already, so do not repeat it: run only the part that failed. If a package has to be downloaded, set network to true.)",
+                crate::cargo::CLOSED
+            );
         } else if let Some(why) = crate::caches::refused(&text).filter(|_| how.boxed && o.code != Some(0)) {
             text += &format!("\n{why}");
         } else if how.boxed && !how.network && o.code != Some(0) && no_internet(&text) {
@@ -1619,6 +1626,15 @@ impl Tools {
             cmd.env("SPAWN_WRAP_SHIM_ROOT", "/tmp");
         }
         Ok(cmd)
+    }
+
+    /// Whether the sandbox kept Cargo from getting packages, and nothing else went wrong.
+    fn cargo_closed(&self, boxed: bool, o: &shell::Output) -> bool {
+        let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        boxed
+            && o.code.is_some_and(|c| c != 0)
+            && !crate::referee::says_fail(&text)
+            && crate::cargo::refused(&text, &self.root)
     }
 
     fn watch(&self, id: u64, cmd: Command, most: Duration) -> Result<shell::Output> {
@@ -1884,6 +1900,10 @@ impl Tools {
         if first.timed_out {
             let words = format!("not finished after {minutes} min");
             return Ok((Check { timed_out: true, text, ..Check::default() }, words));
+        }
+        if self.cargo_closed(self.boxed, &first) {
+            let words = "not tested: Cargo needs more packages";
+            return Ok((Check { closed: true, text, ..Check::default() }, words.into()));
         }
         let ok = first.code == Some(0);
         let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &first) };

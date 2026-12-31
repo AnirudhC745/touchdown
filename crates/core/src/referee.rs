@@ -396,6 +396,9 @@ impl Game {
                 ..Verdict::new(Call::NoCall, "A program that the tests need is not installed.")
             });
         }
+        if now.check.closed {
+            return no_call(&format!("No tests ran. {}", crate::cargo::CLOSED));
+        }
         let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
             return no_call("No tests ran.");
@@ -1771,7 +1774,7 @@ fn broken_code(text: &str) -> bool {
 
 /// Whether the output says that tests or the code itself are at fault, for tools whose failures have no
 /// names that we can read.
-fn says_fail(text: &str) -> bool {
+pub(crate) fn says_fail(text: &str) -> bool {
     static COUNT: OnceLock<Regex> = OnceLock::new();
     let count = concat!(
         r"(?im)\b[1-9]\d* (tests? )?(failing|failures?|failed|errors? during collection)\b",

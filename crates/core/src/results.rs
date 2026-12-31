@@ -66,6 +66,8 @@ pub struct Check {
     pub timed_out: bool,
     /// A program that the check needs is not installed, so nothing was tested.
     pub missing: bool,
+    /// The sandbox kept Cargo from getting packages before anything was tested.
+    pub closed: bool,
     pub text: String,
     /// What running it again showed about a failure, for the model.
     pub hint: String,
@@ -75,7 +77,7 @@ pub struct Check {
 impl Check {
     /// Nobody knows whether the work passes: that is neither good nor bad.
     pub fn unknown(&self) -> bool {
-        self.timed_out || self.missing
+        self.timed_out || self.missing || self.closed
     }
 }
 

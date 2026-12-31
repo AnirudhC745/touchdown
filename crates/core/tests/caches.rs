@@ -91,9 +91,13 @@ fn only_packages_stay_shared_and_settings_and_programs_are_closed() {
         ".gradle/init.d",
         ".m2",
         ".cargo/bin",
+        ".cargo/registry/src",
+        ".cargo/registry/cache",
+        ".cargo/registry/index",
+        ".cargo/git/db",
+        ".cache/touchdown/cargo",
     ];
     let open = [
-        ".cargo/registry",
         "go/pkg",
         ".pnpm-store",
         "Library/pnpm/store",

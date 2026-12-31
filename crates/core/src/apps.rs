@@ -140,6 +140,7 @@ pub struct Places {
 pub fn places(root: &Path) -> Places {
     let all = std::env::var_os("PATH").unwrap_or_default();
     let mut open = Limits::project(root, false, false).write;
+    open.push(crate::cargo::place());
     open.iter_mut().for_each(|p| *p = real(p));
     Places { folders: std::env::split_paths(&all).filter(|p| p.is_absolute()).collect(), open }
 }
