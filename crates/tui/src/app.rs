@@ -57,6 +57,9 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/quit", "leave"),
 ];
 
+/// Other names for some of them, which the list does not offer.
+const ALSO: &[&str] = &["/exit", "/q", "/connect", "/new", "/skill", "/app"];
+
 /// For `/help`, and for `?` in the empty box.
 const KEYS: &[(&str, &str)] = &[
     ("enter", "send · alt+enter, or \\ then enter, adds a line"),
@@ -2570,13 +2573,16 @@ impl<W: Write> App<W> {
                 .iter()
                 .flat_map(|r| r.tools.skills())
                 .map(|s| (format!("/{}", s.name), s.description));
-            return COMMANDS
+            let mut all: Vec<_> = COMMANDS
                 .iter()
                 .map(|(c, d)| (c.to_string(), d.to_string()))
                 .chain(skills)
                 .filter(|(c, _)| c.starts_with(word))
-                .take(8)
                 .collect();
+            // What is a whole command already comes before longer ones: `/mode` before `/model`.
+            all.sort_by_key(|(c, _)| c != word);
+            all.truncate(8);
+            return all;
         }
         if let (Some(p), Some(r)) = (word.strip_prefix('@'), &self.ready) {
             let p = p.to_lowercase();
@@ -2728,7 +2734,8 @@ impl<W: Write> App<W> {
             KeyCode::Tab | KeyCode::Enter
                 if !hints.is_empty()
                     && (k.code == KeyCode::Tab
-                        || hints[self.suggest.min(hints.len() - 1)].0 != self.input.word().1) =>
+                        || (self.suggest > 0 || !ALSO.contains(&self.input.word().1))
+                            && hints[self.suggest.min(hints.len() - 1)].0 != self.input.word().1) =>
             {
                 let pick = hints[self.suggest.min(hints.len() - 1)].0.clone();
                 self.input.replace_word(&format!("{pick} "));
@@ -5188,6 +5195,66 @@ for line in sys.stdin:
             b.write("/mode ask");
             b.key(KeyCode::Enter);
             assert_eq!(now(&b), (Mode::Ask, Mode::Ask));
+        }
+    }
+
+    #[test]
+    fn a_choice_never_replaces_settings_that_cannot_be_read() {
+        let mut b = Bed::new("keep-settings", vec![], Mode::Auto);
+        let at = b.dir.join("home/config.toml");
+        for text in [&b"mode = 'plan'\n# caf\xe9\n"[..], b"mode = 'plan'\nmodle = 1\n"] {
+            std::fs::write(&at, text).unwrap();
+            let hide = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+            b.app.handle(Msg::Term(Term::Key(hide)));
+            b.app.draw();
+            assert!(b.see().contains("has a mistake"), "{}", b.see());
+            assert_eq!(std::fs::read(&at).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn broken_rules_end_the_start_with_the_reason() {
+        let first = Bed::new("broken-rules", vec![], Mode::Auto);
+        let (dir, router) = (first.dir.join("app"), first.app.router.clone());
+        std::fs::write(dir.join(".brain/rules.toml"), b"block = ['x']\n# caf\xe9\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut a = App::new(Shared::default(), (100, 30), router, Options::new(dir), tx);
+        a.start(None);
+        while !a.quit {
+            a.handle(rx.recv_timeout(Duration::from_secs(60)).unwrap());
+        }
+        let why = a.failed.unwrap();
+        assert!(why.contains(".brain/rules.toml has a mistake") && why.contains("line 2"), "{why}");
+        assert!(a.ready.is_none());
+    }
+
+    #[test]
+    fn a_whole_command_wins_over_a_longer_one() {
+        let dir = Bed::folder("whole");
+        let skill = dir.join("home/skills/new-page");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: new-page\ndescription: x\n---\nDo it.\n").unwrap();
+        let mut b = Bed::open(dir, Fake::new(vec![]), Mode::Plan, None, (70, 30));
+        b.write("/mode");
+        assert_eq!(b.app.suggestions().iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["/mode", "/model"]);
+        b.key(KeyCode::Enter);
+        assert!(b.app.mode == Mode::Auto && b.app.picker.is_none(), "{}", b.see());
+        // The longer one is still there, by its key and by its first letters.
+        for keys in [&[KeyCode::Down, KeyCode::Enter][..], &[KeyCode::Char('l'), KeyCode::Enter]] {
+            b.write("/mode");
+            keys.iter().for_each(|k| b.key(*k));
+            assert!(b.app.picker.take().is_some() && b.app.mode == Mode::Auto, "{}", b.see());
+            b.app.input.set("");
+        }
+        // A name that the list does not offer counts too, also next to a skill that begins like it.
+        b.write("/new");
+        assert_eq!(b.app.suggestions()[0].0, "/new-page");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.v.busy.is_none());
+        assert!(b.fake.chats().is_empty(), "the skill was not started");
+        // The list has none of these, or they would not need to be named.
+        for name in ALSO {
+            assert!(!COMMANDS.iter().any(|c| c.0 == *name), "{name}");
         }
     }
 

@@ -211,13 +211,18 @@ fn start(raw: Vec<String>) -> Res {
         return ok();
     }
     let home = Home::default_path();
-    let mut config = Config::load(&home)?;
+    // With settings that cannot be read, nothing works by itself: the mode and the rules in there may be
+    // stricter than the usual ones. Only what helps to find the mistake goes on.
+    let (mut config, mistake) = match Config::load(&home) {
+        Err(e) if a.words.first().is_some_and(|w| w == "doctor") => (Config::default(), Some(e)),
+        c => (c?, None),
+    };
     if let Some(m) = a.get("model") {
         config.model = m.into();
     }
     if let Some(l) = a.get("limit") {
-        config.spend_limit_usd =
-            l.trim_start_matches('$').parse().map_err(|_| "--limit needs a number of dollars")?;
+        config.spend_limit_usd = config::amount(l.trim_start_matches('$'))
+            .ok_or_else(|| format!("--limit needs a number of dollars, 0 or more, such as 5, not `{l}`."))?;
     }
     if let Some(m) = a.get("mode") {
         config.mode = match m {
@@ -461,7 +466,7 @@ fn start(raw: Vec<String>) -> Res {
             print!("{}", toml::to_string_pretty(&config).map_err(|e| e.to_string())?);
             ok()
         }
-        "doctor" => setup::doctor(&router, &dir),
+        "doctor" => setup::doctor(&router, &dir, mistake),
         "bench" if a.words.first().is_some_and(|w| w == "reviewer") => {
             let file = a.words.get(1).map_or("bench/reviewer.json", String::as_str);
             let runs = a.get("runs").and_then(|r| r.parse().ok()).unwrap_or(1);

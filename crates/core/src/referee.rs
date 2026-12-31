@@ -208,7 +208,7 @@ pub fn call(
     };
     let small = line == "make test" && touchdown_brain::has_cmake_tests(&root);
     let rules = router.config.read().unwrap().rules.clone();
-    let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+    let rules = rules.and(Rules::of_project(&root, &router.home().0)?);
     // Settings of git that are in the way do not mean that there is no commit.
     let alone = point.is_err() && (eyes.is_ok() || !root.join(".git").exists());
     let mut game = Game {

@@ -137,7 +137,7 @@ pub fn season(
         return Ok(Record { why: Some(why.into()), ..record });
     }
     let rules = router.config.read().unwrap().rules.clone();
-    let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+    let rules = rules.and(Rules::of_project(&root, &router.home().0)?);
     let mut notes = vec![];
     let cargo = line.starts_with("cargo test") && !line.contains("--workspace");
     if cargo && touchdown_brain::cargo_default(&root) {
