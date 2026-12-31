@@ -228,6 +228,7 @@ pub fn call(
         now: None,
         then: None,
         unsteady: vec![],
+        want_clean: vec![],
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
     let ours = o.check.is_none() && !set;
@@ -238,6 +239,11 @@ pub fn call(
         let names = game.unsteady.iter().map(|t| format!("`{}`", crate::text::one_line(t, 80)));
         let names = redactor(&game.router, &game.root).clean(&names.collect::<Vec<_>>().join(", "));
         v.notes.push(format!("Not counted, because the same code gave two answers: {names}"));
+    }
+    if v.call == Call::NoGood && !game.want_clean.is_empty() {
+        let names = game.want_clean.iter().map(|t| format!("`{}`", crate::text::one_line(t, 80)));
+        let names = redactor(&game.router, &game.root).clean(&names.collect::<Vec<_>>().join(", "));
+        v.notes.push(format!("Not counted, because these tests want everything committed: {names}"));
     }
     if let (Ok(eyes), Some(looked)) = (&eyes, looked) {
         game.count(&mut place, eyes, &looked, &mut v);
@@ -290,6 +296,8 @@ struct Game {
     then: Option<Checked>,
     /// Tests that looked broken, and then gave another answer for the same code.
     unsteady: Vec<String>,
+    /// Tests that fail as soon as a file is not committed, whatever is in it.
+    want_clean: Vec<String>,
 }
 
 /// A suite that is slower than this is repeated less often.
@@ -297,8 +305,29 @@ const SLOW: Duration = Duration::from_secs(20);
 const VERY_SLOW: Duration = Duration::from_secs(120);
 
 const DIFFERS: &str = "the tests behave differently in a clean copy of your project";
+/// Which files a copy gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Files {
+    /// The user's, not committed.
+    Now,
+    /// The user's, all of them committed in the copy.
+    Committed,
+    /// Those of the earlier commit.
+    Then,
+    /// The same, but git sees one of them as changed. What is in it stays the same.
+    Touched,
+}
+
+/// What came out when both sides ran again.
+struct Again {
+    before: Before,
+    unsteady: Vec<String>,
+    want_clean: Vec<String>,
+}
+
 const NAMELESS: &str = "the check fails there too, but it does not name the same tests";
 const SILENT: &str = "The check fails, but its output does not say that a test failed.";
+const WANT_CLEAN: &str = "these tests want everything committed. They pass in a copy where your changes are committed, and at the earlier commit they fail too as soon as git sees a changed file. Commit your work and run the ref again";
 const ONCE_MORE: &str = "A copy lacks files that git ignores. Testing it again with them.";
 
 /// One run of the check: what the agent's own check returns, and the counts.
@@ -712,7 +741,7 @@ impl Game {
         {
             self.ui.event(Event::Notice(ONCE_MORE.into()));
             let began = Instant::now();
-            let run = self.fresh(place, &more, true).and_then(|dir| self.in_copy(place, &dir, &line));
+            let run = self.fresh(place, &more, Files::Now).and_then(|dir| self.in_copy(place, &dir, &line));
             match run.ok().filter(|r| !r.check.ok && fits(r)) {
                 Some(run) => (state, same, took) = (more, run, began.elapsed()),
                 None => state.brings_nothing = true,
@@ -725,7 +754,7 @@ impl Game {
             true => None,
             false => {
                 let again = |place: &mut Place| {
-                    let dir = self.fresh(place, &state, true)?;
+                    let dir = self.fresh(place, &state, Files::Now)?;
                     self.in_copy(place, &dir, &line).map(Some)
                 };
                 let known = self.settle(place, &line, now, &same, took, again);
@@ -753,21 +782,27 @@ impl Game {
             if made { self.past_the_doubt(place, &dir, &line, point, &state, now, &old, b, next) } else { b };
         let b = self.with_limits(&line, now, &old, b);
         let b = self.with_extras(&line, Some(&first), now, &old, b);
-        let again = |g: &Game, place: &mut Place, new: bool, few: Option<&str>| {
-            let dir = g.fresh(place, &state, new)?;
+        let again = |g: &Game, place: &mut Place, files: Files, few: Option<&str>| {
+            let dir = g.fresh(place, &state, files)?;
             g.in_copy(place, &dir, few.unwrap_or(&line)).map(Some)
         };
-        let (b, unsteady) = self.confirm(place, &line, took, now, &old, b, known, again);
-        self.unsteady.extend(unsteady);
-        Ok(b)
+        let b = self.confirm(place, &line, took, now, &old, b, known, again);
+        self.unsteady.extend(b.unsteady);
+        self.want_clean.extend(b.want_clean);
+        Ok(b.before)
     }
 
     /// A clean copy of the files as they are, or of the commit.
-    fn fresh(&self, place: &mut Place, state: &State, new: bool) -> Result<PathBuf> {
+    fn fresh(&self, place: &mut Place, state: &State, files: Files) -> Result<PathBuf> {
         let dir = place.copy(&self.root, state, self.boxed, &self.cancel)?;
-        match new {
-            true => state.bring(&self.root, &dir)?,
-            false => state.bring_kept(&self.root, &dir)?,
+        match files {
+            Files::Now | Files::Committed => state.bring(&self.root, &dir)?,
+            Files::Then | Files::Touched => state.bring_kept(&self.root, &dir)?,
+        }
+        match files {
+            Files::Committed => state.commit_all(&dir)?,
+            Files::Touched => state.touch(&dir)?,
+            _ => {}
         }
         place.tidy();
         Ok(dir)
@@ -779,6 +814,11 @@ impl Game {
     ///
     /// A test that fails every other time gets through a round once in 8 times or less, and once in 4 if the
     /// check is too slow to try a failure twice.
+    ///
+    /// The first time, everything is committed in the copy, which costs no run more. A real break fails there too.
+    /// A test that passes there may only want a clean git tree, as one that reads `git status` does. That is
+    /// sure if it also fails at the earlier commit as soon as git sees a file there as changed. If not, what it
+    /// said does not count: a tool can look only at the files that are not committed.
     #[allow(clippy::too_many_arguments)]
     fn confirm(
         &self,
@@ -789,8 +829,9 @@ impl Game {
         old: &Run,
         b: Before,
         known: Option<Vec<String>>,
-        again: impl Fn(&Game, &mut Place, bool, Option<&str>) -> Result<Option<Run>>,
-    ) -> (Before, Vec<String>) {
+        again: impl Fn(&Game, &mut Place, Files, Option<&str>) -> Result<Option<Run>>,
+    ) -> Again {
+        let as_it_is = |before| Again { before, unsteady: vec![], want_clean: vec![] };
         // Where the copy and the folder did not agree, only a test that failed in both can say something.
         let differs = known.is_some();
         let known = known.unwrap_or_default();
@@ -800,7 +841,7 @@ impl Game {
             _ => false,
         };
         if differs && !sure {
-            return (Before::Unknown(DIFFERS.into()), vec![]);
+            return as_it_is(Before::Unknown(DIFFERS.into()));
         }
         // An empty name stands for the whole check, when the output names nothing or only the count is worse.
         let mut blamed = match &b {
@@ -810,14 +851,14 @@ impl Game {
             Before::Passed | Before::Worse(_)
                 if now.check.failed.is_empty() && broken_code(&now.check.text) =>
             {
-                return (b, vec![]);
+                return as_it_is(b);
             }
             Before::Passed | Before::Worse(_) => vec![String::new()],
-            _ => return (b, vec![]),
+            _ => return as_it_is(b),
         };
         blamed.retain(|t| !known.contains(t));
         self.ui.event(Event::Notice("It looks broken. Testing it again to be sure.".into()));
-        let rounds = match took {
+        let mut rounds = match took {
             // Here some tests are flaky for sure, so a failure that keeps coming proves less.
             _ if differs => 6,
             t if t <= SLOW => 3,
@@ -850,19 +891,40 @@ impl Game {
         let (mut unsteady, mut there) = (known, false);
         // A run that was cut off or could not start says nothing, so what was seen before still counts.
         let mut run =
-            |new: bool, few: Option<&str>| again(self, place, new, few).ok().flatten().filter(Run::ended);
-        for _ in 0..rounds {
-            let mut r = run(true, few.as_deref());
+            |files, few: Option<&str>| again(self, place, files, few).ok().flatten().filter(Run::ended);
+        // Only a test with a name, among as many results as before, shows that it ran and passed.
+        let as_many =
+            |r: &Run| tally(&r.counts).zip(tally(&now.counts)).is_some_and(|(r, n)| n.0 > 0 && r.0 >= n.0);
+        let mut committed = !blamed.iter().any(String::is_empty) && as_many(now);
+        let mut want_clean = vec![];
+        while rounds > 0 {
+            rounds -= 1;
+            let files = if std::mem::take(&mut committed) { Files::Committed } else { Files::Now };
+            let mut r = run(files, few.as_deref());
             if few.is_some() && r.as_ref().is_none_or(|r| blamed.iter().any(|t| named(r, t) < least(r, t))) {
                 few = None;
-                r = run(true, None);
+                r = run(files, None);
+            }
+            if files == Files::Committed && r.as_ref().is_none_or(|r| blamed.iter().any(|t| passes(r, t))) {
+                if let Some(r) = r.filter(as_many)
+                    && let Some(touched) = run(Files::Touched, None)
+                {
+                    let wants = |t: &mut String| passes(&r, t) && named(&touched, t) > named(old, t);
+                    want_clean.extend(blamed.extract_if(.., wants));
+                }
+                if blamed.is_empty() {
+                    break;
+                }
+                // This run counts for nothing else, so it is made up for.
+                rounds += 2;
+                continue;
             }
             let Some(r) = r else { break };
             unsteady.extend(blamed.extract_if(.., |t| passes(&r, t)));
             if blamed.is_empty() {
                 break;
             }
-            let Some(r) = run(false, few.as_deref()) else { break };
+            let Some(r) = run(Files::Then, few.as_deref()) else { break };
             let seen = unsteady.len();
             unsteady.extend(blamed.extract_if(.., |t| fails(&r, t)));
             there |= unsteady.len() > seen;
@@ -871,7 +933,8 @@ impl Game {
             }
         }
         let b = match b {
-            _ if unsteady.is_empty() => b,
+            _ if unsteady.is_empty() && want_clean.is_empty() => b,
+            _ if blamed.is_empty() && unsteady.is_empty() => Before::Unknown(WANT_CLEAN.into()),
             _ if blamed.is_empty() && there => {
                 Before::Unknown("tests fail there too, but only sometimes".into())
             }
@@ -883,7 +946,7 @@ impl Game {
             _ => Before::Some { old: vec![], new: blamed, passed: true },
         };
         unsteady.retain(|t| !t.is_empty());
-        (b, unsteady)
+        Again { before: b, unsteady, want_clean }
     }
 
     /// Other tests failed in the copy than in the user's folder. Either some of them are flaky, or the copy lacks
@@ -981,8 +1044,9 @@ impl Game {
         {
             self.ui.event(Event::Notice(ONCE_MORE.into()));
             let began = Instant::now();
-            let run =
-                self.fresh(place, &more, true).and_then(|dir| self.each_step(place, &dir, &script, &steps));
+            let run = self
+                .fresh(place, &more, Files::Now)
+                .and_then(|dir| self.each_step(place, &dir, &script, &steps));
             match run.ok().flatten().filter(|all| fits(all)) {
                 Some(all) => (state, same, took) = (more, all, began.elapsed()),
                 None => state.brings_nothing = true,
@@ -996,7 +1060,7 @@ impl Game {
             true => None,
             false => {
                 let again = |place: &mut Place| {
-                    let dir = self.fresh(place, &state, true)?;
+                    let dir = self.fresh(place, &state, Files::Now)?;
                     Ok(self.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(first)))
                 };
                 Some(
@@ -1016,7 +1080,7 @@ impl Game {
         let seen = |i: usize| (i == first).then_some(&now.counts.extras);
         let fixed = |i: usize| (0..i).any(|k| same[k].check.ok && !old[k].check.ok);
         let next = OnceCell::new();
-        let (mut all, mut unsteady) = (vec![], vec![]);
+        let (mut all, mut unsteady, mut want_clean) = (vec![], vec![], vec![]);
         for (i, step) in steps.iter().enumerate().filter(|(i, _)| !same[*i].check.ok) {
             let (now, old) = (&same[i], &old[i]);
             // What an earlier step did not prepare there can be the reason for other failures.
@@ -1038,21 +1102,21 @@ impl Game {
                     .map(|b| self.with_extras(step, seen(i), now, old, b)),
             };
             // The steps before it may prepare something, so all of them run again.
-            let again = |g: &Game, place: &mut Place, new: bool, _: Option<&str>| {
-                let dir = g.fresh(place, &state, new)?;
+            let again = |g: &Game, place: &mut Place, files: Files, _: Option<&str>| {
+                let dir = g.fresh(place, &state, files)?;
                 Ok(g.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(i)))
             };
             let b = b.unwrap_or_else(Before::Unknown);
-            let (b, more) =
-                self.confirm(place, &self.line, took, now, old, b, known.take_if(|_| i == first), again);
-            unsteady.extend(more);
-            let mut v = self.decide_and_hint(now, b, Some(&old.counts));
+            let b = self.confirm(place, &self.line, took, now, old, b, known.take_if(|_| i == first), again);
+            unsteady.extend(b.unsteady);
+            want_clean.extend(b.want_clean);
+            let mut v = self.decide_and_hint(now, b.before, Some(&old.counts));
             if v.output.is_empty() && now.check.failed.is_empty() {
                 v.output = end_of(&now.check.text);
             }
             all.push((redactor(&self.router, &self.root).clean(&crate::text::one_line(step, 60)), v));
         }
-        self.unsteady = unsteady;
+        (self.unsteady, self.want_clean) = (unsteady, want_clean);
         let mut v = together(all);
         v.passed = same.iter().filter_map(|r| r.counts.passed).reduce(u32::saturating_add);
         Ok(Some(v))
@@ -2908,6 +2972,48 @@ impl State {
             vec![],
             self.kept.iter().chain(&self.locks).chain(&self.brought).filter(free).collect(),
         )
+    }
+
+    /// Commits everything in the copy. The user's own git folder has no part in it.
+    fn commit_all(&self, copy: &Path) -> Result<()> {
+        text(plain_git(copy).args(["add", "-u"]))?;
+        for some in self.new.chunks(200) {
+            text(plain_git(copy).args(["--literal-pathspecs", "add", "--"]).args(some))?;
+        }
+        let who = ["-c", "user.name=ref", "-c", "user.email=ref@localhost", "-c", "commit.gpgSign=false"];
+        let how = ["commit", "-q", "--no-verify", "--allow-empty", "-m", "Everything"];
+        text(plain_git(copy).args(who).args(how)).map(|_| ())
+    }
+
+    /// Makes git see one file as changed, with the same words in it: only whether it is a program is turned
+    /// around. Best one that the user changed too, because a test can look at some folders only.
+    #[cfg(unix)]
+    fn touch(&self, copy: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let all = text(plain_git(copy).args(["ls-files", "-z"]))?;
+        let known: BTreeSet<&str> = list(&all).collect();
+        let own = self.changed.iter().filter(|c| !c.1).map(|c| c.0.as_str()).filter(|p| known.contains(p));
+        let plain = |p: &&str| {
+            let m = fs::symlink_metadata(copy.join(p)).ok()?;
+            (m.is_file() && m.permissions().mode() & 0o111 == 0).then(|| m.permissions().mode())
+        };
+        let (file, mode) = own
+            .chain(known.iter().copied())
+            .find_map(|p| Some((p, plain(&p)?)))
+            .ok_or("there is no file for this")?;
+        inside(copy, file).map_err(|e| e.to_string())?;
+        fs::set_permissions(copy.join(file), fs::Permissions::from_mode(mode | 0o111))
+            .map_err(|e| e.to_string())?;
+        // Some disks do not keep this.
+        match text(plain_git(copy).args(["diff", "--name-only"]))?.trim() {
+            "" => Err("git sees no change".into()),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn touch(&self, _: &Path) -> Result<()> {
+        Err("not on this system".into())
     }
 
     fn put(&self, root: &Path, copy: &Path, gone: Vec<&String>, there: Vec<&String>) -> Result<()> {

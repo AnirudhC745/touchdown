@@ -2272,6 +2272,75 @@ fn runs(b: &Bed, which: &str) -> usize {
     fs::read_to_string(b.dir.join("plan").join(format!("runs-{which}"))).unwrap().len()
 }
 
+/// Three tests. `clean` wants everything committed, and `real` breaks with the code.
+const CLEAN: &str = "bad=0\nfail() { bad=$((bad+1)); echo \"FAILED a.py::$1\"; }\n\
+    [ -z \"$(git status --porcelain)\" ] || fail clean\n! grep -q bad code || fail real\n\
+    [ $bad = 0 ] && { echo '3 passed in 0.1s'; exit 0; }\necho \"$bad failed, $((3-bad)) passed in 0.1s\"\nexit 1\n";
+
+/// Any edit makes such a test fail. That says nothing about what was edited.
+#[test]
+fn a_test_that_wants_everything_committed_blames_no_edit() {
+    let b = bed(&[("run.sh", CLEAN), ("code", "good\n"), ("README", "one\n")]);
+    for (file, text) in [("README", "two\n"), ("new.txt", "new\n"), ("code", "good and more\n")] {
+        put(&b, file, text);
+        let before = everything(&b.project);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, &v.failed[..]), (Call::NoCall, &["a.py::clean".to_string()][..]), "{v:?}");
+        assert!(v.reason.contains("these tests want everything committed"), "{v:?}");
+        assert_same(everything(&b.project), before);
+        // What it advises helps.
+        commit(&b, "Done");
+        assert_eq!(judge(&b, "sh run.sh").call, Call::Touchdown);
+    }
+    // A real break next to it is still one, and the only one.
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::real".to_string()][..]), "{v:?}");
+    assert!(v.notes.iter().any(|n| n.ends_with("want everything committed: `a.py::clean`")), "{v:?}");
+}
+
+#[test]
+fn a_break_in_a_test_that_wants_everything_committed_is_still_seen() {
+    // The same test looks at both.
+    let run = CLEAN.replace("fail real", "fail clean");
+    let b = bed(&[("run.sh", &run), ("code", "good\n")]);
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::clean".to_string()][..]), "{v:?}");
+}
+
+/// Some tools test only what is not committed. In a copy where all is committed they pass, whatever is broken.
+#[test]
+fn a_tool_that_looks_only_at_open_files_hides_no_break() {
+    for few in [false, true] {
+        let mut run = CLEAN.replace("[ -z \"$(git status --porcelain)\" ] || fail clean\n", "");
+        run = run.replace(
+            "! grep -q bad code || fail real",
+            "git diff --quiet HEAD -- code || { ! grep -q bad code || fail real; }",
+        );
+        if few {
+            run = format!("git diff --quiet HEAD && echo 'no tests ran in 0.1s' && exit 0\n{run}");
+        }
+        assert!(run.contains("--quiet") && !run.contains("--porcelain"));
+        let b = bed(&[("run.sh", &run), ("code", "good\n")]);
+        put(&b, "code", "bad\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::real".to_string()][..]), "{few}: {v:?}");
+    }
+}
+
+#[test]
+fn a_step_of_npm_that_wants_everything_committed_blames_no_edit() {
+    let script = "sh ok.sh && sh run.sh";
+    let files = [("run.sh", CLEAN), ("ok.sh", "echo ok\n"), ("code", "good\n")];
+    let Some(b) = steps_of(script, &files) else { return };
+    let v = judge(&b, "npm test");
+    assert!(v.call == Call::NoCall && v.reason.contains("want everything committed"), "{v:?}");
+    put(&b, "code", "bad\n");
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.py::real".to_string()][..]), "{v:?}");
+}
+
 /// Twice in the project, twice in a copy, and it passed at the commit: that can all be chance.
 #[test]
 fn a_test_that_passes_in_the_end_blames_nobody() {
