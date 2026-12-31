@@ -3467,7 +3467,9 @@ mod tests {
             b
         }
         fn until(&mut self, done: impl Fn(&App<Shared>) -> bool) {
-            let end = Instant::now() + Duration::from_secs(10);
+            // Only against waiting forever: a busy computer may need long for a few steps. What a test
+            // stops itself has to run longer than this.
+            let end = Instant::now() + Duration::from_secs(60);
             while !done(&self.app) {
                 // On computers without a sandbox the check needs a yes first.
                 if self.app.asking.first().is_some_and(|a| a.q.title.ends_with("without a sandbox?")) {
@@ -3741,7 +3743,7 @@ mod tests {
         let mut b = Bed::new("own-stop", answers, Mode::Auto);
         b.runs("go");
         assert!(b.app.unfinished);
-        b.write("!sleep 20");
+        b.write("!sleep 100");
         b.enter();
         b.until(|a| !a.v.running.is_empty());
         // The box keeps it, and nothing reaches the model.
@@ -3756,7 +3758,7 @@ mod tests {
         assert!(b.dir.join("app/ran").exists());
         // The work that failed before can still go on.
         assert!(b.app.unfinished);
-        b.write("!echo first; sleep 20; echo last");
+        b.write("!echo first; sleep 100; echo last");
         b.enter();
         b.until(|a| a.v.running.first().is_some_and(|r| r.note.contains("first")));
         b.write("a thought");
@@ -4092,7 +4094,7 @@ mod tests {
 
     #[test]
     fn the_terminal_knows_what_goes_on() {
-        let slow = json!({"command": "sleep 20"});
+        let slow = json!({"command": "sleep 100"});
         let answers =
             vec![Reply::text("sk-secret"), Reply::Calls(String::new(), vec![("run_command".into(), slow)])];
         let mut b = Bed::new("state", answers, Mode::Auto);
@@ -4662,7 +4664,7 @@ for line in sys.stdin:
         b.app.v.playing = true;
         b.write("hi");
         b.key(KeyCode::Enter);
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while b.app.asking.is_empty() {
             assert!(Instant::now() < end);
             if let Ok(m) = b.rx.recv_timeout(Duration::from_millis(50)) {
@@ -5159,7 +5161,7 @@ for line in sys.stdin:
         assert!(b.app.v.busy.is_none());
         b.write("rename it");
         b.key(KeyCode::Enter);
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while b.fake.chats().len() < 2 && Instant::now() < end {
             b.until(|_| true);
             std::thread::sleep(Duration::from_millis(5));
@@ -5301,7 +5303,7 @@ for line in sys.stdin:
     fn a_program_that_stays_is_on_the_screen_and_can_be_stopped() {
         let keep = |s: &str| Reply::call("shell", json!({"command": s, "keep": true}));
         let answers =
-            vec![keep("sleep 71"), Reply::text("It is open."), keep("sleep 72"), Reply::text("Again.")];
+            vec![keep("sleep 171"), Reply::text("It is open."), keep("sleep 172"), Reply::text("Again.")];
         let mut answers = answers.into_iter();
         // Without a sandbox, a second model is asked about each command.
         let fake = Fake::with(move |chat| match chat["messages"].to_string().contains("has no sandbox") {
@@ -5317,14 +5319,14 @@ for line in sys.stdin:
         b.until(|a| a.v.busy.is_some());
         b.until(|a| a.v.busy.is_none());
         let s = b.see();
-        assert!(s.contains("start  sleep 71") && s.contains("1 running, /stop ends it"), "{s}");
+        assert!(s.contains("start  sleep 171") && s.contains("1 running, /stop ends it"), "{s}");
         // Esc is for the current work.
         b.key(KeyCode::Esc);
         assert_eq!(b.app.programs.count(), 1);
         b.write("/stop");
         b.key(KeyCode::Enter);
         // The word comes when it has really ended, and that may take a moment.
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !b.see().contains("Stopped 1") && Instant::now() < end {
             if let Ok(m) = b.rx.recv_timeout(Duration::from_millis(50)) {
                 b.app.handle(m);
@@ -5332,13 +5334,13 @@ for line in sys.stdin:
             b.app.draw();
         }
         let s = b.see();
-        assert!(s.contains("Stopped 1: sleep 71") && !s.contains("1 running"), "{s}");
+        assert!(s.contains("Stopped 1: sleep 171") && !s.contains("1 running"), "{s}");
         // Leaving ends it too.
         b.write("once more");
         b.key(KeyCode::Enter);
         b.until(|a| a.programs.count() == 1 && a.v.busy.is_none());
         let told = b.fake.chats().last().unwrap()["messages"].to_string();
-        assert!(told.contains("The user stopped program 1: sleep 71"), "{told}");
+        assert!(told.contains("The user stopped program 1: sleep 171"), "{told}");
         b.app.leave();
         b.app.wait_for_the_end(&b.rx);
         assert_eq!(b.app.programs.count(), 0);
@@ -5699,7 +5701,7 @@ for line in sys.stdin:
         b.until(|a| a.v.busy.is_none());
         b.write("/btw why?");
         b.key(KeyCode::Enter);
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !b.see().contains("because it is short") {
             assert!(Instant::now() < end, "{}", b.see());
             b.app.tick();
