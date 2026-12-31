@@ -350,7 +350,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 2, persist-credentials: false }
       - run: npm ci                          # what your tests need
-      - uses: deepvariance/touchdown@v0.12.0
+      - uses: deepvariance/touchdown@v0.13.0
         with:
           check: npm test                    # may be left out
 ```

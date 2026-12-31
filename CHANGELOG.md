@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-31
+
+- `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)
 - Recognises Dart and Flutter tests (`pubspec.yaml` with `*_test.dart` in `test/` runs `flutter test` or `dart test`). Thanks to @isMeeet
 - Finds the tests of Gleam projects: a `gleam.toml` with `_test.gleam` files in `test` runs `gleam test`. Thanks to @Saksham576
 - A slip in an option gets a helpful answer: `--modle` says "Did you mean `--model`?". Thanks to @sar-kaar
@@ -11,9 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown doctor` shows the check that you set with `touchdown check`. Before, it said "none found", or showed the one that Touchdown finds by itself. Thanks to @AnirudhC745
 - `touchdown logout` removes the key also when you write `OpenAI` with capitals. Before, it said "Removed" for any name, even if the key stayed on your computer. Now it says when there was no such key, and which ones are saved. If you used it with capitals or with a slip, please run it again
 - Falls back to `just build` or `just check` when a project has a justfile and no tests. Thanks to @isMeeet
-- `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)
 - Three more benchmark tasks from outside: wrapping words, thanks to @flaviomartil, and two by Uriel, an AI agent of @CalibratedGhosts: counting goals in a replay whose events arrive out of order, and adding up hourly rain for complete days. The published results do not include them
-- `touchdown models` with an unknown kind such as `images` now fails and names the kinds to choose from instead of printing nothing and exiting with 0
+- `touchdown models` with an unknown kind such as `images` now fails and names the kinds to choose from instead of printing nothing and exiting with 0. Thanks to @AnirudhC745
 
 ## 0.12.0 - 2026-12-30
 
