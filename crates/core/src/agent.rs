@@ -1009,15 +1009,20 @@ impl Agent {
                     continue;
                 }
                 if let Some(u) = &check.unfetched {
-                    self.notice(format!("Not tested. {} {}", u.why(), u.advice()));
+                    self.notice(format!(
+                        "Not {}tested. {} {}",
+                        if u.after { "all is " } else { "" },
+                        u.why(),
+                        u.advice()
+                    ));
                     if late {
                         return Ok(Outcome::Finished);
                     }
                     late = true;
                     self.push(Message::user(format!(
-                        "(Automatic check, not written by the user.) `{}` did not start, so nothing is tested. {}\n{}\n\nIf you changed which packages the project uses, a name or version may be wrong: get them in a command with network set to true, and correct what is wrong. If you did not, this says nothing about your change, so change nothing because of it. The check runs again when you are done.",
+                        "(Automatic check, not written by the user.) `{}` did not get to its end. {}\n{}\n\nIf you changed which packages the project uses, a name or version may be wrong: get them in a command with network set to true, and correct what is wrong. If you did not, this says nothing about your change, so change nothing because of it. The check runs again when you are done.",
                         self.tools.check.as_deref().unwrap_or(""),
-                        u.why(),
+                        u.untested(),
                         crate::text::tail(&check.text, 2000),
                     )));
                     self.tools.unchecked.store(true, Ordering::Relaxed);

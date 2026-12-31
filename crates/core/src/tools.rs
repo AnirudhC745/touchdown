@@ -1913,7 +1913,20 @@ impl Tools {
             let words = "not tested: Cargo needs more packages";
             return Ok((Check { closed: true, text, ..Check::default() }, words.into()));
         }
-        if let Some(u) = self.unfetched(how, &first) {
+        let mut unfetched = self.unfetched(how, &first);
+        // An earlier part may have run. One more run shows whether it ended well and who had the last word.
+        let mark = format!("touchdown-part-{}", crate::agent::random_name());
+        let said = |o: &shell::Output| shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        let marked = (unfetched.is_none() && how.boxed && !how.network).then_some(&first);
+        let marked =
+            marked.and_then(|o| crate::results::unfetched::with_marks(line, &mark, o.code, &said(o)));
+        if let Some(l) = marked {
+            again("Looking at each part of the check");
+            let o = run(&l)?;
+            took += o.took;
+            unfetched = crate::results::unfetched::read_after(&mark, o.code, &said(&o));
+        }
+        if let Some(u) = unfetched {
             let words = "not tested: packages are missing, and there is no internet";
             return Ok((Check { unfetched: Some(u), text, ..Check::default() }, words.into()));
         }

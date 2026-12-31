@@ -1890,3 +1890,61 @@ fn nobody_tries_again_where_there_is_no_internet() {
     let b = bed(&[("run.sh", "[ \"$CARGO_NET_RETRY$npm_config_fetch_retries$UV_HTTP_RETRIES\" = 000 ]\n")]);
     assert_eq!(judge(&b, "sh run.sh").call, Call::Touchdown);
 }
+
+const TWO_PARTS: &str = "sh first.sh && cargo test -q";
+
+fn two_parts(first: &str) -> Bed {
+    let b = rust_app();
+    put(&b, "first.sh", "echo '3 passed in 0.1s'\n");
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "two parts", -5);
+    put(&b, "first.sh", first);
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    b
+}
+
+#[test]
+fn a_later_part_whose_packages_are_missing_is_no_break() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = two_parts("echo '3 passed in 0.1s'\n");
+    for check in [TWO_PARTS, "sh first.sh && cargo test -q && sh first.sh"] {
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+        assert!(v.reason.contains("could not get packages such as `made-up`"), "{v:?}");
+        assert!(!v.reason.contains("No tests ran") && v.reason.contains("rest of the check"), "{v:?}");
+        assert!(v.reason.contains("Cargo.toml changed since"), "{v:?}");
+    }
+    // The steps of a script of npm are looked at one by one.
+    let b = rust_app();
+    let script = "{\"scripts\": {\"test\": \"sh first.sh && cargo test -q\"}}";
+    put(&b, "package.json", script);
+    put(&b, "first.sh", "echo '3 passed in 0.1s'\n");
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "two parts", -5);
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    let v = judge(&b, "npm test");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
+
+#[test]
+fn missing_packages_never_hide_a_break_in_the_part_before() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    for (first, check) in [
+        // It fails, also with words that look like those of the next part.
+        ("echo '3 passed in 0.1s'; exit 1\n", TWO_PARTS),
+        ("echo '1 failed, 2 passed in 0.1s'; exit 1\n", TWO_PARTS),
+        // It breaks and says nothing, and then Cargo has the last word within the same part.
+        ("echo '3 passed in 0.1s'\nfalse\ncargo test -q\n", TWO_PARTS),
+        // It says that something failed, and ends well or is not asked how it ended.
+        ("echo '1 failed, 2 passed in 0.1s'\n", TWO_PARTS),
+        ("echo '1 failed, 2 passed in 0.1s'; exit 1\n", "sh first.sh; cargo test -q"),
+        ("echo '3 passed in 0.1s'; exit 1\n", "sh first.sh; cargo test -q"),
+    ] {
+        let v = judge(&two_parts(first), check);
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{first} {check} {v:?}");
+    }
+}

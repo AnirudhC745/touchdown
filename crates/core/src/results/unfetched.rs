@@ -23,9 +23,20 @@ pub struct Unfetched {
     tool: Tool,
     /// The first package that it asked for. Another one can have the wrong name.
     package: Option<String>,
+    /// Other parts of the check ran before it, and all of them ended well.
+    pub(crate) after: bool,
 }
 
 impl Unfetched {
+    /// What was not tested, and why.
+    pub(crate) fn untested(&self) -> String {
+        let what = match self.after {
+            true => "The first part passes, but the rest of the check did not run.",
+            false => "No tests ran.",
+        };
+        format!("{what} {}", self.why())
+    }
+
     /// What happened, in one sentence.
     pub(crate) fn why(&self) -> String {
         let tool = match self.tool {
@@ -85,6 +96,35 @@ fn fits(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 pub(crate) fn read(code: Option<i32>, text: &str) -> Option<Unfetched> {
     static BEGAN: OnceLock<Regex> = OnceLock::new();
     let began = r"(?m)^\s*(Compiling|Checking|Finished|Running|Doc-tests) |^running \d+ tests?$";
+    let found = last_word(code, text)?;
+    let ran = super::read(false, text).passed.is_some_and(|n| n > 0);
+    (!ran && !fits(&BEGAN, began).is_match(text)).then_some(found)
+}
+
+/// The same check with `mark` between its parts, if this output leaves open which part ended with that message.
+/// Only for plain parts joined with `&&`. There, a part starts only if all before it ended well, so the mark
+/// proves that they did, and what follows it comes from the next part alone.
+pub(crate) fn with_marks(line: &str, mark: &str, code: Option<i32>, text: &str) -> Option<String> {
+    let parts: Vec<&str> = line.split("&&").map(str::trim).collect();
+    let plain = |p: &&str| !p.is_empty() && !p.contains(|c: char| ";&|<>$`#()\\\n\r'\"".contains(c));
+    if parts.len() < 2 || !parts.iter().all(plain) {
+        return None;
+    }
+    last_word(code, text)?;
+    Some(parts.join(&format!(" && echo {mark} && ")))
+}
+
+/// Reads the output of the check with marks.
+pub(crate) fn read_after(mark: &str, code: Option<i32>, text: &str) -> Option<Unfetched> {
+    // The words of the parts before still count: a failure that they name is one.
+    last_word(code, text)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().rposition(|l| l.trim_end() == mark)?;
+    read(code, &lines[at + 1..].join("\n")).map(|u| Unfetched { after: true, ..u })
+}
+
+/// Whether the last thing in the output is such a message, and nothing in it speaks of a failure.
+fn last_word(code: Option<i32>, text: &str) -> Option<Unfetched> {
     let mut lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
     // Make adds a line, and an exit code of its own.
     static MAKE: OnceLock<Regex> = OnceLock::new();
@@ -105,8 +145,7 @@ pub(crate) fn read(code: Option<i32>, text: &str) -> Option<Unfetched> {
         _ => None,
     }?;
     let c = super::read(false, text);
-    let ran = c.passed.is_some_and(|n| n > 0) || !c.failed.is_empty();
-    let quiet = !ran && !fits(&BEGAN, began).is_match(text) && !crate::referee::says_fail(text);
+    let quiet = c.failed.is_empty() && c.broken.unwrap_or(0) == 0 && !crate::referee::says_fail(text);
     quiet.then_some(found)
 }
 
@@ -153,6 +192,7 @@ fn cargo(lines: &[&str]) -> Option<Unfetched> {
     lines[start..].iter().chain(git).any(|l| net.is_match(l) && !here(l)).then(|| Unfetched {
         tool: Tool::Cargo,
         package: name.iter().skip(1).flatten().next().map(|m| m.as_str().into()),
+        after: false,
     })
 }
 
@@ -168,6 +208,7 @@ fn npm(lines: &[&str]) -> Option<Unfetched> {
     all.iter().any(code).then(|| Unfetched {
         tool: Tool::Npm,
         package: Some(what[1].replace("%2f", "/").replace("%2F", "/")),
+        after: false,
     })
 }
 
@@ -179,8 +220,11 @@ fn uv(lines: &[&str]) -> Option<Unfetched> {
     let what = r"^(?:error|  cause): Failed to fetch: `?https?://[^\s`]*?(?:/simple/([\w.-]+)/?)?`?$";
     let what = all.iter().find_map(|l| fits(&WHAT, what).captures(l).filter(|_| !here(l)))?;
     let dns = |l: &&str| *l == "  cause: dns error";
-    (all[0].starts_with("error: ") && all.iter().any(dns))
-        .then(|| Unfetched { tool: Tool::Uv, package: what.get(1).map(|m| m.as_str().into()) })
+    (all[0].starts_with("error: ") && all.iter().any(dns)).then(|| Unfetched {
+        tool: Tool::Uv,
+        package: what.get(1).map(|m| m.as_str().into()),
+        after: false,
+    })
 }
 
 /// Its last lines are the same for a wrong name. Only the warnings before them tell that nobody was reached.
@@ -194,8 +238,11 @@ fn pip(lines: &[&str]) -> Option<Unfetched> {
         r"^WARNING: Retrying \(Retry\(total=0, .* after connection broken by .*",
         r"(?:nodename nor servname|[Nn]ame or service not known|[Tt]emporary failure in name resolution)",
     );
-    (none.ends_with("(from versions: none)") && fits(&NET, net).is_match(rest.last()?))
-        .then(|| Unfetched { tool: Tool::Pip, package: Some(what[1].into()) })
+    (none.ends_with("(from versions: none)") && fits(&NET, net).is_match(rest.last()?)).then(|| Unfetched {
+        tool: Tool::Pip,
+        package: Some(what[1].into()),
+        after: false,
+    })
 }
 
 #[cfg(test)]
@@ -228,7 +275,7 @@ mod tests {
             (2, UV_AGAIN, Tool::Uv, "six"),
             (1, PIP, Tool::Pip, "six"),
         ] {
-            let want = Some(Unfetched { tool, package: Some(package.into()) });
+            let want = Some(Unfetched { tool, package: Some(package.into()), after: false });
             assert_eq!(read(Some(code), text), want, "{text}");
             // Its words at the wrong end, or with another code, are only words.
             assert_eq!(read(Some(code), &format!("{text}assertion failed\n")), None, "{text}");
@@ -275,5 +322,46 @@ mod tests {
         assert_eq!(read(Some(1), &format!("ERROR{end}")), None);
         assert_eq!(read(Some(1), &NPM.replace("ENOTFOUND", "E404")), None);
         assert_eq!(read(Some(2), &UV.replace("  cause: dns error\n", "")), None);
+    }
+
+    #[test]
+    fn a_mark_proves_that_the_part_before_ended_well() {
+        let marks = |line: &str, text: &str| with_marks(line, "MARK", Some(101), text);
+        let text = format!("3 passed in 0.10s\n{INDEX}");
+        assert_eq!(read(Some(101), &text), None);
+        assert_eq!(
+            marks("npm test && cargo test -q && x", &text).as_deref(),
+            Some("npm test && echo MARK && cargo test -q && echo MARK && x")
+        );
+        // Not where a failure can get lost, or where the parts are not plain.
+        for line in [
+            "cargo test",
+            "npm test; cargo test",
+            "npm test || true && cargo test",
+            "npm test | tee log && cargo test",
+            "sh -c 'a && b' && cargo test",
+            "npm test & cargo test",
+            "(npm test) && cargo test",
+            "npm test &&& cargo test",
+            "npm test\nx && cargo test",
+        ] {
+            assert_eq!(marks(line, &text), None, "{line}");
+        }
+        assert_eq!(marks("a && b", "3 passed in 0.10s\n"), None, "another failure");
+        assert_eq!(marks("a && b", &format!("1 failed in 0.10s\n{INDEX}")), None);
+
+        let after = |text: &str| read_after("MARK", Some(101), text);
+        let u = after(&format!("3 passed in 0.10s\nMARK\n{INDEX}")).unwrap();
+        assert!(u.untested().starts_with("The first part passes, but the rest"), "{u:?}");
+        for no in [
+            // The first part has the last word, the second one began, or something failed.
+            text.clone(),
+            format!("MARK\n3 passed in 0.10s\n{INDEX}"),
+            format!("MARK\n   Compiling app v0.1.0 (/app)\n{INDEX}"),
+            format!("1 failed in 0.10s\nMARK\n{INDEX}"),
+            format!("a MARK\n{INDEX}"),
+        ] {
+            assert_eq!(after(&no), None, "{no}");
+        }
     }
 }
