@@ -16,6 +16,10 @@ enum Tool {
     Npm,
     Uv,
     Pip,
+    Yarn,
+    Bun,
+    Pnpm,
+    Go,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +48,10 @@ impl Unfetched {
             Tool::Npm => "npm",
             Tool::Uv => "uv",
             Tool::Pip => "pip",
+            Tool::Yarn => "Yarn",
+            Tool::Bun => "Bun",
+            Tool::Pnpm => "pnpm",
+            Tool::Go => "Go",
         };
         let what = self.package.as_ref().map_or("packages".into(), |p| format!("packages such as `{p}`"));
         format!("{tool} could not get {what}, because the sandbox has no internet.")
@@ -56,6 +64,10 @@ impl Unfetched {
             Tool::Npm => "Install it once yourself with npm, then try again.",
             Tool::Uv => "Get it once yourself, for example with `uv sync`, then try again.",
             Tool::Pip => "Install it once yourself with pip, then try again.",
+            Tool::Yarn => "Run `yarn install` once yourself, then try again.",
+            Tool::Bun => "Run `bun install` once yourself, then try again.",
+            Tool::Pnpm => "Run `pnpm install` once yourself, then try again.",
+            Tool::Go => "Run `go mod download` once yourself, then try again.",
         }
     }
 
@@ -70,6 +82,16 @@ impl Unfetched {
             Tool::Npm => {
                 matches!(name, "package.json" | "package-lock.json" | "npm-shrinkwrap.json" | ".npmrc")
             }
+            Tool::Yarn => {
+                matches!(name, "package.json" | "yarn.lock" | ".yarnrc" | ".yarnrc.yml" | ".npmrc")
+            }
+            Tool::Bun => {
+                matches!(name, "package.json" | "bun.lock" | "bun.lockb" | "bunfig.toml" | ".npmrc")
+            }
+            Tool::Pnpm => {
+                matches!(name, "package.json" | "pnpm-lock.yaml" | "pnpm-workspace.yaml" | ".npmrc")
+            }
+            Tool::Go => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
             Tool::Uv | Tool::Pip => {
                 matches!(name, "pyproject.toml" | "uv.lock" | "uv.toml" | "setup.py" | "setup.cfg")
                     || name.contains("requirements") && (name.ends_with(".txt") || name.ends_with(".in"))
@@ -81,7 +103,8 @@ impl Unfetched {
     pub(crate) fn list(&self) -> &'static str {
         match self.tool {
             Tool::Cargo => "Cargo.toml",
-            Tool::Npm => "package.json",
+            Tool::Npm | Tool::Yarn | Tool::Bun | Tool::Pnpm => "package.json",
+            Tool::Go => "go.mod",
             Tool::Uv => "pyproject.toml",
             Tool::Pip => "the list of packages",
         }
@@ -95,7 +118,11 @@ fn fits(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 /// Reads the output of a check that ended with this code.
 pub(crate) fn read(code: Option<i32>, text: &str) -> Option<Unfetched> {
     static BEGAN: OnceLock<Regex> = OnceLock::new();
-    let began = r"(?m)^\s*(Compiling|Checking|Finished|Running|Doc-tests) |^running \d+ tests?$";
+    let began = concat!(
+        r"(?m)^\s*(Compiling|Checking|Finished|Running|Doc-tests) |^running \d+ tests?$",
+        // Go, for packages that it did test.
+        r"|^ok\s+\S+\s+(?:\(cached\)|[\d.]+s)|^=== RUN ",
+    );
     let found = last_word(code, text)?;
     let ran = super::read(false, text).passed.is_some_and(|n| n > 0);
     (!ran && !fits(&BEGAN, began).is_match(text)).then_some(found)
@@ -138,12 +165,20 @@ fn last_word(code: Option<i32>, text: &str) -> Option<Unfetched> {
         }
         lines.pop();
     }
-    let found = match code {
-        101 => cargo(&lines),
-        1 => npm(&lines).or_else(|| pip(&lines)),
-        2 => uv(&lines),
-        _ => None,
-    }?;
+    let (found, before) = match code {
+        101 => (cargo(&lines)?, None),
+        1 => match npm(&lines).or_else(|| pip(&lines)) {
+            Some(u) => (u, None),
+            None => {
+                let (u, start) = [yarn, berry, bun, pnpm, go].iter().find_map(|tool| tool(&lines))?;
+                (u, Some(lines[..start].join("\n")))
+            }
+        },
+        2 => (uv(&lines)?, None),
+        _ => return None,
+    };
+    // Some tools say that something failed in the message itself.
+    let text = before.as_deref().unwrap_or(text);
     let c = super::read(false, text);
     let quiet = c.failed.is_empty() && c.broken.unwrap_or(0) == 0 && !crate::referee::says_fail(text);
     quiet.then_some(found)
@@ -245,6 +280,149 @@ fn pip(lines: &[&str]) -> Option<Unfetched> {
     })
 }
 
+/// What a tool below could not get, and the line where its message starts. Nothing before it may be an error of
+/// the same tool: `other` has the words for that.
+fn message(
+    tool: Tool,
+    package: Option<&str>,
+    lines: &[&str],
+    start: usize,
+    other: &Regex,
+) -> Option<(Unfetched, usize)> {
+    let alone = !lines[..start].iter().any(|l| other.is_match(l));
+    alone.then(|| (Unfetched { tool, package: package.map(Into::into), after: false }, start))
+}
+
+/// Yarn 1, seen with 1.22.22. It does not say which package it wanted.
+fn yarn(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static ERROR: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let visit = |l: &str, run: bool| {
+        l.strip_prefix("info Visit ")
+            .and_then(|l| l.strip_suffix(" for documentation about this command."))
+            .and_then(|l| l.split_once("/docs/cli/"))
+            .is_some_and(|(_, command)| (command == "run") == run)
+    };
+    let mut end = lines.len();
+    // `yarn test` adds these two, whatever went wrong in the script.
+    while end > 2 && visit(lines[end - 1], true) && lines[end - 2] == "error Command failed with exit code 1."
+    {
+        end -= 2;
+    }
+    let (last, rest) = lines[..end].split_last()?;
+    let at = rest.iter().rposition(|l| !l.starts_with("    at "))?;
+    let error = r"^error Error: getaddrinfo (?:ENOTFOUND|EAI_AGAIN) \S+$";
+    if !visit(last, false) || !fits(&ERROR, error).is_match(lines[at]) || here(lines[at]) {
+        return None;
+    }
+    let again = "info There appears to be trouble with your network connection. Retrying...";
+    let start = lines[..at].iter().rposition(|l| *l != again)? + 1;
+    (start < at).then(|| message(Tool::Yarn, None, lines, start, fits(&OTHER, "^error ")))?
+}
+
+/// Yarn 2 and later. The whole message is known from 3.2.2, its start from 4.12.0, and the source of 4.19.0
+/// (StreamReport.ts, Report.ts) still writes the same. It names no package either.
+fn berry(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static OWN: OnceLock<Regex> = OnceLock::new();
+    static NET: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let own = concat!(
+        r"^➤ YN0000: (?:┌ |└ Completed|· Yarn |Failed with errors)|^    at ",
+        // Notes about peers, old packages, and what is not in the cache or new in the lockfile.
+        r"|^➤ YN00(?:02|13|60|61|85|86): ",
+    );
+    let net = r"^➤ YN0001: │ RequestError: getaddrinfo (?:ENOTFOUND|EAI_AGAIN) \S+$";
+    let (own, net) = (fits(&OWN, own), fits(&NET, net));
+    let far = |l: &&str| net.is_match(l) && !here(l);
+    if !lines.last()?.starts_with("➤ YN0000: Failed with errors") {
+        return None;
+    }
+    let start = lines.iter().rposition(|l| !own.is_match(l) && !far(l)).map_or(0, |i| i + 1);
+    let found = lines[start..].iter().any(far);
+    found.then(|| message(Tool::Yarn, None, lines, start, fits(&OTHER, "^➤ ")))?
+}
+
+/// Bun, bunx and `bun run`, seen with 1.4.2.
+fn bun(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static NET: OnceLock<Regex> = OnceLock::new();
+    static THEN: OnceLock<Regex> = OnceLock::new();
+    static SCRIPT: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let net = r"^error: DNSResolveFailed downloading (?:package manifest|tarball) (@?[^\s@]+)(?:@\S+)?$";
+    let then = fits(&THEN, r"^error: (@?[^\s@]+)@\S+ failed to resolve$");
+    let script = fits(&SCRIPT, r#"^error: script "[^"]*" exited with code 1$"#);
+    let net = fits(&NET, net);
+    let end = lines.iter().rposition(|l| !script.is_match(l))? + 1;
+    let own = |l: &&str| net.is_match(l) || then.is_match(l);
+    let start = lines[..end].iter().rposition(|l| !own(l)).map_or(0, |i| i + 1);
+    let all = &lines[start..end];
+    let names: Vec<&str> =
+        all.iter().filter_map(|l| net.captures(l)).map(|c| c.get(1).map_or("", |m| m.as_str())).collect();
+    // A package that failed for a reason of its own is another matter.
+    let known = all.iter().filter_map(|l| then.captures(l)).all(|c| names.contains(&&c[1]));
+    known.then(|| message(Tool::Bun, Some(names.first()?), lines, start, fits(&OTHER, "^error: ")))?
+}
+
+/// Pnpm 10: seen in full from 10.24.0, and in the source of 10.29.2 (reportError.ts, npm-resolver/src/fetch.ts).
+/// The words of pnpm 11 are not known here, and pnpm 12 has others.
+fn pnpm(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static WHAT: OnceLock<Regex> = OnceLock::new();
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let what = concat!(
+        r"^\s*ERR_PNPM_META_FETCH_FAIL\s+GET https?://[^/\s]+/(?:\S*/)?((?:@[\w.-]+(?:/|%2[fF]))?[\w.-]+): ",
+        r"request to \S+ failed, reason: getaddrinfo (?:ENOTFOUND|EAI_AGAIN) \S+$",
+    );
+    let more = concat!(
+        r"^This error happened while installing (?:a direct dependency|the dependencies) of |^ at \S+$",
+        // Of a script, whatever went wrong in it.
+        r"|^\s*ELIFECYCLE\s+(?:Test failed\. See above for more details\.|Command failed with exit code 1\.)$",
+        // It wanted the version of itself that package.json names.
+        r"|^\s*ERROR\s+Command failed with exit code 1: pnpm add pnpm@|^For help, run: pnpm help",
+    );
+    let (what, more) = (fits(&WHAT, what), fits(&MORE, more));
+    let start = lines.iter().rposition(|l| !more.is_match(l))?;
+    let name = what.captures(lines[start]).filter(|_| !here(lines[start]))?;
+    let name = name[1].replace("%2f", "/").replace("%2F", "/");
+    message(Tool::Pnpm, Some(&name), lines, start, fits(&OTHER, r"^\s*(?:ERR_PNPM_|ELIFECYCLE\s|ERROR\s)"))
+}
+
+/// Go, from the source of 1.27.5 (test.go, mvs/errors.go, modfetch/proxy.go, toolchain/select.go) and from
+/// output of `go test` that people posted in 2026. A wrong import also ends with `[setup failed]`, so every line
+/// has to be one of these.
+fn go(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static GET: OnceLock<Regex> = OnceLock::new();
+    static NEEDS: OnceLock<Regex> = OnceLock::new();
+    static SETUP: OnceLock<Regex> = OnceLock::new();
+    static ALSO: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let get = concat!(
+        r#"^(?:.+\.go:\d+:\d+: |go: (?:download go\S+: )?|\t)([^\s@]+)@v[^\s:]+: Get "https?://[^"]+": "#,
+        r"dial tcp: lookup ([^\s:]+)(?: on \S+)?: \S",
+    );
+    let get = fits(&GET, get);
+    let needs = fits(&NEEDS, r"^(?:.+\.go:\d+:\d+: |go: |\t)[^\s@]+@v\S+ requires$");
+    let setup = fits(&SETUP, r"^FAIL\t(\S+) \[setup failed\]$");
+    let also = fits(&ALSO, r"^go: downloading \S+ \S+$|^\?\s+\S+\s+\[no test files\]$|^FAIL$|^# \S+$");
+    fn far<'a>(get: &Regex, l: &'a str) -> Option<regex::Captures<'a>> {
+        get.captures(l).filter(|c| &c[2] != "localhost")
+    }
+    let own = |l: &&str| far(get, l).is_some() || [needs, setup, also].iter().any(|r| r.is_match(l));
+    let start = lines.iter().rposition(|l| !own(l)).map_or(0, |i| i + 1);
+    let all = &lines[start..];
+    let first = all.iter().find_map(|l| far(get, l))?;
+    // Each of its messages has to go on until it names the network.
+    let ends = |i: usize| all.get(i + 1).is_some_and(|l| l.starts_with('\t') && own(l));
+    let starts = |i: usize| all.get(i + 1).is_some_and(|l| l.contains(".go:") && own(l));
+    let whole = all.iter().enumerate().all(|(i, l)| match l {
+        l if needs.is_match(l) => ends(i),
+        l if l.starts_with("# ") => starts(i),
+        l => setup.captures(l).is_none_or(|c| all.contains(&format!("# {}", &c[1]).as_str())),
+    });
+    let other = r"^(?:# |go: |package |FAIL\b|--- FAIL|panic: )|\.go:\d+";
+    whole.then(|| message(Tool::Go, first.get(1).map(|m| m.as_str()), lines, start, fits(&OTHER, other)))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +438,106 @@ mod tests {
     const UV: &str = "Using CPython 3.14.8\nCreating virtual environment at: .venv\nerror: Failed to fetch: https://pypi.org/simple/six/\n  cause: error sending request for url (https://pypi.org/simple/six/)\n  cause: client error (Connect)\n  cause: dns error\n  cause: failed to lookup address information: nodename nor servname provided, or not known\n";
     const UV_AGAIN: &str = "error: Request failed after 3 retries in 6.1s\n  cause: Failed to fetch: https://pypi.org/simple/six/\n  cause: error sending request for url (https://pypi.org/simple/six/)\n  cause: client error (Connect)\n  cause: dns error\n  cause: failed to lookup address information: nodename nor servname provided, or not known\n";
     const PIP: &str = "WARNING: Retrying (Retry(total=1, connect=None, read=None, redirect=None, status=None)) after connection broken by 'NewConnectionError('<x>: Failed to establish a new connection: [Errno 8] nodename nor servname provided, or not known')': /simple/six/\nWARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, status=None)) after connection broken by 'NewConnectionError('<x>: Failed to establish a new connection: [Errno 8] nodename nor servname provided, or not known')': /simple/six/\nERROR: Could not find a version that satisfies the requirement six (from versions: none)\nERROR: No matching distribution found for six\n";
+    const YARN: &str = "yarn install v1.22.22\nwarning package.json: No license field\ninfo No lockfile found.\n[1/4] Resolving packages...\ninfo There appears to be trouble with your network connection. Retrying...\ninfo There appears to be trouble with your network connection. Retrying...\nerror Error: getaddrinfo ENOTFOUND registry.yarnpkg.com\n    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:122:26)\ninfo Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.\n";
+    const YARN_RUN: &str = "error Command failed with exit code 1.\ninfo Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.\n";
+    const BUN: &str = "bun install v1.4.2 (744846f84)\nResolving dependencies\nResolved, downloaded and extracted [12]\nerror: DNSResolveFailed downloading package manifest is-odd\n\nerror: DNSResolveFailed downloading package manifest left-pad\nerror: is-odd@3.0.1 failed to resolve\nerror: left-pad@1.3.0 failed to resolve\n";
+    const BUN_LOCKED: &str = "bun install v1.4.2 (744846f84)\nerror: DNSResolveFailed downloading tarball left-pad@1.3.0\nerror: script \"test\" exited with code 1\n";
+    // These are not from here: the comment at each function says where they are from.
+    const BERRY: &str = "➤ YN0000: ┌ Resolution step\n➤ YN0001: │ RequestError: getaddrinfo ENOTFOUND registry.yarnpkg.com\n    at ClientRequest.<anonymous> (/w/.yarn/releases/yarn-3.2.2.cjs:195:14361)\n    at GetAddrInfoReqWrap.onlookup [as oncomplete] (node:dns:107:26)\n➤ YN0000: └ Completed in 7s 503ms\n➤ YN0000: Failed with errors in 7s 509ms\n";
+    const PNPM: &str = " WARN  GET https://registry.npmjs.org/prisma error (ENOTFOUND). Will retry in 10 seconds. 2 retries left.\n\u{2009}ERR_PNPM_META_FETCH_FAIL\u{2009} GET https://registry.npmjs.org/prisma: request to https://registry.npmjs.org/prisma failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org\n\nThis error happened while installing a direct dependency of /w\n";
+    const PNPM_ITSELF: &str = " ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/pnpm: request to https://registry.npmjs.org/pnpm failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org\n\nThis error happened while installing a direct dependency of /w/.tools/pnpm/10.24.0_tmp_44\n ERROR  Command failed with exit code 1: pnpm add pnpm@10.24.0 --loglevel=error\nFor help, run: pnpm help config\n";
+    const GO: &str = "# example.com/k/ginhelpers\nginhelpers/ginhelpers.go:21:2: github.com/gin-gonic/gin@v1.12.0: Get \"https://proxy.golang.org/github.com/gin-gonic/gin/@v/v1.12.0.mod\": dial tcp: lookup proxy.golang.org: no such host\n# example.com/k/middleware\nginhelpers/ginhelpers.go:21:2: github.com/gin-gonic/gin@v1.12.0: Get \"https://proxy.golang.org/github.com/gin-gonic/gin/@v/v1.12.0.mod\": dial tcp: lookup proxy.golang.org: no such host\nFAIL\texample.com/k/ginhelpers [setup failed]\n?   \texample.com/k/docs\t[no test files]\nFAIL\texample.com/k/middleware [setup failed]\nFAIL\n";
+    const GO_CHAIN: &str = "# example.com/k/log\nlog/log.go:20:2: golang.org/x/text@v0.45.0 requires\n\tgolang.org/x/mod@v0.43.0: Get \"https://proxy.golang.org/golang.org/x/mod/@v/v0.43.0.mod\": dial tcp: lookup proxy.golang.org on [::1]:53: read udp [::1]:1->[::1]:53: read: connection refused\nFAIL\texample.com/k/log [setup failed]\nFAIL\n";
+    const GO_ITSELF: &str = "go: downloading go1.26.12 (linux/amd64)\ngo: download go1.26.12: golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64: Get \"https://proxy.golang.org/golang.org/toolchain/@v/v0.0.1-go1.26.12.linux-amd64.zip\": dial tcp: lookup proxy.golang.org on 10.0.0.2:53: server misbehaving\n";
+
+    #[test]
+    fn yarn_bun_pnpm_and_go_say_it_too() {
+        let yarn =
+            |s: &str| (format!("yarn run v1.22.22\n$ yarn install && node t.js\n{YARN}{s}"), Tool::Yarn);
+        for ((text, tool), package) in [
+            ((YARN.to_string(), Tool::Yarn), None),
+            (yarn(YARN_RUN), None),
+            ((BERRY.into(), Tool::Yarn), None),
+            ((BUN.into(), Tool::Bun), Some("is-odd")),
+            ((BUN_LOCKED.into(), Tool::Bun), Some("left-pad")),
+            ((BUN_LOCKED.replace("left-pad@", "@biomejs/biome@"), Tool::Bun), Some("@biomejs/biome")),
+            ((PNPM.into(), Tool::Pnpm), Some("prisma")),
+            ((PNPM.replace("org/prisma", "org/@types%2Fnode"), Tool::Pnpm), Some("@types/node")),
+            (
+                (
+                    format!("{PNPM}\u{2009}ELIFECYCLE\u{2009} Test failed. See above for more details.\n"),
+                    Tool::Pnpm,
+                ),
+                Some("prisma"),
+            ),
+            ((PNPM_ITSELF.into(), Tool::Pnpm), Some("pnpm")),
+            ((GO.into(), Tool::Go), Some("github.com/gin-gonic/gin")),
+            ((GO_CHAIN.into(), Tool::Go), Some("golang.org/x/mod")),
+            ((GO_ITSELF.into(), Tool::Go), Some("golang.org/toolchain")),
+        ] {
+            let want = Some(Unfetched { tool, package: package.map(Into::into), after: false });
+            assert_eq!(read(Some(1), &text), want, "{text}");
+            assert_eq!(read(Some(1), &format!("{text}assertion failed\n")), None, "{text}");
+            assert_eq!(read(Some(2), &text), None, "{text}");
+            let make = format!("{text}make: *** [test] Error 1\n");
+            assert_eq!(read(Some(2), &make), want, "{make}");
+            // Something ran before, or failed.
+            for before in [
+                "3 passed in 0.10s\n",
+                "2 failed, 1 passed in 0.10s\n",
+                "FAILED a.py::one\n",
+                "ok  \texample.com/k/a\t0.012s\n",
+                "ok  \texample.com/k/a\t(cached)\n",
+                "--- FAIL: TestAdds (0.00s)\nFAIL\nFAIL\texample.com/k/a\t0.012s\n",
+                "FAIL\texample.com/k/a [build failed]\n",
+            ] {
+                assert_eq!(read(Some(1), &format!("{before}{text}")), None, "{before}{text}");
+            }
+            let near = ["registry.yarnpkg.com", "registry.npmjs.org", "proxy.golang.org"];
+            let near = near.iter().fold(text.clone(), |t, h| t.replace(h, "localhost"));
+            if tool != Tool::Bun {
+                assert_eq!(read(Some(1), &near), None, "{near}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_of_these_tools_that_is_not_the_internet_is_a_failure() {
+        let (yarn_head, _) = YARN.split_once("info There").unwrap();
+        let import = "# example.com/k/b\nb/b.go:3:8: package example.com/k/nope is not in std (/go/src/example.com/k/nope)\nFAIL\texample.com/k/b [setup failed]\n";
+        for text in [
+            // A script that failed, also with such words of its own.
+            format!("$ node t.js\nError: getaddrinfo ENOTFOUND registry.yarnpkg.com\n    at x (t.js:1:1)\nNode.js v22.20.0\n{YARN_RUN}"),
+            format!("{YARN}$ node t.js\nAssertionError: 1 == 2\n{YARN_RUN}"),
+            format!("{yarn_head}error Error: getaddrinfo ENOTFOUND registry.yarnpkg.com\n{YARN_RUN}"),
+            YARN.replace("error Error: getaddrinfo ENOTFOUND registry.yarnpkg.com", "error Couldn't find package \"nope\" on the \"npm\" registry."),
+            YARN.replace("info There appears to be trouble with your network connection. Retrying...\n", ""),
+            format!("error Your lockfile needs to be updated, but yarn was run with `--frozen-lockfile`.\n{YARN}"),
+            BERRY.replace("RequestError: getaddrinfo ENOTFOUND registry.yarnpkg.com", "Error: x"),
+            BERRY.replace("➤ YN0000: └", "➤ YN0028: │ The lockfile would have been modified by this install\n➤ YN0000: └"),
+            BERRY.replace("➤ YN0000: Failed with errors in 7s 509ms\n", ""),
+            BUN.replace("DNSResolveFailed", "ConnectionRefused"),
+            format!("{BUN}error: nope@1.0.0 failed to resolve\n"),
+            format!("error: lockfile had changes, but lockfile is frozen\n{BUN}"),
+            "error: script \"test\" exited with code 1\n".into(),
+            format!("{BUN}a.test.ts:\n(fail) adds [0.1ms]\nerror: script \"test\" exited with code 1\n"),
+            PNPM.replace("reason: getaddrinfo ENOTFOUND registry.npmjs.org", "reason: certificate has expired"),
+            PNPM.replace("ERR_PNPM_META_FETCH_FAIL", "ERR_PNPM_FETCH_404"),
+            format!("{PNPM}AssertionError: 1 == 2\n ELIFECYCLE  Test failed. See above for more details.\n"),
+            format!(" ERR_PNPM_OUTDATED_LOCKFILE  Cannot install\n{PNPM}"),
+            // One package has a wrong import, another one is missing.
+            import.into(),
+            format!("{import}{GO}"),
+            GO.replacen("# example.com/k/middleware\n", "# example.com/k/middleware\nm/m.go:4:2: no required module provides package example.com/x; to add it:\n\tgo get example.com/x\n", 1),
+            GO.replace("FAIL\n", "FAIL\texample.com/k/other [setup failed]\nFAIL\n"),
+            GO.replace("FAIL\n", "ok  \texample.com/k/a\t0.012s\nFAIL\n"),
+            GO.replace("FAIL\n", "FAIL\texample.com/k/a [build failed]\nFAIL\n"),
+            GO.replace("dial tcp: lookup proxy.golang.org: no such host", "404 Not Found"),
+            GO_CHAIN.replace("requires\n\tgolang.org/x/mod@v0.43.0: Get", "requires\n\tgolang.org/x/mod@v0.43.0: parsing go.mod: Get"),
+        ] {
+            assert_eq!(read(Some(1), &text), None, "{text}");
+        }
+    }
 
     #[test]
     fn each_tool_says_what_it_could_not_get() {
