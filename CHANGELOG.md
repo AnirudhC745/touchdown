@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `/mode` and `Enter` switches the mode. Before, it opened the list of models, because `/model` begins with the same letters
 - The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
 - `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
+- `touchdown parallel` runs the check that you set with `touchdown check`, or give with `--check`. Before, it ignored both and ran only what it found by itself
 
 ## 0.14.0 - 2026-12-31
 

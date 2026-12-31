@@ -606,15 +606,20 @@ impl Ui for Silent {
     }
 }
 
-/// Separate tasks from the command line. The result becomes new commits on the user's branch.
+/// Separate tasks from the command line. The result becomes new commits on the user's branch. `check` is the
+/// user's choice for this run; without one, what they set for the project counts, and else what is found.
 pub fn run(
     router: Arc<Router>,
     ui: &(dyn Fn(usize) -> Arc<dyn Ui> + Sync),
     cancel: &Cancel,
     dir: &Path,
     goals: &[String],
+    check: Option<String>,
 ) -> Result<Report> {
     let root = config::project_root(dir)?;
+    // The copies that the agents work in do not have it.
+    let set = touchdown_brain::settings_dir(&root, &router.home().0).join("check");
+    let check = check.or_else(|| std::fs::read_to_string(set).ok());
     git::check_settings(&root)?;
     let start = git(&root, &["rev-parse", "HEAD"])
         .map_err(|_| "Parallel work needs a git project with at least one commit.")?;
@@ -630,7 +635,12 @@ pub fn run(
         tasks: goals.iter().map(|g| (g.clone(), one_line(g, 70))).collect(),
         reach: goals.iter().map(|_| (Inbox::default(), cancel.part())).collect(),
         seats: Seats::new(goals.len(), None),
-        options: &|_, dir| Options { save: false, base: Some(root.clone()), ..Options::new(dir) },
+        options: &|_, dir| Options {
+            save: false,
+            check: check.clone(),
+            base: Some(root.clone()),
+            ..Options::new(dir)
+        },
         // More would mostly wait for rate limits and the computer.
         most: 4,
         begin: &|_| {},

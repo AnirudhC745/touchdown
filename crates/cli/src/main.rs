@@ -285,7 +285,7 @@ fn start(raw: Vec<String>) -> Res {
             println!("{}", dim("Files that git ignores are not covered."));
             ok()
         }
-        "parallel" => run_parallel(router, &dir, &a.words),
+        "parallel" => run_parallel(router, &dir, &a.words, o.check),
         "login" | "connect" => setup::login(&home, &a),
         "logout" | "disconnect" => {
             setup::logout(&home, a.words.first().map_or("tensorfactory", String::as_str))
@@ -698,7 +698,7 @@ impl Ui for Named {
     }
 }
 
-fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
+fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String], check: Option<String>) -> Res {
     if goals.len() < 2 {
         return Err(
             "Give at least two tasks: touchdown parallel \"add tests for login\" \"fix the footer\"".into()
@@ -708,7 +708,7 @@ fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
     let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::default())) };
-    let r = parallel::run(router.clone(), &ui, &cancel, dir, goals)?;
+    let r = parallel::run(router.clone(), &ui, &cancel, dir, goals, check)?;
     println!();
     for (i, p) in r.pieces.iter().enumerate() {
         let (good, text) = touchdown_tui::describe(p);

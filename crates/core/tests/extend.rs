@@ -146,7 +146,7 @@ fn parallel_agents_merge_and_resolve_conflicts() {
     let goals = ["first job".to_string(), "second job".to_string()];
     let ui = b.ui.clone();
     let make = move |_: usize| -> Arc<dyn touchdown_core::Ui> { ui.clone() };
-    let run = || parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals);
+    let run = || parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals, None);
     assert!(run().unwrap_err().contains("one commit"));
     git(&b.project, &["add", "-A"]);
     git(&b.project, &["commit", "-qm", "start"]);

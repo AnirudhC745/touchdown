@@ -454,3 +454,41 @@ fn limits_and_prices_are_real_numbers() {
         assert!(good, "{s}");
     }
 }
+
+#[test]
+fn parallel_agents_run_the_check_that_you_set() {
+    if no_sandbox() {
+        return;
+    }
+    // The one that would be found by itself always passes.
+    let go = |name: &str, set: Option<&str>, more: &[&str]| {
+        let answers = std::iter::once(edit()).chain((0..40).map(|_| Answer::text("done"))).collect();
+        let b = Bed::new(name, answers);
+        fs::write(b.0.join("app/Makefile"), "test:\n\t@true\n").unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-qm", "make"]] {
+            let mut c = Command::new("git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args);
+            assert!(c.current_dir(b.0.join("app")).status().unwrap().success());
+        }
+        fs::create_dir_all(b.0.join("home")).unwrap();
+        fs::write(b.0.join("home/config.toml"), "max_fix_rounds = 1\n").unwrap();
+        if let Some(c) = set {
+            assert!(said(&mut b.start(&["check", c])).0);
+        }
+        let (good, s) = said(&mut b.start(&[&["parallel", "one", "two"], more].concat()));
+        // What fails its check stays on a branch.
+        assert_eq!(good, b.text() == "y", "{s}");
+        (good, s)
+    };
+    // Passes before the edit, so the failure is new.
+    let fails = "echo seen here; grep -q x a.txt";
+    let (good, s) = go("parallel-check", Some(fails), &[]);
+    assert!(!good && s.contains("echo seen here"), "{s}");
+    let (good, s) = go("parallel-option", Some("true"), &["--check", fails]);
+    assert!(!good && s.contains("echo seen here"), "{s}");
+    // `--check ""` means none, also when one is set.
+    let (good, s) = go("parallel-none", Some(fails), &["--check", ""]);
+    assert!(good && !s.contains("Check "), "{s}");
+    let (good, s) = go("parallel-found", None, &[]);
+    assert!(good && s.contains("Check make test"), "{s}");
+}
