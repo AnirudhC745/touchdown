@@ -94,8 +94,10 @@ fn skills_lists_by_default_and_rejects_unknown_commands() {
 
     let typo = bed.start(&["skills", "ad", "owner/repo"]).output().unwrap();
     assert_eq!(typo.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&typo.stderr)
-        .contains("`ad` is not a command for skills: list, add or remove."));
+    assert!(
+        String::from_utf8_lossy(&typo.stderr)
+            .contains("`ad` is not a command for skills: list, add or remove.")
+    );
 }
 
 #[test]
