@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- `touchdown stats` also shows the cost by model when you used more than one, the most expensive first
+- `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 
 ## 0.14.0 - 2026-12-31
 

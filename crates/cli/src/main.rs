@@ -450,7 +450,7 @@ fn start(raw: Vec<String>) -> Res {
             if all.is_empty() {
                 println!("Nothing yet. After your next request, this shows where its time and money went.");
             } else {
-                print!("{}", touchdown_core::log::table(&all));
+                print!("{}", clean(&touchdown_core::log::table(&all)));
                 println!("{}", dim("Kept only on this computer, in .brain/turns.jsonl."));
             }
             ok()
