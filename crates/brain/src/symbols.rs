@@ -117,7 +117,9 @@ const RULES: &[Rules] = &[
     Rules {
         name: "CSS",
         extensions: &["css", "scss", "less"],
-        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)",
+        // Classes and ids; then SCSS `$var` (only at the start of a line), custom properties `--var`,
+        // `@mixin` and `@function`, placeholders `%name`, and `@keyframes`. Using a name is no definition.
+        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^(\$[A-Za-z_][\w-]*)\s*:|^\s*(--[A-Za-z_][\w-]*)\s*:|^\s*@(?:mixin|function)\s+([A-Za-z_][\w-]*)|^\s*(%[A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^\s*@keyframes\s+([A-Za-z_][\w-]*)",
     },
     Rules { name: "Markdown", extensions: &["md", "mdx"], pattern: r"^#{1,2}\s+(.{2,50})" },
 ];
@@ -667,6 +669,46 @@ subscription OnOrder {
             ]
         );
         assert_eq!(names("ops.gql", "query GetOrder($id: ID!) {\n  id\n}\n"), ["GetOrder"]);
+    }
+
+    #[test]
+    fn scss_variables_mixins_and_animations() {
+        let text = r#"
+$gap: 4px;
+
+:root {
+  --main-color: red;
+}
+
+@mixin card($padding) {
+  padding: $padding;
+}
+
+@function double($n) {
+  @return $n * 2;
+}
+
+%box {
+  margin: 0;
+}
+
+@keyframes fade {
+  from { opacity: 0 }
+}
+
+.cart {
+  $inner: 2px;
+  color: var(--main-color);
+  animation: fade 1s;
+  @extend %box;
+  @include card($gap);
+}
+"#;
+        assert_eq!(
+            names("style.scss", text),
+            ["$gap", "--main-color", "card", "double", "%box", "fade", ".cart"]
+        );
+        assert_eq!(names("style.less", "@gap: 4px;\n.x {\n  @v: 1px;\n}"), [".x"]);
     }
 
     #[test]
