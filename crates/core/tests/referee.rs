@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use touchdown_brain::Brain;
-use touchdown_core::Options;
 use touchdown_core::referee::{Call, Verdict, call};
+use touchdown_core::{Event, Options};
 use touchdown_models::Cancel;
 
 /// Stands in for pytest. `tests` has a line for each test: its name and `ok`, `bad`, or a word that is
@@ -1787,4 +1787,106 @@ fn an_old_failure_beside_a_flaky_test_is_no_call() {
     put(&b, "code", "new bad\n");
     let v = judge(&b, "sh run.sh");
     assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
+
+/// Leads Cargo to a list of packages at a name that nobody can have.
+const FAR: &str = "[registries.far]\nindex = \"sparse+http://made-up.invalid/\"\n";
+
+fn needs_far(package: &str) -> String {
+    format!(
+        "{}[dependencies]\n{package} = {{ version = \"1\", registry = \"far\" }}\n[workspace]\n",
+        crate_of("app")
+    )
+}
+
+fn rust_app() -> Bed {
+    bed(&[
+        ("Cargo.toml", &format!("{}[workspace]\n", crate_of("app"))),
+        (".cargo/config.toml", FAR),
+        (".gitignore", "target\n"),
+        ("src/lib.rs", &rust_test("adds", true)),
+    ])
+}
+
+fn checks(b: &Bed) -> usize {
+    let events = b.ui.events.lock().unwrap();
+    events.iter().filter(|e| matches!(e, Event::ToolStart { name, .. } if name == "check")).count()
+}
+
+#[test]
+fn packages_that_nobody_can_download_here_are_no_break() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = rust_app();
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    let v = judge(&b, "cargo test -q");
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+    for part in
+        ["No tests ran. Cargo could not get packages such as `made-up`", "no internet", "`cargo fetch`"]
+    {
+        assert!(v.reason.contains(part), "{v:?}");
+    }
+    // The name may be wrong, so the user hears of that.
+    assert!(v.reason.contains("Cargo.toml changed since your last commit"), "{v:?}");
+    assert!(v.reason.contains("a wrong name or version"), "{v:?}");
+    assert_eq!(checks(&b), 1, "another run would say the same");
+    // Nothing that names packages changed, so nothing is said about it.
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "needs it", -5);
+    put(&b, "src/lib.rs", &rust_test("adds", false));
+    let v = judge(&b, "cargo test -q");
+    assert!(v.call == Call::NoCall && !v.reason.contains("changed since"), "{v:?}");
+}
+
+#[test]
+fn a_break_stays_one_whatever_it_prints_about_packages() {
+    let words = "error: failed to get `x` as a dependency of package `y v1.0.0 (/y)`\n\nCaused by:\n  [6] Could not resolve hostname (Could not resolve host: index.crates.io)";
+    let b = rust_app();
+    let broken = [
+        // A test says it, the compiler has something else to say, or a path is wrong.
+        format!(
+            "#[test]\nfn adds() {{\n    eprintln!(\"{{}}\", {words:?});\n    std::process::exit(101);\n}}\n"
+        ),
+        format!("#[test]\nfn adds() {{\n    panic!(\"{{}}\", {words:?});\n}}\n"),
+        "#[test]\nfn adds() {\n    let one: u8 = \"one\";\n}\n".into(),
+    ];
+    for code in broken {
+        put(&b, "src/lib.rs", &code);
+        let v = judge(&b, "cargo test -q");
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    }
+    put(&b, "src/lib.rs", &rust_test("adds", true));
+    let path = format!("{}[dependencies]\ngone = {{ path = \"gone\" }}\n[workspace]\n", crate_of("app"));
+    put(&b, "Cargo.toml", &path);
+    assert_eq!(judge(&b, "cargo test -q").call, Call::NoGood);
+    // A script of the project that prints the words and fails.
+    let b = bed(&[("run.sh", "echo fine\n")]);
+    put(&b, "run.sh", &format!("cat <<'END'\n{words}\nEND\nexit 1\n"));
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoGood);
+}
+
+#[test]
+fn a_commit_whose_packages_are_missing_shows_nothing_about_a_failure() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = rust_app();
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "needs it", -5);
+    put(&b, "Cargo.toml", &format!("{}[workspace]\n", crate_of("app")));
+    put(&b, "src/lib.rs", &rust_test("adds", false));
+    let v = judge(&b, "cargo test -q");
+    assert_eq!((v.call, &*v.failed), (Call::NoCall, &["adds".to_string()][..]), "{v:?}");
+    assert!(v.reason.contains("1 test fails") && !v.reason.contains("No tests ran"), "{v:?}");
+}
+
+#[test]
+fn nobody_tries_again_where_there_is_no_internet() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = bed(&[("run.sh", "[ \"$CARGO_NET_RETRY$npm_config_fetch_retries$UV_HTTP_RETRIES\" = 000 ]\n")]);
+    assert_eq!(judge(&b, "sh run.sh").call, Call::Touchdown);
 }
