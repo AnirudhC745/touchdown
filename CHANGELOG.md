@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - Commands without internet fail at once when Cargo, npm or uv wants to download something. Before, Cargo tried for 11 seconds and npm for more than a minute
 - `touchdown brain` says "1 file" and no longer "1 files". Thanks to @isMeeet
+- In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet
 
 ## 0.14.0 - 2026-12-31
 
