@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- The folders of Edge, Arc, Vivaldi, Opera, Chromium and Safari are closed to the agent, like those of Chrome, Brave and Firefox, on Linux also when they come from Flatpak or Snap
+- Commands in the sandbox can no longer talk to programs of yours that listen on a socket, such as an SSH agent, tmux or an editor. Databases in temporary folders, sockets in the project and servers that a test starts work as before, and git can still sign commits with an SSH agent that it could reach before. See [Security](docs/security.md#programs-that-listen)
 ## 0.15.0 - 2026-12-31
 
 - `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
