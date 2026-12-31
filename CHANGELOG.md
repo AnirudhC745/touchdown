@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Failed tests of test-unit, the Ruby test tool, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Pending tests and omissions count as skipped
+
 ## 0.14.0 - 2026-12-31
 
 - The agent can no longer read your sign-ins of Cargo, RubyGems, Terraform, `glab` and `hub`, nor Maven's `settings-security.xml`. If you use a private registry with Cargo, get new packages from there yourself with `cargo fetch`. See [Private packages](docs/security.md#private-packages)

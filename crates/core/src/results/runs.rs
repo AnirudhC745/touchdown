@@ -32,8 +32,10 @@ impl Runs {
 
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
-    let tools =
-        [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit, ctest];
+    let tools = [
+        mocha, maven, gradle, minitest, test_unit, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit,
+        ctest,
+    ];
     tools.iter().filter_map(|t| t(&lines)).collect()
 }
 
@@ -168,6 +170,36 @@ fn minitest(lines: &[&str]) -> Option<Runs> {
     }
     let broken = failures + errors;
     Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, places: vec![] })
+}
+
+/// ```text
+/// ===============================================================================
+/// Failure: test_total(Shop::PriceTest):
+///   <true> expected but was
+/// ===============================================================================
+/// Pending: test_later(CartTest): later
+/// ===============================================================================
+/// 8 tests, 5 assertions, 3 failures, 1 errors, 1 pendings, 1 omissions, 0 notifications
+/// ```
+/// Pending tests and omissions count as skipped. A failure is a `Failure:` or `Error:` line under a line of
+/// `=`: the project's own messages can start with those words too, but they are not under such a line.
+fn test_unit(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(
+        r"^(\d+) tests?, \d+ assertions?, (\d+) failures?, (\d+) errors?, (\d+) pendings?, (\d+) omissions?, \d+ notifications?$"
+    );
+    let [ran, failures, errors, pendings, omissions] = total(sum, lines)?;
+    let rule = re!(r"^=+$");
+    // The name is the test and its class. What follows it is the message, and a `:` before that.
+    let head = re!(r"^(?:Failure|Error): (\S.*?\([\w:]+\))(?::.*)?$");
+    let failed: Vec<String> = lines
+        .windows(2)
+        .filter(|w| rule.is_match(w[0]))
+        .filter_map(|w| Some(head.captures(w[1])?[1].to_string()))
+        .collect();
+    let broken = failures.checked_add(errors)?;
+    let skipped = pendings.checked_add(omissions)?;
+    let passed = ran.checked_sub(broken.checked_add(skipped)?)?;
+    Some(Runs { passed, skipped, broken, failed, places: vec![] })
 }
 
 /// It counts what went wrong and not the tests that failed, so the lines of the tests are counted here.
@@ -715,6 +747,110 @@ I18nBackendSimpleTest#test_simple_store_translations:_deep_merges_with_existing_
         let name =
             "I18nBackendSimpleTest#test_simple_store_translations:_deep_merges_with_existing_translations";
         reads(text, 1606, 1, 0, &[name]);
+    }
+
+    #[test]
+    fn test_unit() {
+        // test-unit 3.6.1 (gem), a small project of ours with one test of each kind, run as
+        // `ruby .pr-go/sample/test/cart_test.rb`. The paths are as ruby printed them.
+        let text = r#"Loaded suite .pr-go/sample/test/cart_test
+Started
+F
+===============================================================================
+Failure: test: says it in words(CartTest): no.
+.pr-go/sample/test/cart_test.rb:5:in `block in <class:CartTest>'
+     2:
+     3: class CartTest < Test::Unit::TestCase
+     4:   test "says it in words" do
+  => 5:     flunk("no")
+     6:   end
+     7:
+     8:   data("one", 1)
+===============================================================================
+F
+===============================================================================
+Failure: test_data[two](CartTest)
+.pr-go/sample/test/cart_test.rb:11:in `test_data'
+      8:   data("one", 1)
+      9:   data("two", 2)
+     10:   def test_data(n)
+  => 11:     assert_equal(1, n)
+     12:   end
+     13:
+     14:   def test_later
+<1> expected but was
+<2>
+===============================================================================
+P
+===============================================================================
+Pending: test_later(CartTest): later
+.pr-go/sample/test/cart_test.rb:15:in `test_later'
+     12:   end
+     13:
+     14:   def test_later
+  => 15:     pend("later") do
+     16:       flunk
+     17:     end
+     18:   end
+===============================================================================
+O
+===============================================================================
+Omission: not here [test_left(CartTest)]
+.pr-go/sample/test/cart_test.rb:21:in `test_left'
+===============================================================================
+E
+===============================================================================
+Error: test_raises(CartTest): RuntimeError: no
+.pr-go/sample/test/cart_test.rb:25:in `test_raises'
+     22:   end
+     23:
+     24:   def test_raises
+  => 25:     raise "no"
+     26:   end
+     27:
+     28:   def test_adds
+===============================================================================
+F
+===============================================================================
+Failure: test_total(Shop::PriceTest):
+  <true> expected but was
+  <false>
+.pr-go/sample/test/cart_test.rb:36:in `test_total'
+     33: module Shop
+     34:   class PriceTest < Test::Unit::TestCase
+     35:     def test_total
+  => 36:       assert_true(false)
+     37:     end
+     38:   end
+     39: end
+===============================================================================
+Finished in 0.01245257 seconds.
+-------------------------------------------------------------------------------
+8 tests, 6 assertions, 3 failures, 1 errors, 1 pendings, 1 omissions, 0 notifications
+42.8571% passed
+-------------------------------------------------------------------------------
+"#;
+        let names = [
+            "test: says it in words(CartTest)",
+            "test_data[two](CartTest)",
+            "test_raises(CartTest)",
+            "test_total(Shop::PriceTest)",
+        ];
+        reads(text, 2, 4, 2, &names);
+        // A line of the project that begins with `Failure:` and has no line of `=` above it is no test.
+        reads(&text.replacen("<2>\n", "<2>\nFailure: fake(Other)\n", 1), 2, 4, 2, &names);
+        all_or_none(text, "Error: test_raises(CartTest): RuntimeError: no\n");
+        // All passed: nothing is named, and the counts are read.
+        let pass = "Loaded suite x
+Started
+..
+
+Finished in 0.001 seconds.
+-------------------------------------------------------------------------------
+2 tests, 2 assertions, 0 failures, 0 errors, 0 pendings, 0 omissions, 0 notifications
+100% passed
+";
+        assert_eq!(numbers(&read(true, pass)), [Some(2), None, Some(0)]);
     }
 
     #[test]
