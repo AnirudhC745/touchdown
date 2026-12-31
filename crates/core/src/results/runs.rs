@@ -33,7 +33,18 @@ impl Runs {
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
     let tools = [
-        mocha, maven, gradle, minitest, test_unit, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit,
+        mocha,
+        maven,
+        gradle,
+        minitest,
+        test_unit,
+        xctest,
+        swift_testing,
+        ava,
+        dotnet,
+        exunit,
+        rspec,
+        phpunit,
         ctest,
     ];
     tools.iter().filter_map(|t| t(&lines)).collect()
