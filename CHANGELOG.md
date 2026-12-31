@@ -3,9 +3,8 @@
 The format follows [Keep a Changelog](https://keepachangelog.com), and versions follow [Semantic Versioning](https://semver.org).
 
 ## Unreleased
-
+- Crystal's `crystal spec` failures and errors are counted correctly, and failed examples are shown by name
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first
-
 ## 0.14.0 - 2026-12-31
 
 - The agent can no longer read your sign-ins of Cargo, RubyGems, Terraform, `glab` and `hub`, nor Maven's `settings-security.xml`. If you use a private registry with Cargo, get new packages from there yourself with `cargo fetch`. See [Private packages](docs/security.md#private-packages)

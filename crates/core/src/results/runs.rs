@@ -32,8 +32,21 @@ impl Runs {
 
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
-    let tools =
-        [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit, ctest];
+    let tools = [
+        mocha,
+        maven,
+        gradle,
+        minitest,
+        xctest,
+        swift_testing,
+        ava,
+        dotnet,
+        exunit,
+        rspec,
+        crystal,
+        phpunit,
+        ctest,
+    ];
     tools.iter().filter_map(|t| t(&lines)).collect()
 }
 
@@ -498,6 +511,33 @@ fn rspec(lines: &[&str]) -> Option<Runs> {
                 }
                 listed = true;
             } else if !(l.is_empty() && !listed) {
+                in_failed = false;
+            }
+        }
+    }
+    Some(Runs { passed, skipped, broken, failed, places })
+}
+
+fn crystal(lines: &[&str]) -> Option<Runs> {
+    let sum = re!(r"^(\d+) examples?, (\d+) failures?, (\d+) errors?(?:, (\d+) pending)?$");
+    let [ran, failures, errors, skipped] = total(sum, lines)?;
+    let broken = failures.checked_add(errors)?;
+    let passed = broken.checked_add(skipped).and_then(|n| ran.checked_sub(n))?;
+    let item = re!(r"^crystal spec (.+\.cr):\d+ # (\S.*)$");
+    let (mut failed, mut places) = (vec![], vec![]);
+    let (mut in_failed, mut listed) = (false, false);
+    for &l in lines {
+        if l == "Failed examples:" {
+            (in_failed, listed) = (true, false);
+        } else if in_failed {
+            if let Some(c) = item.captures(l) {
+                failed.push(c[2].trim_end().to_string());
+                let at = c[1].to_string();
+                if !places.contains(&at) {
+                    places.push(at);
+                }
+                listed = true;
+            } else if !l.is_empty() || listed {
                 in_failed = false;
             }
         }
@@ -1173,6 +1213,26 @@ Failed examples:
 rspec ./spec/cart_spec.rb:12 # Cart adds an item
 ";
         reads(mixed, 4, 2, 0, &[]);
+    }
+
+    #[test]
+    fn crystal() {
+        let text = "\
+Finished in 131 microseconds
+5 examples, 1 failures, 1 errors, 1 pending
+
+Failed examples:
+
+crystal spec spec/cart_spec.cr:3 # Cart adds an item
+crystal spec spec/cart_spec.cr:7 # Cart empties
+";
+        let names = ["Cart adds an item", "Cart empties"];
+        let c = reads(text, 2, 2, 1, &names);
+        assert_eq!(c.places, ["spec/cart_spec.cr"]);
+        all_or_none(text, "crystal spec spec/cart_spec.cr:7 # Cart empties\n");
+
+        let ok = read(true, "Finished in 94 microseconds\n2 examples, 0 failures, 0 errors, 0 pending\n");
+        assert_eq!((ok.failed.len(), numbers(&ok)), (0, [Some(2), None, Some(0)]));
     }
 
     #[test]
