@@ -9,6 +9,10 @@ macro_rules! println {
     () => { $crate::put(format_args!("\n")) };
     ($($t:tt)*) => { $crate::put(format_args!("{}\n", format_args!($($t)*))) };
 }
+/// Nothing depends on what goes to stderr, so it does not matter when nobody reads it.
+macro_rules! eprintln {
+    ($($t:tt)*) => { drop(std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*)))) };
+}
 
 mod acp;
 mod args;
@@ -35,7 +39,7 @@ use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
 use touchdown_models::{Cancel, Kind};
 use touchdown_tui::picture::{Live, Picture};
-use touchdown_tui::plain::{Plain, can_ask};
+use touchdown_tui::plain::{Plain, can_ask, stop_unread};
 use touchdown_tui::style::{accent, bold, clean, dim, green, red};
 
 const HELP: &str = "\
@@ -650,6 +654,7 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
     }
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
+    stop_unread(&cancel);
     let lines = Arc::new(json::Json::new(cancel.clone()));
     let ui: Arc<dyn Ui> =
         if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"), cancel.clone())) };

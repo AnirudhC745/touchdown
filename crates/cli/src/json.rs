@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::sync::Mutex;
 use std::time::Instant;
 use touchdown_core::referee::season::Record;
@@ -12,10 +12,11 @@ use touchdown_core::{Answer, Event, Outcome, Question, Ui};
 use touchdown_models::Cancel;
 use touchdown_tui::plain::Plain;
 
-pub fn line(v: &Value) {
-    // A reader that went away is not our error.
+/// Returns whether there is still a reader. One that went away is not our error.
+pub fn line(v: &Value) -> bool {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{v}").and_then(|_| out.flush());
+    let done = writeln!(out, "{v}").and_then(|_| out.flush());
+    !done.is_err_and(|e| e.kind() == ErrorKind::BrokenPipe)
 }
 
 #[derive(Default)]
@@ -43,6 +44,11 @@ impl Json {
 impl Ui for Json {
     fn event(&self, e: Event) {
         let mut s = self.0.lock().unwrap();
+        let line = |v: &Value| {
+            if !line(v) {
+                self.1.stop();
+            }
+        };
         match e {
             Event::Text(t) => s.text += &t,
             Event::TextEnd => {
@@ -138,9 +144,8 @@ pub fn verdict(r: &Result<Verdict, String>, since: Instant) {
     let v = match r {
         Ok(v) => v,
         Err(e) => {
-            return line(
-                &json!({"type": "result", "verdict": "error", "error": e, "seconds": seconds(since)}),
-            );
+            line(&json!({"type": "result", "verdict": "error", "error": e, "seconds": seconds(since)}));
+            return;
         }
     };
     line(&json!({

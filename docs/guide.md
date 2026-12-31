@@ -200,6 +200,8 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 `outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
 
+If whoever reads the output goes away, as in `touchdown run "..." | head`, the work stops as with `Ctrl+C`, and `touchdown undo` takes back what was done. To let it work to its end, write the output to a file.
+
 ## Editors
 
 `touchdown acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com), so editors that support it can show Touchdown in their agent panel. Run `touchdown login` in a terminal first. In Zed, add to the settings:

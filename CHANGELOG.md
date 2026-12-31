@@ -35,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown doctor | head -4` and similar lines end quietly. Before, they ended with a crash message
 - `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
 - When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
+- `touchdown run "..." | head` stops the work when nobody reads any more, as `Ctrl+C` does: no more requests to the model, and `touchdown undo` takes back what was done. Before, it ended with a crash message, and with `--json` it went on to its end and spent money on work that nobody saw
 
 ## 0.14.0 - 2026-12-31
 

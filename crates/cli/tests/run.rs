@@ -561,6 +561,69 @@ fn parallel_agents_ask_the_person_at_the_terminal() {
     }
 }
 
+/// As with `touchdown run "fix it" | head -4`: it costs nothing more, and ends as after Ctrl+C.
+#[test]
+fn work_that_nobody_reads_is_stopped() {
+    if no_sandbox() {
+        return;
+    }
+    let text = |r: &mut dyn std::io::Read| {
+        let mut s = vec![];
+        r.read_to_end(&mut s).unwrap();
+        String::from_utf8_lossy(&s).into_owned()
+    };
+    let mut beds = vec![];
+    for (i, more) in [&[][..], &["-q"], &["--json"], &["2>&1"]].iter().enumerate() {
+        let b = Bed::new(
+            &format!("unread-{i}"),
+            vec![edit(), slow(), Answer::text("more"), Answer::text("more")],
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        let both = more == &["2>&1"];
+        let mut c = b.start(&[&["run", "fix it"][..], if both { &[] } else { *more }].concat());
+        if both {
+            c.stderr(writer.try_clone().unwrap());
+        }
+        c.stdout(writer);
+        let mut child = c.spawn().unwrap();
+        drop(c);
+        b.at_work(&mut child, 2);
+        drop(reader);
+        assert_eq!(child.wait().unwrap().code(), Some(130), "{more:?}");
+        let said = child.stderr.take().map(|mut e| text(&mut e)).unwrap_or_default();
+        assert!(!said.contains("panicked") && !said.contains("Broken pipe"), "{more:?}: {said}");
+        assert_eq!((b.1.chats().len(), b.text().as_str()), (2, "y"), "{more:?}");
+        beds.push(b);
+    }
+    // Long enough for the last one to write its file, if it still ran.
+    std::thread::sleep(Duration::from_secs(3));
+    for b in beds {
+        assert!(!b.0.join("app/late.txt").exists());
+        assert!(b.undo().contains("Undid \"fix it\""));
+        assert_eq!(b.text(), "x");
+    }
+
+    // Some programs read from a socket instead. There the next line shows that the reader is gone.
+    for more in [&[][..], &["--json"]] {
+        let call = |old: &str, new: &str| {
+            let edit = json!({"path": "a.txt", "old": old, "new": new});
+            Answer::Calls("On it.".into(), vec![("edit_file".into(), edit)])
+        };
+        let b = Bed::new("unread-socket", vec![call("x", "y"), call("y", "z"), Answer::text("done")]);
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        let mut c = b.start(&[&["run", "fix it"][..], more].concat());
+        let o = c.stdout(std::os::fd::OwnedFd::from(writer)).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.code() == Some(130) && !said.contains("panicked"),
+            "{more:?} {:?}: {said}",
+            o.status
+        );
+        assert_eq!(b.1.chats().len(), 1, "{more:?}");
+    }
+}
+
 /// As with `touchdown doctor | head -4`, but whoever reads is gone before the first line.
 #[test]
 fn it_ends_quietly_when_nobody_reads_on() {
