@@ -121,7 +121,19 @@ impl Hooks {
                             said.go_on = Some(why().into());
                             return said;
                         }
-                        // "allow" changes nothing: Touchdown's own safety always has the last word.
+                        // These change nothing: Touchdown's own safety always has the last word.
+                        Some("" | "allow" | "approve" | "continue") => {}
+                        // Probably meant as a refusal, such as "denied". A step that runs cannot be taken back.
+                        _ if event == "PreToolUse" && !v["decision"].is_null() => {
+                            let why = format!(
+                                "the {event} hook `{}` answered with the decision {}, which Touchdown does not know. Known are \"deny\" and \"allow\"",
+                                one_line(&h.line(), 60),
+                                one_line(&v["decision"].to_string(), 60)
+                            );
+                            said.failed.push(format!("The step was stopped: {why}."));
+                            said.deny = Some(why);
+                            return said;
+                        }
                         _ => {}
                     }
                 }

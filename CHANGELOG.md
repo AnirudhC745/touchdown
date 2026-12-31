@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
 - `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
+- A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
 
 ## 0.14.0 - 2026-12-31
 
