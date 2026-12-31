@@ -16,6 +16,7 @@ use crate::tools::{Setup, Tools};
 use crate::ui::{Event, Ui};
 use crate::{Options, Result, Router, git, shell};
 use regex::Regex;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -709,6 +710,7 @@ impl Game {
                 })?)
             }
         };
+        let made = state.look_for_doubt(&self.root, &dir);
         let first = now.counts.extras.clone();
         // It may have run longer, and then it knows more.
         *now = same;
@@ -720,6 +722,10 @@ impl Game {
         let took = began.elapsed();
         self.then = old.ended().then(|| old.counts.clone());
         let b = self.compare(place, &dir, &line, point, &state, now, &old)?;
+        let next = OnceCell::new();
+        let next = || next.get_or_init(|| self.in_copy(place, &dir, &line).ok()).as_ref();
+        let b =
+            if made { self.past_the_doubt(place, &dir, &line, point, &state, now, &old, b, next) } else { b };
         let b = self.with_limits(&line, now, &old, b);
         let b = self.with_extras(&line, Some(&first), now, &old, b);
         let again = |g: &Game, place: &mut Place, new: bool, few: Option<&str>| {
@@ -974,6 +980,7 @@ impl Game {
                 )
             }
         };
+        let made = state.look_for_doubt(&self.root, &dir);
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring_kept(&self.root, &dir)?;
         let began = Instant::now();
@@ -983,6 +990,7 @@ impl Game {
         (self.now, self.then) = both.map_or((None, None), |(a, b)| (Some(a), Some(b)));
         let seen = |i: usize| (i == first).then_some(&now.counts.extras);
         let fixed = |i: usize| (0..i).any(|k| same[k].check.ok && !old[k].check.ok);
+        let next = OnceCell::new();
         let (mut all, mut unsteady) = (vec![], vec![]);
         for (i, step) in steps.iter().enumerate().filter(|(i, _)| !same[*i].check.ok) {
             let (now, old) = (&same[i], &old[i]);
@@ -992,6 +1000,15 @@ impl Game {
                 true => Err("an earlier step failed there and passes now".into()),
                 false => self
                     .compare(place, &dir, &to_the_end(step), point, &state, now, old)
+                    .map(|b| {
+                        let run = || self.each_step(place, &dir, &script, &steps).ok().flatten();
+                        let next = || Some(&next.get_or_init(run).as_ref()?[i]);
+                        let line = to_the_end(step);
+                        match made {
+                            true => self.past_the_doubt(place, &dir, &line, point, &state, now, old, b, next),
+                            false => b,
+                        }
+                    })
                     .map(|b| self.with_limits(step, now, old, b))
                     .map(|b| self.with_extras(step, seen(i), now, old, b)),
             };
@@ -1323,6 +1340,42 @@ impl Game {
             return unknown("no test passes there either, so the tests cannot show what changed");
         }
         Ok(Before::Some { old: before, new: vec![], passed: false })
+    }
+
+    /// The same tests failed at the commit, but git ignores something that they may need, such as `build/`, and
+    /// the copies start without it. If the check itself makes all of that, the commit's own is in the copy now,
+    /// and a second run there has everything. Only if the same tests fail again, the missing files were not the
+    /// reason. The user's own must not stand in for it: the change can have broken what is in there.
+    #[allow(clippy::too_many_arguments)]
+    fn past_the_doubt<'a>(
+        &self,
+        place: &Place,
+        dir: &Path,
+        line: &str,
+        point: &Point,
+        state: &State,
+        same: &Run,
+        old: &Run,
+        b: Before,
+        next: impl FnOnce() -> Option<&'a Run>,
+    ) -> Before {
+        let about = matches!(&b, Before::Unknown(why) if Some(why) == state.doubt.as_ref());
+        if !about || state.not_made_in(&self.root, dir).is_some() {
+            return b;
+        }
+        let clear = State { doubt: None, ..state.clone() };
+        let old_only = |old: &Run| {
+            let all = same.check.failed.iter().all(|t| old.check.failed.contains(t));
+            let b = all.then(|| self.compare(place, dir, line, point, &clear, same, old))?;
+            b.ok().filter(|b| matches!(b, Before::Some { new, .. } if new.is_empty()))
+        };
+        // Nothing else may be in the way, or the second run is for nothing.
+        let Some(found) = old_only(old) else { return b };
+        self.ui.event(Event::Notice("Testing that commit again with what its tests write.".into()));
+        match next().filter(|r| r.ended() && !r.check.ok).and_then(old_only) {
+            Some(_) => found,
+            None => b,
+        }
     }
 
     /// Whether fewer tests ran than at the commit, or more were skipped. After a failure both runs are
@@ -2676,11 +2729,41 @@ impl State {
         }
         let old = |p: &String| times(&root.join(p), true).is_some_and(|t| t.1 < self.time);
         let left = |p: &&String| !code.contains(p) || !old(p);
+        let ignored: Vec<String> = self.ignored.iter().filter(left).cloned().collect();
         let doubt = match self.only_ignored {
-            true => self.ignored.iter().find(left).map(|p| not_in_git(p)),
+            true => ignored.first().map(|p| not_in_git(p)),
             false => self.doubt.clone(),
         };
-        Some(State { doubt, brought: code, ..self.clone() })
+        Some(State { doubt, ignored, brought: code, ..self.clone() })
+    }
+
+    /// What gives a doubt and was not made by the check that ran in `copy`: a file that the user has there is
+    /// missing.
+    fn not_made_in(&self, root: &Path, copy: &Path) -> Option<&String> {
+        const MOST: usize = 20_000;
+        let there = |p: &Path| fs::symlink_metadata(copy.join(p)).is_ok();
+        let missing = |p: &&String| {
+            let own = root.join(p);
+            let all = ignore::WalkBuilder::new(&own).standard_filters(false).build();
+            // One that cannot be read may be the one.
+            let mut seen = 0;
+            let mut files = all.map(|e| {
+                seen += 1;
+                seen <= MOST && e.is_ok_and(|e| e.path().strip_prefix(root).is_ok_and(there))
+            });
+            self.brought.contains(p) || !files.all(|there| there)
+        };
+        self.ignored.iter().find(missing)
+    }
+
+    /// Whether the check made all that gives a doubt. If not, the doubt names what it did not make.
+    fn look_for_doubt(&mut self, root: &Path, copy: &Path) -> bool {
+        let missing = self.not_made_in(root, copy).map(|p| not_in_git(p));
+        if self.only_ignored && missing.is_some() {
+            self.doubt = missing;
+            return false;
+        }
+        self.only_ignored && self.doubt.is_some()
     }
 
     /// The reason, with what the copies lack: that is where to look.

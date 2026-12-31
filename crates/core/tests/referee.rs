@@ -1916,6 +1916,92 @@ fn the_same_failure_without_an_ignored_file_proves_nothing() {
     assert_eq!(v.call, Call::NoCall, "{v:?}");
 }
 
+/// What `python3 -B run.py` does in these projects: `report` writes `build/report`, `build` makes `dist/app` from
+/// `code`, and `test` reads what `needs` names. The test `old` fails all along.
+const MAKES: &str = r#"import os, sys
+def report():
+    os.makedirs("build", exist_ok=True); open("build/report", "w").write("x")
+def build():
+    os.makedirs("dist", exist_ok=True); open("dist/app", "w").write(open("code").read())
+def test():
+    need = open("needs").read().split()
+    good = all(os.path.exists(f) and "good" in open(f).read() for f in need)
+    bad = ["old"] * ("old" in open("tests").read()) + ["app"] * (not good)
+    for b in bad: print(f"FAILED test_a.py::{b} - broken")
+    print(f"{len(bad)} failed, {3 - len(bad)} passed in 0.1s" if bad else "3 passed in 0.1s")
+    return bool(bad)
+bad = [globals()[w]() for w in sys.argv[1:]]
+sys.exit(any(bad))
+"#;
+
+fn makes(needs: &str, script: &str) -> Bed {
+    bed(&[
+        ("run.py", MAKES),
+        ("needs", needs),
+        ("tests", "old\n"),
+        ("code", "good\n"),
+        ("ok.sh", ""),
+        ("readme", ""),
+        ("package.json", &format!("{{\"scripts\": {{\"test\": \"{script}\"}}}}")),
+        (".gitignore", "build/\ndist/\n"),
+    ])
+}
+
+#[test]
+fn what_the_check_itself_writes_gives_no_doubt() {
+    needs!("python3");
+    needs!("npm");
+    let steps = "sh ok.sh && python3 -B run.py report build test";
+    for check in ["python3 -B run.py report build test", "python3 -B run.py test report build", "npm test"] {
+        let b = makes("code", steps);
+        put(&b, "readme", "more");
+        // The second time, the folders are there from the first.
+        for _ in 0..2 {
+            let v = judge(&b, check);
+            assert_eq!(v.call, Call::FailedBefore, "{check}: {}", v.reason);
+            assert_eq!(v.failed_before, ["test_a.py::old"]);
+        }
+        // A break stays one.
+        put(&b, "code", "bad\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_a.py::app".to_string()][..]), "{v:?}");
+        // What the check does not make can be the reason.
+        put(&b, "code", "good\n");
+        put(&b, "build/more", "x");
+        let v = judge(&b, check);
+        assert_eq!(v.call, Call::NoCall, "{check}: {v:?}");
+        assert!(v.reason.contains("the tests may need `build/`"), "{}", v.reason);
+    }
+}
+
+/// The test reads `dist/app`, and the change broke what is built into it. A copy of the commit has none, and with
+/// the user's own the test fails too. So neither of them shows an old failure.
+#[test]
+fn a_break_in_a_folder_that_was_built_is_never_called_old() {
+    needs!("python3");
+    needs!("npm");
+    // Built by hand, or by the check after its tests, for the next time.
+    for (check, script) in [
+        ("python3 -B run.py report test", ""),
+        ("python3 -B run.py test build", ""),
+        ("npm test", "sh ok.sh && python3 -B run.py test build"),
+    ] {
+        let b = makes("dist/app", script);
+        put(&b, "tests", "\n");
+        commit(&b, "no old failure");
+        put(&b, "dist/app", "good\n");
+        assert_eq!(judge(&b, check).call, Call::Touchdown);
+        put(&b, "code", "bad\n");
+        put(&b, "dist/app", "bad\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{check}: {v:?}");
+        // Where the check makes it, a second try at the commit passes, and that looks flaky.
+        if script.is_empty() && check.ends_with(" report test") {
+            assert!(v.reason.contains("the tests may need `dist/`"), "{}", v.reason);
+        }
+    }
+}
+
 /// A package whose build wrote `_version.py`, which git ignores. Without it no test can start.
 fn with_version(check: &str) -> Bed {
     let run = "import sys\nsys.path.insert(0, 'src')\n\
