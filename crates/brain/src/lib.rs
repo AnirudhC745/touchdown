@@ -147,7 +147,11 @@ impl Brain {
         let mut out = String::new();
         let langs = self.map.languages();
         if !langs.is_empty() {
-            let list: Vec<_> = langs.iter().take(4).map(|(l, n)| format!("{l} ({n} files)")).collect();
+            let list: Vec<_> = langs
+                .iter()
+                .take(4)
+                .map(|(l, n)| format!("{l} ({n} {})", if *n == 1 { "file" } else { "files" }))
+                .collect();
             out += &format!("Languages: {}\n", list.join(", "));
         }
         let notes = self.notes();

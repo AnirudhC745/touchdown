@@ -54,6 +54,22 @@ fn maps_code_and_keeps_up_with_edits() {
 }
 
 #[test]
+fn brief_uses_singular_for_one_file_and_plural_for_two() {
+    let t = temp("language-counts");
+    let p = t.join("p");
+    fs::write(p.join("src/only.py"), "def parse_date(s):\n    return s\n").unwrap();
+    fs::write(p.join("src/one.rs"), "fn one() {}\n").unwrap();
+    fs::write(p.join("src/two.rs"), "fn two() {}\n").unwrap();
+
+    let mut b = Brain::open(&p, &t.join("home")).unwrap();
+    b.refresh().unwrap();
+    let brief = b.brief(2000);
+
+    assert!(brief.contains("Python (1 file)"), "{brief}");
+    assert!(brief.contains("Rust (2 files)"), "{brief}");
+}
+
+#[test]
 fn ignores_a_brain_from_somewhere_else() {
     let t = temp("foreign");
     let p = t.join("p");

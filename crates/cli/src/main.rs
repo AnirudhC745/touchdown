@@ -422,7 +422,8 @@ fn start(raw: Vec<String>) -> Res {
                 return ok();
             }
             let r = b.refresh().map_err(|e| e.to_string())?;
-            println!("{} {}\n", b.dir().display(), dim(&format!("{} files", r.files)));
+            let files = if r.files == 1 { "file" } else { "files" };
+            println!("{} {}\n", b.dir().display(), dim(&format!("{} {files}", r.files)));
             println!("{}", clean(&b.brief(7000)));
             ok()
         }
