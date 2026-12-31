@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
 - A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
 - `--limit`, `spend_limit_usd`, `check_minutes` and the prices of a provider take only real numbers, 0 or more. Before, `--limit inf` meant that there was no limit at all
+- `/mode` and `Enter` switches the mode. Before, it opened the list of models, because `/model` begins with the same letters
 
 ## 0.14.0 - 2026-12-31
 
