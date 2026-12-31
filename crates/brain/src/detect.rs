@@ -6,6 +6,34 @@ use std::path::{Path, PathBuf};
 
 /// The command that tells whether the project works, if one can be recognised.
 pub fn check_command(root: &Path) -> Option<String> {
+    near_check(root).or_else(|| {
+        // Comes last, so that no other tests lose their place. A build says nothing about tests, but in a project
+        // of another kind, such as a website with a small tool in Python, it says more than the tests of that tool.
+        let wins = is_python(root) || build_command(root).is_none();
+        (wins && deep_pytest(root)).then(|| format!("{} -m pytest -q", python_of(root)))
+    })
+}
+
+/// Whether this folder is a project with tests: not only one that has such a project, or some tests for
+/// pytest, somewhere below it.
+pub fn is_project(dir: &Path) -> bool {
+    let python = || is_python(dir) || python_of(dir) != "python3";
+    match near_check(dir) {
+        // These can also be a folder of tests inside of a project.
+        Some(c) if c.contains(" -m pytest") || c.contains(" -m unittest") => python(),
+        Some(_) => true,
+        None => python() && deep_pytest(dir),
+    }
+}
+
+/// Whether the check of this folder only comes from tests somewhere below it, and nothing here says that it is
+/// one project.
+pub fn is_loose(root: &Path) -> bool {
+    near_check(root).is_none() && !is_python(root) && python_of(root) == "python3" && deep_pytest(root)
+}
+
+/// The check that this folder names itself, or that its first folders with tests show.
+fn near_check(root: &Path) -> Option<String> {
     let has = |f: &str| root.join(f).exists();
     let read = |f: &str| fs::read_to_string(root.join(f)).unwrap_or_default();
     if has("Cargo.toml") {
@@ -131,13 +159,7 @@ pub fn check_command(root: &Path) -> Option<String> {
             return Some("deno test".into());
         }
     }
-    if has("build/CTestTestfile.cmake") {
-        return Some(ctest.into());
-    }
-    // Comes last, so that no other tests lose their place. A build says nothing about tests, but in a project of
-    // another kind, such as a website with a small tool in Python, it says more than the tests of that tool.
-    let wins = is_python(root) || build_command(root).is_none();
-    (wins && deep_pytest(root)).then(|| format!("{} -m pytest -q", python_of(root)))
+    has("build/CTestTestfile.cmake").then(|| ctest.into())
 }
 
 /// Whether the project itself is one in Python, by the files in its root.

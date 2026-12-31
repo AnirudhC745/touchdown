@@ -189,7 +189,10 @@ pub fn call(
     let line = match &o.check {
         Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
         // A build alone is no test.
-        None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
+        None => check_of(&brain, &root).filter(|_| {
+            set || touchdown_brain::check_command(&root).is_some()
+                && !install::only_holds_projects(&root, &o.dir)
+        }),
     };
     let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
     let Some(line) = line else {
@@ -198,13 +201,7 @@ pub fn call(
         return Ok(Verdict {
             commit: named.and_then(|(e, p)| e.about(p)),
             tests,
-            ..Verdict::new(
-                Call::NoCall,
-                format!(
-                    "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
-                    shell::own_command()
-                ),
-            )
+            ..Verdict::new(Call::NoCall, install::no_tests(&root, &o.dir, "ref"))
         });
     };
     let small = line == "make test" && touchdown_brain::has_cmake_tests(&root);

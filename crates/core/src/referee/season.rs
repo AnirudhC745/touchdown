@@ -110,15 +110,15 @@ pub fn season(
     let set = brain.dir().join("check").exists();
     let line = match &o.check {
         Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
-        None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
+        None => check_of(&brain, &root).filter(|_| {
+            set || touchdown_brain::check_command(&root).is_some()
+                && !super::install::only_holds_projects(&root, &o.dir)
+        }),
     };
     let project = root.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let record = Record { project, shallow, boxed: o.sandbox, ..Record::default() };
     let Some(line) = line else {
-        let why = format!(
-            "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
-            shell::own_command()
-        );
+        let why = super::install::no_tests(&root, &o.dir, &format!("ref --last {last}"));
         return Ok(Record { why: Some(why), ..record });
     };
     let clean = redactor(&router, &root);

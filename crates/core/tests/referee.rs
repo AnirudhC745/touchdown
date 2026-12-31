@@ -887,6 +887,48 @@ fn an_environment_called_env_is_used_and_comes_along() {
     assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
 }
 
+#[test]
+fn a_project_with_its_tests_in_folders_gets_the_command_for_them() {
+    needs!("python3");
+    let test = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_one(self): self.assertEqual(calc.one(), 1)\n";
+    let b = bed(&[
+        ("backend/calc.py", "def one(): return 1\n"),
+        ("backend/test_calc.py", test),
+        ("web/site/package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("node_modules/x/package.json", r#"{"scripts":{"test":"mocha"}}"#),
+        (".gitignore", "node_modules\n__pycache__\n"),
+    ]);
+    let first = "--check \"cd backend && python3 -m unittest -q\"";
+    let v = judge_with(&b, |_| {});
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains("some in `backend`, `web/site`. To run") && v.reason.ends_with(first), "{v:?}");
+    // Tests for pytest further in do not speak for the other folders, and may need an environment there.
+    put(&b, "backend/tests/unit/test_more.py", "def test_more():\n    pass\n");
+    put(&b, "backend/requirements.txt", "pytest\n");
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, &v.check), (Call::NoCall, &None), "{v:?}");
+    assert!(v.reason.contains("some in `backend`, `web/site`. To run"), "{v:?}");
+    assert!(v.reason.ends_with("ref --check \"cd backend && python3 -m pytest -q\""), "{v:?}");
+    let v = judge_with(&b, |o| o.dir = b.project.join("backend/tests/unit"));
+    assert!(v.reason.ends_with("\"cd backend && python3 -m pytest -q\""), "{}", v.reason);
+    fs::remove_dir_all(b.project.join("backend/tests")).unwrap();
+    fs::remove_file(b.project.join("backend/requirements.txt")).unwrap();
+    // From inside of a folder, that one is meant.
+    let v = judge_with(&b, |o| o.dir = b.project.join("web/site"));
+    assert!(v.reason.ends_with("ref --check \"cd web/site && npm test\""), "{}", v.reason);
+    // The command works, and sees a break.
+    put(&b, "backend/calc.py", "def one(): return 2\n");
+    let v = judge(&b, "cd backend && python3 -m unittest -q");
+    assert_eq!((v.call, v.failed.len(), v.passed_before), (Call::NoGood, 1, Some(true)), "{v:?}");
+    put(&b, "package.json", r#"{"scripts":{"start":"node a.js"}}"#);
+    let v = judge_with(&b, |_| {});
+    assert!(v.reason.contains("some in `backend`"), "{}", v.reason);
+    fs::remove_dir_all(b.project.join("backend")).unwrap();
+    fs::remove_dir_all(b.project.join("web")).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert!(v.reason.starts_with("package.json has no script called `test`"), "{}", v.reason);
+}
+
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {

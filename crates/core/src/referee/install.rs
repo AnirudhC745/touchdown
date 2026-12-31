@@ -22,6 +22,70 @@ fn read(dir: &Path, file: &str) -> String {
     fs::read_to_string(dir.join(file)).unwrap_or_default()
 }
 
+/// The project has no check that we can find. `dir` is where the user is, and `args` starts the ref again.
+pub(super) fn no_tests(root: &Path, dir: &Path, args: &str) -> String {
+    let own = crate::shell::own_command();
+    let found = folders_with_tests(root, dir);
+    if let Some((folder, check)) = found.first() {
+        let names: Vec<String> = found.iter().take(4).map(|f| format!("`{}`", one_line(&f.0, 80))).collect();
+        let line = format!("cd {} && {check}", crate::text::join_words(std::slice::from_ref(folder)));
+        let line =
+            if line.contains(['"', '$', '`']) { crate::text::quote(&line) } else { format!("\"{line}\"") };
+        return format!(
+            "There are no tests in the top folder of the project that Touchdown knows how to run, but there are some in {}. To run those in {}: {own} {args} --check {line}",
+            names.join(", "),
+            names[0]
+        );
+    }
+    let (what, example) = match root.join("package.json").is_file() {
+        true => ("package.json has no script called `test`, and there", "node --test"),
+        false => ("There", "npm test"),
+    };
+    format!(
+        "{what} are no tests here that Touchdown knows how to run. If there are, say how: {own} check \"{example}\""
+    )
+}
+
+/// Whether the top folder only holds projects, so that the check found for it would run the tests of one of them
+/// and say nothing about the others, or run them without the packages that are installed there.
+pub(super) fn only_holds_projects(root: &Path, dir: &Path) -> bool {
+    // What the same Python runs, pytest finds from the top too.
+    touchdown_brain::is_loose(root)
+        && folders_with_tests(root, dir).iter().any(|f| !f.1.starts_with("python3 "))
+}
+
+/// The folders, at most two deep, that have a check of their own. The one where the user is comes first.
+fn folders_with_tests(root: &Path, dir: &Path) -> Vec<(String, String)> {
+    let inner = ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .max_depth(Some(2))
+        .sort_by_file_name(Ord::cmp)
+        .build();
+    let inner = inner.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_dir())).map(|e| e.into_path());
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.into());
+    let all: Vec<PathBuf> = dir.ancestors().map(PathBuf::from).chain(inner.take(300)).collect();
+    let mut found: Vec<PathBuf> = vec![];
+    // Projects first, and then folders of tests that belong to none of them.
+    for project in [true, false] {
+        for d in &all {
+            // A folder inside of one that is listed belongs to it.
+            let taken = || found.iter().any(|f| d.starts_with(f));
+            let fits = || match project {
+                true => touchdown_brain::is_project(d),
+                false => {
+                    !found.iter().any(|f| f.starts_with(d)) && touchdown_brain::check_command(d).is_some()
+                }
+            };
+            if d != root && d.starts_with(root) && !taken() && fits() {
+                found.push(d.clone());
+            }
+        }
+    }
+    found.sort_by_key(|d| all.iter().position(|a| a == d));
+    let name = |d: &Path| d.strip_prefix(root).unwrap_or(d).to_string_lossy().into_owned();
+    found.iter().filter_map(|d| Some((name(d), touchdown_brain::check_command(d)?))).collect()
+}
+
 /// The check did not start, because the shell did not find a program.
 pub(super) fn program(root: &Path, line: &str, text: &str) -> String {
     static NAME: OnceLock<Regex> = OnceLock::new();
