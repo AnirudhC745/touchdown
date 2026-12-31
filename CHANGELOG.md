@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - When the agent adds a package that is not installed yet, `touchdown ref` no longer says `NO GOOD` with Vitest, Jest and pytest. It says `NO CALL` and how to install it. If anything else is wrong too, it stays `NO GOOD`
 - Python tests also run with the packages in `env`, if that is a virtual environment. Before, only `.venv` and `venv` counted
 - When the tests are in folders such as `backend` and `web`, and not in the top folder, `touchdown ref` names these folders and shows the command that runs them
+- When your project is installed in a Python environment outside of its folder, as Poetry does it, and nothing can be compared, `touchdown ref` now says that this is why
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - The same goes for a check such as `npm test && cargo test` when only the second part cannot get its packages. The first part has to pass, or it stays `NO GOOD`

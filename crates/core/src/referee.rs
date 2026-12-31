@@ -688,7 +688,11 @@ impl Game {
                     let dir = self.fresh(place, &state, true)?;
                     self.in_copy(place, &dir, &line).map(Some)
                 };
-                Some(self.settle(place, &line, now, &same, took, again).ok_or(DIFFERS)?)
+                let known = self.settle(place, &line, now, &same, took, again);
+                Some(known.ok_or_else(|| {
+                    let env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
+                    install::far_environment(&self.root, env).unwrap_or(DIFFERS.into())
+                })?)
             }
         };
         let first = now.counts.extras.clone();

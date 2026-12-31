@@ -131,6 +131,15 @@ pub(super) fn package(root: &Path, line: &str, text: &str, name: &str) -> String
     }
 }
 
+/// Why a clean copy cannot be compared: the project itself is installed in the active environment (`env`), as
+/// Poetry does it, and from there the copy would get the user's files, which are closed to it.
+pub(super) fn far_environment(root: &Path, env: Option<PathBuf>) -> Option<String> {
+    let env = env.filter(|e| e.is_dir() && !e.starts_with(root))?;
+    super::leads_back(&env, root).then(|| {
+        "the project is installed in a Python environment outside of its folder, and a clean copy cannot use that. With the environment in `.venv` in the project, the ref can compare".into()
+    })
+}
+
 /// The package that the project asks for, that is not installed, and that is the only thing the output
 /// complains about. Every failure has to be a file that could not be loaded for this reason. With any other
 /// error next to it, or a test that ran and failed, there is no name, because that can be a real break.
@@ -403,6 +412,23 @@ mod tests {
         let dir = folder("none", &[("a.py", "")]);
         assert_eq!(environment(&dir, ".venv/bin/python", false), None);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn says_when_the_project_is_installed_far_away() {
+        let note = "lib/python3.12/site-packages/_shop.pth";
+        let (root, env) =
+            (folder("far-project", &[("src/a.py", "")]), folder("far-env", &[(note, "/elsewhere\n")]));
+        assert_eq!(far_environment(&root, None), None);
+        assert_eq!(far_environment(&root, Some(env.clone())), None);
+        fs::write(env.join(note), format!("{}\n", root.join("src").display())).unwrap();
+        assert!(far_environment(&root, Some(env.clone())).unwrap().contains("in `.venv` in the project"));
+        // This one comes along into the copy.
+        fs::create_dir_all(root.join("venv/lib/python3.12/site-packages")).unwrap();
+        fs::copy(env.join(note), root.join("venv").join(note)).unwrap();
+        assert_eq!(far_environment(&root, Some(root.join("venv"))), None);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(env).unwrap();
     }
 
     #[test]
