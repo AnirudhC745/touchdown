@@ -19,7 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `image`, `video`, `speak` and `music` check that the folder given with `-o` exists before you pay for a file that cannot be saved. Thanks to @sahinlokman
 - In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
-- The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`
+- The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
 
 ## 0.14.0 - 2026-12-31
 
