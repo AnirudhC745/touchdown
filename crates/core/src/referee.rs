@@ -399,6 +399,26 @@ impl Game {
         if now.check.closed {
             return no_call(&format!("No tests ran. {}", crate::cargo::CLOSED));
         }
+        if let Some(u) = &now.check.unfetched {
+            let mut reason = format!("No tests ran. {} {}", u.why(), u.advice());
+            // The change can be to blame, for example with a wrong name. Nobody can tell from here.
+            match self.point.as_ref().ok().and_then(|p| Some((eyes?.changed(p)?, p))) {
+                Some((mut files, p)) => {
+                    files.retain(|f| u.asks(f));
+                    if !files.is_empty() {
+                        reason += &format!(
+                            " {} changed since {}, and that can be the reason too, for example a wrong name or version of a package. Without internet, nobody can tell.",
+                            crate::text::some(&files),
+                            p.words
+                        );
+                    }
+                }
+                None => {
+                    reason += &format!(" A wrong name or version in {} can be the reason too.", u.list());
+                }
+            }
+            return Ok(Verdict { output: signs(text), ..Verdict::new(Call::NoCall, reason) });
+        }
         let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
             return no_call("No tests ran.");
@@ -2124,6 +2144,15 @@ impl Eyes {
         let files = list(&text).filter_map(|l| Some((l.get(3..)?, l.starts_with("??"))));
         let files = files.filter(|(p, _)| !leftover(p, cargo) && package(p).is_none());
         Some(files.map(|(p, new)| (p.to_string(), (time(p), new))).collect())
+    }
+
+    /// All files that differ from that commit, also new ones.
+    fn changed(&self, p: &Point) -> Option<Vec<String>> {
+        let args =
+            ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", &p.commit, "--"];
+        let old = self.ask(&args).ok()?;
+        let new = self.ask(&["ls-files", "-o", "--exclude-standard", "-z"]).ok()?;
+        Some(list(&old).chain(list(&new)).map(String::from).collect())
     }
 
     fn time(&self, commit: &str) -> Option<SystemTime> {

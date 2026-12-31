@@ -1425,8 +1425,9 @@ impl Tools {
             self.unchecked.store(true, Ordering::Relaxed);
         }
         let closed = self.cargo_closed(how.boxed, &o);
+        let started = !closed && self.unfetched(how, &o).is_none();
         let whole =
-            !closed && self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
+            started && self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
         if o.code.is_some() && whole {
             let seconds = o.took.as_secs_f64();
             self.checked(Checked { seconds, ..self.results(o.code == Some(0), &o) });
@@ -1618,6 +1619,9 @@ impl Tools {
         if how.boxed {
             crate::apps::own_npx(self.router.home(), &mut cmd);
         }
+        if how.boxed && !how.network {
+            cmd.envs(crate::results::unfetched::NO_RETRY);
+        }
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
@@ -1635,6 +1639,12 @@ impl Tools {
             && o.code.is_some_and(|c| c != 0)
             && !crate::referee::says_fail(&text)
             && crate::cargo::refused(&text, &self.root)
+    }
+
+    /// Whether it did not even start, because packages are missing and the sandbox has no internet.
+    fn unfetched(&self, how: How, o: &shell::Output) -> Option<crate::results::unfetched::Unfetched> {
+        let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        crate::results::unfetched::read(o.code, &text).filter(|_| how.boxed && !how.network)
     }
 
     fn watch(&self, id: u64, cmd: Command, most: Duration) -> Result<shell::Output> {
@@ -1850,10 +1860,8 @@ impl Tools {
 
     fn check_twice(&self, id: u64, line: &str, near: bool, hint: &mut String) -> Result<(Check, String)> {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
-        let run = |line: &str| {
-            let how = How { boxed: self.boxed, ..How::default() };
-            self.execute(id, line, how, (minutes * 60.0).ceil() as u64, None)
-        };
+        let how = How { boxed: self.boxed, ..How::default() };
+        let run = |line: &str| self.execute(id, line, how, (minutes * 60.0).ceil() as u64, None);
         let mut took = Duration::ZERO;
         let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
         let real = |c: Checked, text: String, took: Duration| {
@@ -1904,6 +1912,10 @@ impl Tools {
         if self.cargo_closed(self.boxed, &first) {
             let words = "not tested: Cargo needs more packages";
             return Ok((Check { closed: true, text, ..Check::default() }, words.into()));
+        }
+        if let Some(u) = self.unfetched(how, &first) {
+            let words = "not tested: packages are missing, and there is no internet";
+            return Ok((Check { unfetched: Some(u), text, ..Check::default() }, words.into()));
         }
         let ok = first.code == Some(0);
         let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &first) };
