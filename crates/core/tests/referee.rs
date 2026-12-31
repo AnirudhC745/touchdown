@@ -1994,6 +1994,25 @@ fn the_same_failure_without_an_ignored_file_proves_nothing() {
     assert_eq!(v.call, Call::NoCall, "{v:?}");
 }
 
+/// The test gets `build/schema.json` from the internet if it is missing. Without internet it writes an empty one, and
+/// then it fails in every copy, also in a second run there. The change broke the same test in another way.
+#[test]
+fn a_file_that_the_check_writes_only_when_it_is_missing_leaves_a_doubt() {
+    needs!("python3");
+    let run = "import os\nos.makedirs('build', exist_ok=True)\n\
+               if not os.path.exists('build/schema.json'): open('build/schema.json', 'w').write('{}')\n\
+               good = 'a' in open('build/schema.json').read() and 'good' in open('app').read()\n\
+               print('3 passed in 0.1s' if good else 'FAILED test_a.py::app - broken\\n1 failed, 2 passed in 0.1s')\n\
+               raise SystemExit(not good)\n";
+    let b = bed(&[("run.py", run), ("app", "good\n"), (".gitignore", "build/\n")]);
+    put(&b, "build/schema.json", "{\"a\": 1}");
+    assert_eq!(judge(&b, "python3 -B run.py").call, Call::Touchdown);
+    put(&b, "app", "bad\n");
+    let v = judge(&b, "python3 -B run.py");
+    assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+    assert!(v.reason.contains("the tests may need `build/`"), "{}", v.reason);
+}
+
 /// A package whose build wrote `_version.py`, which git ignores. Without it no test can start.
 fn with_version(check: &str) -> Bed {
     let run = "import sys\nsys.path.insert(0, 'src')\n\
