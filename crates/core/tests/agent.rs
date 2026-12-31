@@ -1400,6 +1400,32 @@ fn tests_that_only_fail_together_are_no_flaky_tests() {
 }
 
 #[test]
+fn a_new_failure_is_not_called_old_because_of_its_name() {
+    // Two tests are called `adds`. The first one failed, and then the agent breaks the other one.
+    let check = "if grep -q three a.py; then a='ok' b='not ok'; else a='not ok' b='ok'; fi\n\
+                 echo \"$a 1 - adds\"; echo \"$b 2 - adds\"; echo '# pass 1'; echo '# fail 1'; exit 1\n";
+    let mut all = vec![
+        edit("a.py", "one", "two"),
+        Reply::text("Done."),
+        Reply::text("Not mine."),
+        edit("a.py", "two", "three"),
+        Reply::text("Done."),
+        Reply::text("I see."),
+    ]
+    .into_iter();
+    let b = Bed::new(&[("a.py", "one\n"), ("check.sh", check)], move |_| all.next().unwrap());
+    let o = touchdown_core::Options {
+        check: Some("sh check.sh".into()),
+        ..touchdown_core::Options::new(&b.project)
+    };
+    let mut a = Agent::new(b.router.clone(), b.ui.clone(), Cancel::default(), o).unwrap();
+    assert_eq!(a.turn("change it").unwrap(), Outcome::Failing);
+    assert_eq!(a.turn("something else").unwrap(), Outcome::Failing);
+    let told = heard(&b, 5);
+    assert!(told.contains("adds") && !told.contains("Already failed"), "{told}");
+}
+
+#[test]
 fn the_model_learns_what_failed_before_it_began() {
     needs!("python3");
     let (b, mut a) =

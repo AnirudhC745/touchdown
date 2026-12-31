@@ -104,7 +104,7 @@ pub struct Tools {
     /// The model ran the check itself and it passed.
     pub self_checked: AtomicBool,
     /// The tests that failed for these files, by their id in the undo store.
-    runs: Mutex<HashMap<String, Vec<String>>>,
+    runs: Mutex<HashMap<String, Checked>>,
     /// Tests that failed twice in this turn, so a third look is a waste of time.
     pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
@@ -435,7 +435,7 @@ impl Tools {
         let locked = protected.list(&s.rules.protect, s.brain.map().paths());
         let last = Checked::load(s.brain.dir());
         let whole = last.as_ref().map_or(0.0, |c| c.seconds);
-        let runs = last.and_then(|c| Some((c.tree?, c.failed))).into_iter().collect();
+        let runs = last.and_then(|c| Some((c.tree.clone()?, c))).into_iter().collect();
         Ok(Tools {
             specs: specs(
                 s.media,
@@ -1699,7 +1699,7 @@ impl Tools {
         if !c.failed.is_empty() {
             c.tree = self.undo.as_ref().and_then(|u| u.save().ok());
             if let Some(tree) = &c.tree {
-                self.runs.lock().unwrap().insert(tree.clone(), c.failed.clone());
+                self.runs.lock().unwrap().insert(tree.clone(), c.clone());
             }
         }
         let _ = c.save(self.brain.lock().unwrap().dir());
@@ -1709,7 +1709,7 @@ impl Tools {
 
     fn results(&self, ok: bool, o: &shell::Output) -> Checked {
         let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
-        let mut c = crate::results::read(ok, &text);
+        let mut c = crate::results::read(ok, &crate::results::without_root(&text, &self.root));
         c.cut = o.whole.is_none();
         c.extras = crate::results::extras::read(&text);
         if self.apart {
@@ -1731,12 +1731,18 @@ impl Tools {
         {
             *name = self.redactor.clean(name);
         }
+        let which = std::mem::take(&mut *c.which).into_iter();
+        *c.which = which.map(|(name, said)| (self.redactor.clean(&name), said)).collect();
         c
     }
 
-    /// Which tests failed when exactly these files were tested, if that ever happened.
-    pub fn failed_with(&self, tree: &str) -> Vec<String> {
-        self.runs.lock().unwrap().get(tree).cloned().unwrap_or_default()
+    /// Which of these tests, which failed in the last check, surely failed as well when exactly the files of
+    /// `tree` were tested.
+    pub fn failed_with(&self, tree: &str, failed: &[String]) -> Vec<String> {
+        let (runs, last) = (self.runs.lock().unwrap(), self.last_check.lock().unwrap());
+        let Some((old, now)) = runs.get(tree).zip(last.as_ref()) else { return vec![] };
+        let is = |f: &&String| old.failed.contains(f) && now.same_test(old, f);
+        failed.iter().filter(is).cloned().collect()
     }
 
     /// Runs the project's own check. A test that fails is tried again before anybody is told, because

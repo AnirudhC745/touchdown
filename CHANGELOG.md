@@ -24,7 +24,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - A slip after `/mode`, such as `/mode aks`, changes nothing and names the choices. Before, any unknown word switched to the next mode, so in Plan mode a slip let the agent work alone
 - Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found a check, or a build, keeps it
+- A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
+- `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
+- A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
+- `--limit`, `spend_limit_usd`, `check_minutes` and the prices of a provider take only real numbers, 0 or more. Before, `--limit inf` meant that there was no limit at all
+- `/mode` and `Enter` switches the mode. Before, it opened the list of models, because `/model` begins with the same letters
 - The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
+- `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
 
 ## 0.14.0 - 2026-12-31
 

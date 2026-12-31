@@ -137,7 +137,7 @@ The program gets one JSON object on stdin with `hook_event_name`, `session_id`, 
 {"decision": "deny", "reason": "Use the staging server", "additional_context": "…"}
 ```
 
-Exit code 2 also refuses, with the printed text as the reason. `matcher` is a pattern for the whole tool name, such as `shell`, `edit_file|write_file` or `read_web`. A hook has 30 seconds. It cannot allow what the safety rules forbid, and does not get your keys from the environment. A project's hooks run only after you accept them, and inside the sandbox.
+Exit code 2 also refuses, with the printed text as the reason. `"allow"`, an answer without a `decision`, or none at all lets the step go on to the safety rules. Before a step, any other decision, such as `"denied"`, stops it, and you see why. `matcher` is a pattern for the whole tool name, such as `shell`, `edit_file|write_file` or `read_web`. A hook has 30 seconds. It cannot allow what the safety rules forbid, and does not get your keys from the environment. A project's hooks run only after you accept them, and inside the sandbox.
 
 ## Plugins
 

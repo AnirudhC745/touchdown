@@ -2078,3 +2078,89 @@ fn missing_packages_never_hide_a_break_in_the_part_before() {
         assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{first} {check} {v:?}");
     }
 }
+
+const SHOP: &str = "const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const bad = require('fs').readFileSync('bad', 'utf8').split('\\n');
+const test = (group, title) =>
+  describe(group, () => { it(title, () => assert.ok(!bad.includes(group + ' ' + title))); });
+";
+
+/// `node --test`, once for each format. `bad` names the tests that fail, first at the commit and then now.
+fn node_says(tests: &str, before: &str, now: &str) -> Vec<Verdict> {
+    let run = |check: &str| {
+        let b = bed(&[("test/a.test.js", &format!("{SHOP}{tests}")), ("bad", before), ("readme", "")]);
+        put(&b, "bad", now);
+        put(&b, "readme", "more");
+        judge(&b, check)
+    };
+    ["node --test --test-reporter=tap", "node --test --test-reporter=spec"].map(run).into()
+}
+
+#[test]
+fn a_test_in_another_group_of_node_is_another_test() {
+    needs!("node");
+    let two = "test('cart', 'adds');\ntest('order', 'adds');\n";
+    let (cart, order) =
+        ("test/a.test.js › cart › adds".to_string(), "test/a.test.js › order › adds".to_string());
+    for v in node_says(two, "cart adds\n", "order adds\n") {
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &[order.clone()][..]), "{v:?}");
+    }
+    for v in node_says(two, "cart adds\n", "cart adds\norder adds\n") {
+        assert_eq!(
+            (v.call, v.failed, v.failed_before),
+            (Call::NoGood, vec![order.clone()], vec![cart.clone()])
+        );
+    }
+    for v in node_says(two, "cart adds\n", "cart adds\n") {
+        assert_eq!((v.call, v.failed_before), (Call::FailedBefore, vec![cart.clone()]));
+    }
+}
+
+#[test]
+fn two_tests_of_node_with_one_name_and_one_group_are_never_mixed_up() {
+    needs!("node");
+    // Only their place tells them apart.
+    let two = "test('fine', 'passes');\nfor (const w of ['one', 'two']) describe('cart', () => { it('adds', () => assert.ok(!bad.includes(w))); });\n";
+    for v in node_says(two, "one\n", "two\n") {
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("more than one test is called"), "{}", v.reason);
+    }
+    for same in ["two\n", "one\ntwo\n"] {
+        for v in node_says(two, same, same) {
+            assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+        }
+    }
+}
+
+#[test]
+fn an_old_failure_has_to_be_the_same_test() {
+    // With each tool, two tests changed places: another package, another file, another one of that name.
+    let go = |t: &str, u: &str| {
+        format!(
+            "--- FAIL: {t} (0.00s)\nFAIL\nFAIL\ta/one\t0.1s\n--- FAIL: {u} (0.00s)\nFAIL\nFAIL\ta/two\t0.1s\n"
+        )
+    };
+    let mocha = |a: &str, b: &str| {
+        format!(
+            "  cart\n    {a} adds\n\n  cart\n    {b} adds\n\n\n  1 passing (2ms)\n  1 failing\n\n  1) cart\n       adds:\n     Error: no\n"
+        )
+    };
+    let rspec = |a: &str, b: &str| {
+        format!(
+            "3 examples, 2 failures\n\nFailed examples:\n\nrspec ./spec/a_spec.rb:3 # Shop {a}\nrspec ./spec/b_spec.rb:3 # Shop {b}\n"
+        )
+    };
+    for (old, now) in [
+        (go("TestX", "TestY"), go("TestY", "TestX")),
+        (mocha("1)", "✔"), mocha("✔", "1)")),
+        (rspec("adds", "sends"), rspec("sends", "adds")),
+    ] {
+        let b = bed(&[("check.sh", "cat said; exit 1\n"), ("said", &old), ("readme", "")]);
+        put(&b, "readme", "more");
+        assert_eq!(judge(&b, "sh check.sh").call, Call::FailedBefore, "{old}");
+        put(&b, "said", &now);
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{now}{v:?}");
+    }
+}

@@ -320,6 +320,40 @@ elif e == 'Stop' and not i['continuation_active']: print(json.dumps({'decision':
     assert_eq!(log.matches("SessionStart").count(), 1);
 }
 
+/// A slip in the answer of a hook must not let the step through that it wanted to stop.
+#[test]
+fn a_hook_with_an_unknown_decision_stops_the_step() {
+    let run = |say: &str| {
+        let edit = json!({"path": "a.txt", "old": "x", "new": "y"});
+        let b = Bed::script(&[("a.txt", "x\n")], vec![Reply::call("edit_file", edit), Reply::text("done")]);
+        fs::create_dir_all(&b.home.0).unwrap();
+        let hook = json!({"hooks": {"PreToolUse": [{"command": "printf", "args": ["%s", say]}]}});
+        fs::write(b.home.path("hooks.json"), hook.to_string()).unwrap();
+        b.agent().turn("go").unwrap();
+        (b.read("a.txt") == "y\n", b.tool_results()[0].clone(), format!("{:?}", b.ui.events.lock().unwrap()))
+    };
+    for d in [r#""denied""#, r#""Deny""#, r#""ask""#, "false", r#"["deny"]"#] {
+        let (ran, told, seen) = run(&format!(r#"{{"decision": {d}}}"#));
+        assert!(!ran && told.contains("which Touchdown does not know"), "{d}: {told}");
+        assert!(seen.contains("The step was stopped: the PreToolUse hook `printf"), "{d}: {seen}");
+    }
+    let known = [r#"{"decision": "deny"}"#, r#"{"decision": "block", "reason": "no"}"#];
+    assert!(known.iter().all(|s| !run(s).0));
+    // As always: nothing, no decision, other JSON and other text do not stop anything.
+    for s in [
+        "",
+        "{}",
+        "[1]",
+        "looks good",
+        r#"{"decision": null}"#,
+        r#"{"decision": "allow"}"#,
+        r#"{"decision": "approve"}"#,
+        r#"{"reason": "x"}"#,
+    ] {
+        assert!(run(s).0, "{s}");
+    }
+}
+
 #[test]
 fn a_projects_hooks_wait_for_trust_and_stay_in_the_sandbox() {
     let conf = r#"{"hooks": {"SessionStart": [{"command": "sh", "args": ["-c", "touch ran.txt; touch ../out.txt; echo {}"]}]}}"#;
@@ -497,6 +531,18 @@ fn a_test_that_failed_before_is_not_held_against_new_work() {
     b.agent_with(|o| o.check = Some(check.into())).turn("do both").unwrap();
     assert_eq!(b.read("a.py"), "a\n");
     assert!(git(&b.project, &["branch"]).contains("touchdown/"));
+}
+
+/// Two tests are called `adds`. The first one failed at the start, and with the new work it is the second one.
+#[test]
+fn another_test_with_the_same_name_is_no_old_failure() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let check = "grep -q a a.py && { echo 'not ok 1 - adds'; echo 'ok 2 - adds'; } || { echo 'ok 1 - adds'; \
+                 echo 'not ok 2 - adds'; }; echo '# pass 1'; echo '# fail 1'; exit 1";
+    b.agent_with(|o| o.check = Some(check.into())).turn("do both").unwrap();
+    let said = b.tool_results()[0].clone();
+    assert!(!said.contains("as it did before") && said.contains("the check fails on it"), "{said}");
+    assert_eq!(b.read("a.py"), "a\n");
 }
 
 /// The tests ran on the combined work and failed, but on the project as it was they never came to an end.

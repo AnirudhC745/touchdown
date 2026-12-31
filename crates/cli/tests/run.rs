@@ -336,3 +336,121 @@ fn image_checks_the_output_folder_before_contacting_the_service() {
         assert!(b.0.join("app").join(path).is_file());
     }
 }
+
+/// Files that are there and cannot be used. The last one has no line to name.
+const BROKEN: &[(&[u8], &str)] = &[
+    (b"block = ['echo *']\nblok = 1\n", "line 2"),
+    (b"block = ['echo *']\n\n# caf\xe9\n", "line 3 is not plain text"),
+    (b"", "cannot be read"),
+];
+
+/// Writes it. Without any text it becomes a link that leads nowhere, which also root cannot read.
+fn put_broken(at: PathBuf, text: &[u8]) {
+    let _ = fs::remove_file(&at);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    match text.is_empty() {
+        true => std::os::unix::fs::symlink("nowhere", at).unwrap(),
+        false => fs::write(at, text).unwrap(),
+    }
+}
+
+/// `doctor` tries the key with a request that has no messages.
+fn asked_nothing(b: &Bed) -> bool {
+    b.1.chats().iter().all(|c| c["messages"].as_array().is_none_or(|m| m.is_empty()))
+}
+
+fn said(c: &mut Command) -> (bool, String) {
+    let o = c.output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
+}
+
+#[test]
+fn broken_rules_of_a_project_stop_all_work() {
+    let b = Bed::new("broken-rules", vec![]);
+    assert!(said(&mut b.start(&["brain"])).0);
+    for (text, why) in BROKEN {
+        put_broken(b.0.join("app/.brain/rules.toml"), text);
+        for args in [&["run", "go"][..], &["parallel", "one", "two"], &["ref", "--check", "true"]] {
+            let (good, s) = said(&mut b.start(args));
+            let place = "app/.brain/rules.toml";
+            assert!(!good && s.contains(place) && s.contains(why), "{args:?} {why}: {s}");
+        }
+        assert!(asked_nothing(&b));
+        let (good, s) = said(&mut b.start(&["doctor"]));
+        assert!(!good && s.contains("✗ rules") && s.contains(why) && s.contains("check command"), "{s}");
+    }
+}
+
+#[test]
+fn broken_settings_stop_all_work_and_are_never_replaced() {
+    let b = Bed::new("broken-config", vec![]);
+    for (text, why) in BROKEN {
+        let at = b.0.join("home/config.toml");
+        put_broken(at.clone(), text);
+        for args in [&["run", "go"][..], &["ref", "--check", "true"], &["config"], &["logout", "openai"]] {
+            let (good, s) = said(&mut b.start(args));
+            assert!(!good && s.contains("home/config.toml"), "{args:?}: {s}");
+        }
+        let (good, s) = said(&mut b.start(&["doctor"]));
+        assert!(!good && s.contains("✗ settings") && s.contains("check command"), "{why}: {s}");
+        match text.is_empty() {
+            true => assert!(at.is_symlink()),
+            false => assert_eq!(fs::read(&at).unwrap(), *text),
+        }
+    }
+    // Hooks can refuse steps, so the same goes for them.
+    fs::remove_file(b.0.join("home/config.toml")).unwrap();
+    put_broken(b.0.join("home/hooks.json"), b"");
+    let (good, s) = said(&mut b.start(&["run", "go"]));
+    assert!(!good && s.contains("hooks.json cannot be read"), "{s}");
+    assert!(said(&mut b.start(&["doctor"])).1.contains("✗ hooks"));
+    assert!(asked_nothing(&b));
+}
+
+#[test]
+fn parallel_agents_follow_the_rules_of_the_project() {
+    if no_sandbox() {
+        return;
+    }
+    let echo = || Answer::call("shell", json!({"command": "echo new > a.txt"}));
+    let b = Bed::new("parallel-rules", vec![echo(), echo(), Answer::text("no"), Answer::text("no")]);
+    assert!(said(&mut b.start(&["brain"])).0);
+    fs::write(b.0.join("app/.brain/rules.toml"), "block = ['echo *']\n").unwrap();
+    let (_, s) = said(&mut b.start(&["parallel", "one", "two"]));
+    assert_eq!(b.text(), "x", "{s}");
+    assert!(b.1.chats().iter().any(|c| c["messages"].to_string().contains("echo *")), "{s}");
+}
+
+#[test]
+fn limits_and_prices_are_real_numbers() {
+    let b = Bed::new("amounts", vec![]);
+    let odd = ["nan", "NaN", "inf", "-inf", "-1", "1e999", "five", ""];
+    for n in odd {
+        let (good, s) = said(&mut b.start(&["run", &format!("--limit={n}"), "go"]));
+        assert!(!good && s.contains("--limit needs a number of dollars, 0 or more"), "{n}: {s}");
+        let price = format!("--input-price={n}");
+        let (good, s) = said(&mut b.start(&["login", "mine", "--url", "http://localhost:1/v1", &price]));
+        assert!(!good && s.contains("--input-price needs a number, 0 or more"), "{n}: {s}");
+    }
+    fs::create_dir_all(b.0.join("home")).unwrap();
+    let write = |text: &str| fs::write(b.0.join("home/config.toml"), text).unwrap();
+    for n in ["nan", "inf", "-inf", "-1", "-0.5"] {
+        for text in [
+            format!("mode = 'ask'\nspend_limit_usd = {n}\n"),
+            format!("mode = 'ask'\ncheck_minutes = {n}\n"),
+            format!("[providers.mine]\noutput_price = {n}\n"),
+        ] {
+            write(&text);
+            let (good, s) = said(&mut b.start(&["run", "go"]));
+            let says = s.contains("config.toml has a mistake") && s.contains("line 2");
+            assert!(!good && says && s.contains("0 or more"), "{text}: {s}");
+        }
+    }
+    assert!(asked_nothing(&b));
+    // Zero means to be asked at once, and whole numbers count as well.
+    write("spend_limit_usd = 0\ncheck_minutes = 3\n[providers.mine]\ninput_price = 1\n");
+    for args in [&["config"][..], &["--limit", "$5", "config"], &["--limit=0.5", "config"]] {
+        let (good, s) = said(&mut b.start(args));
+        assert!(good, "{s}");
+    }
+}

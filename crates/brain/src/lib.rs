@@ -63,17 +63,17 @@ impl Brain {
         Ok(Brain { root, dir, map, ignored_foreign: foreign })
     }
 
-    /// For a look at a project that leaves no trace in it: what the user set there is copied to `dir`, an
+    /// For a look at a project that leaves no trace in it: the check that the user set there is copied to `dir`, an
     /// empty folder somewhere else, and everything new is written there.
     pub fn visit(root: &Path, home: &Path, dir: &Path) -> io::Result<Brain> {
         let root = root.canonicalize()?;
         let (from, _, foreign) = place(&root, &private_dir(&root, home));
         fs::create_dir_all(dir)?;
-        for f in ["check", "rules.toml"] {
-            match fs::copy(from.join(f), dir.join(f)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+        match fs::copy(from.join("check"), dir.join("check")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(io::Error::new(e.kind(), format!("{}: {e}", from.join("check").display())));
             }
+            _ => {}
         }
         Ok(Brain { root, dir: dir.into(), map: Map::default(), ignored_foreign: foreign })
     }
@@ -211,6 +211,12 @@ fn place(root: &Path, private: &Path) -> (PathBuf, bool, bool) {
 
 fn private_dir(root: &Path, home: &Path) -> PathBuf {
     home.join("brains").join(format!("{:016x}", map::hash64(&root.to_string_lossy())))
+}
+
+/// Where the user's own files for this project are, such as `rules.toml`. Changes nothing.
+pub fn settings_dir(root: &Path, home: &Path) -> PathBuf {
+    let root = root.canonicalize().unwrap_or_else(|_| root.into());
+    place(&root, &private_dir(&root, home)).0
 }
 
 /// The note without ` (2026-12-24)` at its end.

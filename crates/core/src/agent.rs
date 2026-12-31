@@ -381,7 +381,8 @@ impl Agent {
         let rules = router.config.read().unwrap().rules.clone();
         let rules = match &o.from {
             Some(l) => l.rules.clone(),
-            None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
+            // Those of the user's own folder also count for work in a copy.
+            None => rules.and(Rules::of_project(&base, &home.0)?),
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
         let asked = session.words(brain.dir());
@@ -893,8 +894,7 @@ impl Agent {
             text += &format!("\n\n{}", check.hint);
         }
         let before = self.before.lock().unwrap().clone();
-        let old = before.map(|b| self.tools.failed_with(&b)).unwrap_or_default();
-        let old: Vec<String> = check.failed.iter().filter(|f| old.contains(f)).cloned().collect();
+        let old = before.map(|b| self.tools.failed_with(&b, &check.failed)).unwrap_or_default();
         if !old.is_empty() {
             text += &format!(
                 "\n\nAlready failed before you changed anything in this turn: {}. Leave these alone unless the user asked for them.",

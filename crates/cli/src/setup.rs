@@ -9,6 +9,7 @@ use touchdown_core::config::{Config, Home, project_root};
 use touchdown_core::connect::{self, Connected, Field, PROVIDERS, key_from_env};
 use touchdown_core::mcp::ServerConfig;
 use touchdown_core::router::{Level, Router};
+use touchdown_core::rules::Rules;
 use touchdown_core::{account, sandbox, signin};
 use touchdown_models::{Cancel, Provider, Secret, login as sign_in};
 use touchdown_tui::style::{bold, clean, dim, green, red, yellow};
@@ -219,8 +220,12 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
         }
         conf.format = f.into();
     }
-    let number =
-        |n: &str| a.get(n).map(|v| v.parse::<f64>().map_err(|_| format!("--{n} needs a number"))).transpose();
+    let number = |n: &str| {
+        let read = |v| {
+            touchdown_core::config::amount(v).ok_or(format!("--{n} needs a number, 0 or more, not `{v}`."))
+        };
+        a.get(n).map(read).transpose()
+    };
     conf.context = number("context")?.map(|n| n as u64).or(conf.context);
     conf.input_price = number("input-price")?.or(conf.input_price);
     conf.output_price = number("output-price")?.or(conf.output_price);
@@ -297,7 +302,8 @@ fn still_used(home: &Home, id: &str) -> Option<String> {
     shared.then(|| "The key in ~/.config/tensorfactory/api_key is still there and will still be used.".into())
 }
 
-pub fn doctor(router: &Router, dir: &Path) -> Res {
+/// `mistake`: why the settings could not be read.
+pub fn doctor(router: &Router, dir: &Path, mistake: Option<String>) -> Res {
     let mut good = true;
     let mut line = |state: Result<String, String>, what: &str, needed: bool| match state {
         Ok(s) => println!("{} {what} {}", green("✓"), dim(&clean(&s))),
@@ -306,6 +312,15 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
             println!("{} {what} {}", if needed { red("✗") } else { yellow("!") }, clean(&e));
         }
     };
+    // Nothing starts with these. The other lines are for the usual settings then.
+    let home = router.home();
+    let hooks = touchdown_core::hooks::read(&home.path("hooks.json"), false).err();
+    let rules = project_root(dir).ok().and_then(|r| Rules::of_project(&r, &home.0).err());
+    for (what, e) in [("settings", mistake), ("hooks", hooks), ("rules", rules)] {
+        if let Some(e) = e {
+            line(Err(e.trim_end().into()), what, true);
+        }
+    }
     let git = Command::new("git").arg("--version").output().ok().filter(|o| o.status.success());
     line(
         git.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
