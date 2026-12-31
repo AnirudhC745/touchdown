@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Falls back to `just build` or `just check` when a project has a justfile and no tests. Thanks to @isMeeet
 - `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)
 - Three more benchmark tasks from outside: wrapping words, thanks to @flaviomartil, and two by Uriel, an AI agent of @CalibratedGhosts: counting goals in a replay whose events arrive out of order, and adding up hourly rain for complete days. The published results do not include them
+- `touchdown models` with an unknown kind such as `images` now fails and names the kinds to choose from instead of printing nothing and exiting with 0
 
 ## 0.12.0 - 2026-12-30
 

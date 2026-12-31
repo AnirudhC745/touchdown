@@ -259,3 +259,42 @@ fn doctor_leaves_nothing_in_the_temporary_folder() {
     let left: Vec<_> = fs::read_dir(&temp).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(left.iter().all(|n| !n.to_string_lossy().starts_with("td-doctor")), "{left:?}");
 }
+
+#[test]
+fn models_rejects_unknown_kind_and_lists_known_ones() {
+    let b = Bed::new("models-kind", vec![]);
+    for bad in ["images", "other"] {
+        let out = b.start(&["models", bad]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+        assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!(
+                "There is no kind of model `{bad}`. Choose language, image, video, speech, tts or music."
+            )),
+            "{err}"
+        );
+    }
+    assert!(b.1.seen.lock().unwrap().is_empty(), "should not hit the network for an unknown kind");
+
+    let out = b.start(&["models", "image"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Images") && text.contains("pic/text-to-image"), "{text}");
+    assert!(!text.contains("Coding and chat") && !text.contains("t/fast"), "{text}");
+    assert!(!b.1.seen.lock().unwrap().is_empty());
+
+    for (word, heading) in
+        [("chat", "Coding and chat"), ("embedding", "Embeddings"), ("decision", "Decisions")]
+    {
+        let out = b.start(&["models", word]).output().unwrap();
+        assert!(out.status.success(), "{word}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(heading), "{word}: {text}");
+    }
+
+    let out = b.start(&["models"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Coding and chat") && text.contains("Images"), "{text}");
+}

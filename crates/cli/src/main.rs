@@ -722,10 +722,18 @@ fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
 }
 
 fn models(router: &Router, kind: Option<&str>) -> Res {
+    let only = kind
+        .map(|w| match Kind::parse(w) {
+            Kind::Other => Err(format!(
+                "There is no kind of model `{w}`. Choose language, image, video, speech, tts or music."
+            )),
+            k => Ok(k),
+        })
+        .transpose()?;
     let c = router.refresh().or_else(|_| router.catalog()).map_err(|e| e.message)?;
     let p = router.config.read().unwrap().presets.clone();
     let mut out = String::new();
-    for k in Kind::ALL.into_iter().filter(|k| kind.is_none_or(|w| Kind::parse(w) == *k)) {
+    for k in Kind::ALL.into_iter().filter(|k| only.is_none_or(|want| want == *k)) {
         out += &format!("{}\n", bold(k.title()));
         for m in c.of(k) {
             let tag = [(&p.fast, "fast"), (&p.balanced, "balanced"), (&p.best, "best")]
