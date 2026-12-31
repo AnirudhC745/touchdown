@@ -2318,6 +2318,36 @@ fn is_code(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, e)| ENDS.contains(&e))
 }
 
+/// Where the tests of a Rust file begin, counted from 0, and the lines that only lead to tests in another file,
+/// counted from 1: `#[cfg(test)]` with `mod tests;`. Without those lines, the tests there no longer run.
+fn rust_tests(text: &str) -> (Option<usize>, Vec<usize>) {
+    static LEADS: OnceLock<Regex> = OnceLock::new();
+    let leads = LEADS.get_or_init(|| {
+        Regex::new(r"^(?:pub(?:\([^)]*\))? +)?(?:mod|use) [^{}]+;(?: *//.*)?$").expect("built-in pattern")
+    });
+    const MARK: &str = "#[cfg(test)]";
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut elsewhere = vec![];
+    for (i, l) in lines.iter().enumerate() {
+        if *l == "#[test]" {
+            return (Some(i), elsewhere);
+        }
+        let Some((_, rest)) = l.split_once(MARK) else { continue };
+        let between =
+            |l: &str| l.is_empty() || l.starts_with("//") || l.starts_with("#[") && l.ends_with(']');
+        let at = match rest.trim() {
+            "" => (i + 1..lines.len()).find(|k| !between(lines[*k])),
+            _ => Some(i),
+        };
+        let item = |k: usize| if k == i { rest.trim() } else { lines[k] };
+        match at.filter(|k| leads.is_match(item(*k))) {
+            Some(k) => elsewhere.extend(i + 1..=k + 1),
+            None => return (Some(i), elsewhere),
+        }
+    }
+    (None, elsewhere)
+}
+
 /// Git with nothing from outside that could lead it to other files, and nothing downloaded.
 fn plain_git(dir: &Path) -> Command {
     let mut c = git::command(dir);
@@ -2447,15 +2477,19 @@ impl Eyes {
                 [&["--literal-pathspecs"], &how[..], &["-U0", &point.commit, "--", old, name]].concat();
             let lines = changed_lines(&self.ask(&args).ok()?);
             // In Rust the tests are often at the end of the code.
-            let start = match is_test {
-                true => Some(0),
-                false => self.ask(&["show", &format!("{}:{old}", point.commit)]).ok().and_then(|t| {
-                    t.lines().position(|l| l.contains("#[cfg(test)]") || l.trim() == "#[test]")
-                }),
+            let (start, elsewhere) = match is_test {
+                true => (Some(0), vec![]),
+                false => {
+                    let text = self.ask(&["show", &format!("{}:{old}", point.commit)]);
+                    text.map_or((None, vec![]), |t| rust_tests(&t))
+                }
             };
-            let Some(start) = start else { continue };
+            if start.is_none() && elsewhere.is_empty() {
+                continue;
+            }
             same = false;
-            let gone = lines.iter().filter(|l| !l.new && l.at > start).count();
+            let holds = |at: usize| start.is_some_and(|s| at > s) || elsewhere.contains(&at);
+            let gone = lines.iter().filter(|l| !l.new && holds(l.at)).count();
             let marked = lines
                 .iter()
                 .any(|l| l.new && mark.is_match(&l.text) && (is_test || l.text.contains("#[ignore")));
@@ -3293,6 +3327,22 @@ mod tests {
             ("dotnet tests.dll", "dotnet tests.dll"),
         ] {
             assert_eq!(in_turn(line), want);
+        }
+    }
+
+    #[test]
+    fn finds_the_tests_of_a_rust_file() {
+        for (text, want) in [
+            ("fn a() {}\n#[cfg(test)]\nmod tests {\n}\n", (Some(1), vec![])),
+            ("#[cfg(test)]\nmod tests;\nfn a() {}\n", (None, vec![1, 2])),
+            ("#[cfg(test)] mod tests; // there\nfn a() {}\n", (None, vec![1])),
+            ("#[cfg(test)]\n#[path = \"t.rs\"]\npub(crate) mod tests;\nfn a() {}\n", (None, vec![1, 2, 3])),
+            ("#[cfg(test)]\nuse a::b;\nfn a() {}\n#[test]\nfn b() {}\n", (Some(3), vec![1, 2])),
+            ("#[cfg(test)]\nuse a::{\n    b,\n};\n", (Some(0), vec![])),
+            ("#[cfg(test)]\nfn helper() {}\n", (Some(0), vec![])),
+            ("fn a() {}\n", (None, vec![])),
+        ] {
+            assert_eq!(rust_tests(text), want, "{text}");
         }
     }
 

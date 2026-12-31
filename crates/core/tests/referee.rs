@@ -1329,6 +1329,37 @@ fn an_early_stop_is_not_called_fewer_tests() {
     assert_eq!((v.call, v.passed_before, v.notes.len()), (Call::NoGood, Some(true), 0), "{v:?}");
 }
 
+/// `mod tests;` only leads to a file with tests. A change next to it is no change of a test.
+#[test]
+fn a_file_that_only_leads_to_its_tests_is_no_test_file() {
+    let lib = "pub fn two() -> i32 {\n    2\n}\n#[cfg(test)]\nmod tests;\npub fn more() -> i32 {\n    3\n}\n";
+    let tests = "#[test]\nfn is_two() {\n    assert_eq!(super::two(), 2);\n}\n\
+                 #[test]\nfn is_three() {\n    assert_eq!(super::more(), 3);\n}\n";
+    let b = bed(&[
+        ("Cargo.toml", &crate_of("app")),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", lib),
+        ("src/tests.rs", tests),
+    ]);
+    put(&b, "src/lib.rs", &lib.replace("    3\n", "    1 + 2\n"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed, v.tests.len()), (Call::Touchdown, Some(2), 0), "{v:?}");
+    assert!(!counted(&b));
+    // A break in the same place is one.
+    put(&b, "src/lib.rs", &lib.replace("    3\n", "    4\n"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.tests.len()), (Call::NoGood, 0), "{v:?}");
+    assert_eq!(v.failed, ["tests::is_three"], "{v:?}");
+    // Without the line that leads there, no test runs any more. That is said.
+    for gone in ["mod tests;\n", "#[cfg(test)]\nmod tests;\n"] {
+        let left = lib.replace(gone, "").replace("    3\n", "    4\n");
+        put(&b, "src/lib.rs", &left);
+        let v = judge_with(&b, |_| {});
+        assert_eq!((v.call, v.tests.len()), (Call::NoCall, 1), "{v:?}");
+        assert_eq!((v.tests[0].name.as_str(), v.before), ("src/lib.rs", Some((2, 0))), "{v:?}");
+    }
+}
+
 fn crate_of(name: &str) -> String {
     format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
 }
