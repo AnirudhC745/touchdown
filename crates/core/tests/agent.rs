@@ -2635,3 +2635,49 @@ fn work_of_two_windows_does_not_mix() {
         Message::Tool { id: "2".into(), name: "shell".into(), text: "Stopped before it finished.".into() };
     assert_eq!(now[old.len()..], [call("1"), result("1"), call("2"), stopped]);
 }
+
+#[test]
+fn packages_that_the_check_cannot_download_are_not_a_failure() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let plain = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+    let needs = "[dependencies]\nmade-up = { version = \"1\", registry = \"far\" }\n[workspace]\n";
+    let b = Bed::script(
+        &[
+            ("Cargo.toml", plain),
+            (".cargo/config.toml", "[registries.far]\nindex = \"sparse+http://made-up.invalid/\"\n"),
+            ("src/lib.rs", "#[test]\nfn adds() {}\n"),
+        ],
+        vec![edit("Cargo.toml", "[workspace]\n", needs), Reply::text("Added."), Reply::text("Not tested.")],
+    );
+    let mut a = b.agent_with(|o| o.check = Some("cargo test -q".into()));
+    assert_eq!(a.turn("use made-up").unwrap(), Outcome::Finished);
+    assert!(said(&b, "Not tested. Cargo could not get packages such as `made-up`"));
+    assert_eq!(b.chats().len(), 3, "one hint, then it ends");
+    let told = b.chats()[2]["messages"].to_string();
+    assert!(
+        told.contains("a name or version may be wrong") && told.contains("network set to true"),
+        "{told}"
+    );
+}
+
+#[test]
+fn only_commands_without_internet_do_not_try_again() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let say = "echo cargo=$CARGO_NET_RETRY npm=$npm_config_fetch_retries uv=$UV_HTTP_RETRIES.";
+    let b = Bed::script(
+        &[],
+        vec![
+            Reply::call("shell", json!({"command": say})),
+            Reply::call("shell", json!({"command": say, "network": true})),
+            Reply::text(r#"{"allow": true, "reason": "fine"}"#),
+            Reply::text("ok"),
+        ],
+    );
+    b.agent().turn("go").unwrap();
+    let all = b.fake.chats().last().unwrap()["messages"].to_string();
+    assert!(all.contains("cargo=0 npm=0 uv=0.") && all.contains("cargo= npm= uv=."), "{all}");
+}

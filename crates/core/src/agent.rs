@@ -1008,6 +1008,21 @@ impl Agent {
                     self.tools.unchecked.store(true, Ordering::Relaxed);
                     continue;
                 }
+                if let Some(u) = &check.unfetched {
+                    self.notice(format!("Not tested. {} {}", u.why(), u.advice()));
+                    if late {
+                        return Ok(Outcome::Finished);
+                    }
+                    late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` did not start, so nothing is tested. {}\n{}\n\nIf you changed which packages the project uses, a name or version may be wrong: get them in a command with network set to true, and correct what is wrong. If you did not, this says nothing about your change, so change nothing because of it. The check runs again when you are done.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        u.why(),
+                        crate::text::tail(&check.text, 2000),
+                    )));
+                    self.tools.unchecked.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 if check.timed_out {
                     let minutes = self.tools.router.config.read().unwrap().check_minutes;
                     self.notice(format!(

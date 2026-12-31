@@ -381,3 +381,29 @@ fn what_the_sandbox_stops_is_no_old_failure() {
     assert_eq!(calls(&r), [NoCall], "{r:?}");
     assert!(r.rows[0].reason.contains("sandbox or this computer does not allow"), "{r:?}");
 }
+
+#[test]
+fn a_commit_whose_packages_cannot_be_downloaded_broke_nothing() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let plain = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n";
+    let far = "[dependencies]\nmade-up = { version = \"1\", registry = \"far\" }\n";
+    let list = "[registries.far]\nindex = \"sparse+http://made-up.invalid/\"\n";
+    let b = Bed::script(&[], vec![]);
+    commit(
+        &b,
+        "first",
+        &[
+            ("Cargo.toml", plain),
+            (".cargo/config.toml", list),
+            (".gitignore", "target\nCargo.lock\n"),
+            ("src/lib.rs", "#[test]\nfn adds() {}\n"),
+        ],
+    );
+    commit(&b, "needs it", &[("Cargo.toml", &format!("{plain}{far}"))]);
+    commit(&b, "needs it no more", &[("Cargo.toml", plain)]);
+    let r = record_with(&b, 3, |o| o.check = Some("cargo test -q".into()));
+    assert_eq!(calls(&r), [Touchdown, NoCall, Touchdown], "{r:?}");
+    assert!(r.rows[1].reason.contains("Cargo could not get packages such as `made-up`"), "{r:?}");
+}
