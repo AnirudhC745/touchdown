@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Failed tests of test-unit, the Ruby test tool, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Pending tests and omissions count as skipped. Thanks to @jay23606
 - Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
