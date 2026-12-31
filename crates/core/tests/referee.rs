@@ -1241,7 +1241,8 @@ fn an_old_file_that_git_does_not_know_is_no_open_work() {
     commit_at(&b, "Good", -3600);
     put(&b, "new.txt", "x");
     put(&b, "code.txt", "x\n");
-    commit_at(&b, "Broken", 60);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    commit_at(&b, "Broken", 0);
     let v = judge(&b, PY);
     assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(1)), "{v:?}");
     assert_eq!(v.failed, ["test_a.py::two"]);
@@ -2068,8 +2069,9 @@ fn code_that_git_ignores_and_that_did_not_change_since_the_commit_is_no_doubt() 
         let b = with_version(check);
         put(&b, "tests", "adds old\n");
         git(&b.project, &["add", "-A"]);
-        // The file is older than this commit.
-        commit_at(&b, "old", 5);
+        // The file is older than this commit. Git keeps no parts of a second.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        commit_at(&b, "old", 0);
         put(&b, "ok.sh", "# a comment\n");
         let v = judge(&b, check);
         assert_eq!(
@@ -2086,11 +2088,59 @@ fn code_that_git_ignores_and_that_did_not_change_since_the_commit_is_no_doubt() 
     }
 }
 
+/// Another clock was wrong when the commit was made. Then every file looks older than it.
+#[test]
+fn a_commit_from_the_future_shows_nothing_about_the_age_of_a_file() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        put(&b, "readme", "more");
+        git(&b.project, &["add", "-A"]);
+        commit_at(&b, "from tomorrow", 24 * 3600);
+        put(&b, "src/shop/_version.py", "plus = 2\n");
+        put(&b, "ok.sh", "# a comment\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+    }
+}
+
+/// `version` breaks because of the ignored file, so it fails in both copies. Only `adds` is known to be new.
+#[test]
+fn what_an_ignored_file_can_have_broken_is_not_called_old_next_to_a_break() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        let run = b.read("run.py");
+        let run = run.replace("bad = ", "import shop._version as v\nbad = ['version'] * (v.plus != 1) + ");
+        put(&b, "run.py", &run);
+        let code = "from ._version import plus\ndef add(a, b): return a + b\n";
+        put(&b, "src/shop/__init__.py", code);
+        commit(&b, "one more test");
+        put(&b, "src/shop/_version.py", "plus = 2\n");
+        put(&b, "src/shop/__init__.py", &code.replace("a + b", "a - b"));
+        let v = judge(&b, check);
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_shop.py::adds".to_string()][..]), "{v:?}");
+        assert!(v.failed_before.is_empty() && !v.reason.contains("there too"), "{v:?}");
+        let note = "We cannot tell since when these fail, because they may need `src/shop/_version.py`";
+        assert!(v.notes.iter().any(|n| n.contains(note) && n.contains("test_shop.py::version")), "{v:?}");
+    }
+}
+
 #[test]
 fn a_file_that_may_hold_a_secret_stays_out_of_the_copies_and_is_named() {
     needs!("python3");
     let key = format!("plus = 1\nk = 'sk-{}'\n", "a1B2".repeat(8));
-    for (name, text) in [("_secrets", "plus = 1\n"), ("_version", key.as_str())] {
+    for (name, text) in [
+        ("_secrets", "plus = 1\n"),
+        ("mySecrets", "plus = 1\n"),
+        ("dbPassword", "plus = 1\n"),
+        ("_version", key.as_str()),
+        ("_version", "plus = 1\nc = {\"PASSWORD\": \"hunter2\"}\n"),
+        ("_version", "plus = 1\ndb = 'postgres://user:pass@host/db'\n"),
+        ("_version", "plus = 1\nsmtp_pass = \"x1\"\n"),
+    ] {
         let b = with_version(SHOP_CHECKS[0]);
         put(&b, ".gitignore", &format!("{name}.py\n"));
         let code = b.read("src/shop/__init__.py").replace("_version", name);

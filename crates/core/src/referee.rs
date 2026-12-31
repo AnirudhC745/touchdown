@@ -227,6 +227,7 @@ pub fn call(
         now: None,
         then: None,
         unsteady: vec![],
+        newer: None,
     };
     let mut v = game.judge(&mut place, eyes.as_ref().ok())?;
     let ours = o.check.is_none() && !set;
@@ -289,6 +290,9 @@ struct Game {
     then: Option<Checked>,
     /// Tests that looked broken, and then gave another answer for the same code.
     unsteady: Vec<String>,
+    /// A file in both copies that git ignores and that may have changed since the commit. What broke because of it
+    /// fails in both.
+    newer: Option<String>,
 }
 
 /// A suite that is slower than this is repeated less often.
@@ -508,9 +512,22 @@ impl Game {
     }
 
     fn decide(&self, now: &Run, before: Before) -> Verdict {
+        let mut v = self.decide_all(now, before);
+        // The new failures passed there with the same file, so they are sure. The others are not.
+        if let (Call::NoGood, Some(file), false) = (v.call, &self.newer, v.failed_before.is_empty()) {
+            let these = crate::text::some(&std::mem::take(&mut v.failed_before));
+            v.notes.push(format!(
+                "We cannot tell since when these fail, because they may need `{file}`, which is not in git and may have changed: {these}"
+            ));
+        }
+        v
+    }
+
+    fn decide_all(&self, now: &Run, before: Before) -> Verdict {
         let (text, mut all) = (&now.check.text, now.check.failed.clone());
         let what = fails(&all);
         let there = self.point.as_ref().map_or("", |p| &p.words);
+        let sure = self.newer.is_none();
         // Why nobody can blame the code, unless the last commit shows that it did better.
         let missing = outside(text);
         let excuse = if let Some(why) = missing {
@@ -575,8 +592,10 @@ impl Game {
                 let then = if passed { "the check passed" } else { better };
                 let too = match old.len() {
                     0 => String::new(),
-                    1 => " 1 test fails too, as it did there.".into(),
-                    n => format!(" {n} tests fail too, as they did there."),
+                    1 if sure => " 1 test fails too, as it did there.".into(),
+                    n if sure => format!(" {n} tests fail too, as they did there."),
+                    1 => " 1 more test fails.".into(),
+                    n => format!(" {n} more tests fail."),
                 };
                 all.retain(|t| !old.contains(t));
                 Verdict {
@@ -593,7 +612,9 @@ impl Game {
                 if !new.is_empty() {
                     let more = match old.len() {
                         0 => String::new(),
-                        n => format!(" {n} more failed there too."),
+                        n if sure => format!(" {n} more failed there too."),
+                        1 => " 1 more fails.".into(),
+                        n => format!(" {n} more fail."),
                     };
                     let that = if new.len() == 1 { "1 test fails" } else { "tests fail" };
                     let n = if new.len() == 1 { String::new() } else { format!("{} ", new.len()) };
@@ -713,7 +734,10 @@ impl Game {
             let began = Instant::now();
             let run = self.fresh(place, &more, true).and_then(|dir| self.in_copy(place, &dir, &line));
             match run.ok().filter(|r| !r.check.ok && fits(r)) {
-                Some(run) => (state, same, took) = (more, run, began.elapsed()),
+                Some(run) => {
+                    self.newer = more.newer.clone();
+                    (state, same, took) = (more, run, began.elapsed())
+                }
                 None => state.brings_nothing = true,
             }
         }
@@ -978,7 +1002,10 @@ impl Game {
             let run =
                 self.fresh(place, &more, true).and_then(|dir| self.each_step(place, &dir, &script, &steps));
             match run.ok().flatten().filter(|all| fits(all)) {
-                Some(all) => (state, same, took) = (more, all, began.elapsed()),
+                Some(all) => {
+                    self.newer = more.newer.clone();
+                    (state, same, took) = (more, all, began.elapsed())
+                }
                 None => state.brings_nothing = true,
             }
         }
@@ -2596,27 +2623,51 @@ fn not_in_git(path: &str) -> String {
 
 /// Such a file never goes into a copy, and we do not look into it.
 fn may_be_secret(path: &str) -> bool {
+    const PARTS: &[&str] =
+        &["secret", "credential", "password", "passwd", "passphrase", "apikey", "authtoken", "accesstoken"];
     const WORDS: &[&str] = &[
-        "secret",
-        "secrets",
-        "credential",
-        "credentials",
-        "password",
-        "passwords",
-        "passwd",
-        "private",
-        "key",
-        "keys",
-        "apikey",
-        "apikeys",
-        "token",
-        "tokens",
-        "auth",
-        "env",
+        "private", "key", "keys", "auth", "env", "pass", "pwd", "pw", "dsn", "cert", "certs", "login",
+        "token", "tokens",
     ];
-    let words =
-        |s: &str| s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WORDS.contains(&w));
-    is_secret_file(Path::new(path)) || words(path)
+    // `dbPassword` and `DBPassword` are two words.
+    let mut words = String::new();
+    let all: Vec<char> = path.chars().collect();
+    for (i, c) in all.iter().enumerate() {
+        let after_small = i > 0 && (all[i - 1].is_lowercase() || all[i - 1].is_ascii_digit());
+        let before_small = i > 0 && all.get(i + 1).is_some_and(|n| n.is_lowercase());
+        if c.is_uppercase() && (after_small || before_small) {
+            words.push(' ');
+        }
+        words.extend(c.to_lowercase());
+    }
+    let whole: String = path.to_lowercase().chars().filter(char::is_ascii_alphanumeric).collect();
+    is_secret_file(Path::new(path))
+        || PARTS.iter().any(|p| whole.contains(p))
+        || words.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WORDS.contains(&w))
+}
+
+/// Whether a text speaks of secrets at all, or holds something that could be one. It rather says yes: the file
+/// then stays where it is, and the verdict is only less sure.
+fn speaks_of_secrets(text: &str) -> bool {
+    static SIGNS: OnceLock<Regex> = OnceLock::new();
+    static LONG: OnceLock<Regex> = OnceLock::new();
+    let signs = SIGNS.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)secret|credential|passw|passphrase|pwd|(?:api|access|private|signing|encryption|account)[ _-]?key|",
+            r"bearer|connection[ _-]?string|",
+            // `scheme://user:pass@host`, also without a user.
+            r"://[^\s/@]*:[^\s/@]+@|",
+            // `smtp_pass = "x"`, `"token": "x"`, `auth => 'x'`, `pass: str = "x"`
+            r#"(?:pass|token|auth|authorization|dsn|key|login|pin|salt)["'`\]]*\s*(?::[^=\n"'`]*)?(?:=>|:=|=|:)?\s*[a-z]{0,2}["'`][^"'`\s]"#
+        ))
+        .expect("built-in pattern")
+    });
+    let long = LONG.get_or_init(|| Regex::new(r"[A-Za-z0-9+/=_-]{24,}").expect("built-in pattern"));
+    // The number of a commit is no secret, and tools write it next to a version.
+    let commit = |s: &str| s.len() == 40 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
+    let random =
+        |s: &str| s.chars().any(|c| c.is_ascii_digit()) && s.chars().any(|c| c.is_ascii_alphabetic());
+    signs.is_match(text) || long.find_iter(text).any(|m| !commit(m.as_str()) && random(m.as_str()))
 }
 
 /// How the project differs from its last commit.
@@ -2646,8 +2697,10 @@ struct State {
     brings_nothing: bool,
     /// The doubt is about `ignored` alone.
     only_ignored: bool,
-    /// When the commit was made.
-    time: SystemTime,
+    /// The first of the brought files that may have changed since the commit.
+    newer: Option<String>,
+    /// When the commit was made. `None` if its date cannot be true.
+    time: Option<SystemTime>,
 }
 
 impl State {
@@ -2702,6 +2755,8 @@ impl State {
         let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
         let (mut locks, mut lacking, mut only_ignored) = (vec![], vec![], true);
         let time = eyes.time(&commit).ok_or("that commit has no date")?;
+        // Another clock can have been wrong. Then nothing shows what is older than the commit.
+        let time = Some(time).filter(|t| *t <= SystemTime::now());
         for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
             let own = || package_of(root, p).filter(|_| !is_new);
             if let Some(folder) = package(p).or_else(own) {
@@ -2724,9 +2779,9 @@ impl State {
                 return Err("there is another git project inside this one".into());
             } else {
                 match times(&root.join(p), true) {
-                    Some((_, last)) if last < time => kept.push(p.to_string()),
+                    Some((_, last)) if time.is_some_and(|t| last < t) => kept.push(p.to_string()),
                     // Git keeps no parts of a second.
-                    Some((first, _)) if first >= time + Duration::from_secs(1) => {}
+                    Some((first, _)) if time.is_some_and(|t| first >= t + Duration::from_secs(1)) => {}
                     _ => {
                         only_ignored = false;
                         doubt.get_or_insert(format!(
@@ -2760,6 +2815,7 @@ impl State {
             brought: vec![],
             brings_nothing: false,
             only_ignored,
+            newer: None,
             time,
         })
     }
@@ -2780,18 +2836,20 @@ impl State {
             // Read only if its name says nothing of a secret.
             small
                 && !may_be_secret(p)
-                && fs::read_to_string(&path).is_ok_and(|text| secrets.clean(&text) == text)
+                && fs::read_to_string(&path)
+                    .is_ok_and(|text| !speaks_of_secrets(&text) && secrets.clean(&text) == text)
         };
         if code.is_empty() || code.len() > MOST || !code.iter().all(open) {
             return None;
         }
-        let old = |p: &String| times(&root.join(p), true).is_some_and(|t| t.1 < self.time);
+        let old = |p: &String| times(&root.join(p), true).is_some_and(|t| self.time.is_some_and(|c| t.1 < c));
         let left = |p: &&String| !code.contains(p) || !old(p);
         let doubt = match self.only_ignored {
             true => self.ignored.iter().find(left).map(|p| not_in_git(p)),
             false => self.doubt.clone(),
         };
-        Some(State { doubt, brought: code, ..self.clone() })
+        let newer = code.iter().find(|p| !old(p)).cloned();
+        Some(State { doubt, newer, brought: code, ..self.clone() })
     }
 
     /// The reason, with what the copies lack: that is where to look.
@@ -3208,11 +3266,48 @@ mod tests {
 
     #[test]
     fn files_whose_names_speak_of_secrets_stay_where_they_are() {
-        for p in ["src/secrets.py", "local_keys.py", "config/api-token.ts", ".env.ts", "a/credentials.js"] {
+        for p in [
+            "src/secrets.py",
+            "local_keys.py",
+            "config/api-token.ts",
+            ".env.ts",
+            "a/credentials.js",
+            "mySecrets.py",
+            "dbPassword.ts",
+            "DBPassword.ts",
+            "dbpassword.ts",
+            "apiKey.js",
+            "userPass.go",
+            "authToken.ts",
+            "APIKeys.kt",
+            "db2Pwd.py",
+        ] {
             assert!(may_be_secret(p), "{p}");
         }
-        for p in ["src/shop/_version.py", "src/keyboard.ts", "tokenizer.py", "gen/parser.c"] {
+        for p in ["src/shop/_version.py", "src/keyboard.ts", "tokenizer.py", "gen/parser.c", "compass.ts"] {
             assert!(!may_be_secret(p), "{p}");
+        }
+        for text in [
+            r#"{"PASSWORD": "hunter2"}"#,
+            "db = 'postgres://user:pass@host/db'",
+            "url = 'redis://:pass@host'",
+            r#"smtp_pass = "x1""#,
+            "SMTP_PASS: str = 'x1'",
+            "const apiKey = 'x'",
+            "'auth' => 'x'",
+            r#"config["token"] = "x""#,
+            "headers = 'Authorization: Bearer x'",
+            "export const id = 'aB3dE5gH7jK9mN1pQ3sT5vW7'",
+            "password = 1234",
+        ] {
+            assert!(speaks_of_secrets(text), "{text}");
+        }
+        for text in [
+            "__version__ = version = '1.2.dev0+g1a2b3c4'\n__version_tuple__ = (1, 2, 'dev0')\n",
+            "commit = '0123456789abcdef0123456789abcdef01234567'\n",
+            "import { a } from 'https://example.com/a@1'\nexport function monitor() {}\n",
+        ] {
+            assert!(!speaks_of_secrets(text), "{text}");
         }
     }
 

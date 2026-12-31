@@ -155,6 +155,7 @@ pub fn season(
         point: Err(String::new()),
         repeated: true,
         unsteady: vec![],
+        newer: None,
         same_tests: false,
         alone: false,
         no_pytest: false,
