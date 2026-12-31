@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown brain` says "1 file" and no longer "1 files". Thanks to @isMeeet
 - In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet
 - "Review my changes" now counts each file inside a new folder instead of counting the whole folder as 1 file. Thanks to @surya57596
+- `image`, `video`, `speak` and `music` check that the folder given with `-o` exists before you pay for a file that cannot be saved. Thanks to @sahinlokman
 
 ## 0.14.0 - 2026-12-31
 

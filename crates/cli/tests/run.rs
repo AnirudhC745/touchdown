@@ -315,3 +315,21 @@ fn models_rejects_unknown_kind_and_lists_known_ones() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Coding and chat") && text.contains("Images"), "{text}");
 }
+
+#[test]
+fn image_checks_the_output_folder_before_contacting_the_service() {
+    let b = Bed::new("image-output", vec![]);
+    let args = ["image", "a red fox", "-o", "pictures/fox.png"];
+    let out = b.start(&args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("There is no folder pictures. Nothing was made."), "{err}");
+    assert!(b.1.seen.lock().unwrap().is_empty());
+
+    fs::create_dir(b.0.join("app/pictures")).unwrap();
+    for path in ["pictures/fox.png", "fox.png"] {
+        let out = b.start(&["image", "a red fox", "-o", path]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(b.0.join("app").join(path).is_file());
+    }
+}
