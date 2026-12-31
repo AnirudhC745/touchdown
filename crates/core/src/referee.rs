@@ -2773,9 +2773,9 @@ fn leads_back(dir: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     const NO_SHARD: &str = "Showing last frame. Use --error-trace for full trace.\n\nIn src/cart.cr:1:1\n\n 1 | require \"far/deep\"\n     ^\nError: can't find file 'far/deep'\n\nIf you're trying to require a shard:\n- Did you remember to run `shards install`?\n";
 
+    #[cfg(unix)]
     #[test]
     fn only_folders_of_programs_that_ended_are_removed() {
         let temp = std::env::temp_dir().join(format!("td-sweep-{}", std::process::id()));
