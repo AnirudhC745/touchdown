@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - Commands without internet fail at once when Cargo, npm or uv wants to download something. Before, Cargo tried for 11 seconds and npm for more than a minute
