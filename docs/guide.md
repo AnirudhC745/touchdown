@@ -198,7 +198,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 {"type":"result","outcome":"passed","text":"…","error":null,"files":["src/app.py"],"session":"…","model":"…","steps":3,"seconds":9.0,"cost_usd":0.0015,"tokens":{"input":6800,"cached":0,"output":410}}
 ```
 
-`outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+`outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, it ran out of time, or a changed project could not be tested), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
 
 If whoever reads the output goes away, as in `touchdown run "..." | head`, the work stops as with `Ctrl+C`, and `touchdown undo` takes back what was done. To let it work to its end, write the output to a file.
 
@@ -224,9 +224,21 @@ In a Cargo workspace it tests every package. If `Cargo.toml` names `default-memb
 
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
-**Several projects in one repository.** When the top folder is no project itself and holds at least two, such as `backend` and `frontend`, the check of the repository runs as always. In most of these repositories that is pytest from the top, or nothing. After it, each project that the agent changed runs its own check in its own folder. If that fails, the agent has to repair it. At the end you read which projects were tested and which were not. A changed project that has no check, or whose tests cannot start, never counts as passed.
+**Several projects in one repository.** When the top folder is no project itself and holds at least two, such as `backend` and `frontend`, the check of the repository runs as always. In most of these repositories that is pytest from the top, or nothing. After it, each project that the agent changed runs its own check in its own folder. If that fails, the agent has to repair it, and all checks together share the attempts of one request. A project whose tests already failed before the change ends as failing too, as it does in a repository of its own.
 
-Its limits: A project that was not changed does not run, also when it uses one that was. If only a script or another command changed files that git ignores, Touchdown does not know which project they belong to. When pytest runs from the top and only the tests in the folder of a Python project fail, you read "Not sure" and the agent is not sent back, because some tests only work from the top. After `touchdown parallel` only the check of the repository runs. A check that you set replaces all of this. Without a sandbox you are asked about each of these commands. This needs git, and Touchdown looks for projects in the first 20,000 folders only.
+At the end you read which projects were tested, which were not, and which changed files belong to none. If a changed project has no check or its tests cannot start, the work ends as "finished", not as "passed". The same holds when the repository has no check from the top and any project was not tested.
+
+Its limits:
+
+- Touchdown has to recognise at least two projects, by files such as `package.json` or `pyproject.toml`. A folder with Python files and nothing else is not one, so in some repositories with only Python everything stays as it was.
+- A project that was not changed does not run, also when it uses one that was.
+- When pytest runs from the top and only the tests in the folder of a Python project fail, you read "Not sure" and the agent is not sent back, because some tests only work from the top.
+- If only a script or another command changed files that git ignores, Touchdown does not know which project they belong to.
+- After a failure, only edits and commands that clearly write files, such as `mv`, start the check again. A repair by a script does not.
+- It looks at 20,000 folders at most, and tells you when there are more. It needs git.
+- After `touchdown parallel` only the check of the repository runs.
+
+A check that you set replaces all of this. Without a sandbox you are asked once for each of these commands, and again when a command changes. `touchdown trust` shows them all and allows them at once.
 
 **The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, or fail again in the same way, everything still runs, so the whole check always decides.
 

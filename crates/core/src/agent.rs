@@ -164,6 +164,7 @@ pub struct Agent {
     thread: String,
     /// The check failed in this turn.
     failed: bool,
+    count: Count,
     /// What the provider should still have from the last request.
     kept: Option<Kept>,
     /// Why it did not, in this turn.
@@ -172,6 +173,18 @@ pub struct Agent {
     look: Option<Looked>,
     /// The spending limit that the model was told is near.
     limit_near: f64,
+}
+
+/// What is counted over a whole turn, however often the work goes on after a check.
+#[derive(Default)]
+struct Count {
+    steps: usize,
+    /// How often a check failed.
+    rounds: u32,
+    /// The model heard that the check cannot run.
+    late: bool,
+    /// How often a hook asked for more.
+    held: usize,
 }
 
 struct Kept {
@@ -351,7 +364,7 @@ impl Agent {
         let (servers, failed) = mcp::start_all(&servers, &root, &home);
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
-        let own = o.check.is_none() && !brain.dir().join("check").exists();
+        let own = o.check.is_none() && !has_set_check(&brain);
         let check = match o.check {
             Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
             None => check_of(&brain, &root),
@@ -480,6 +493,7 @@ impl Agent {
             max_steps: o.steps,
             thread: random_name(),
             failed: false,
+            count: Count::default(),
             kept: None,
             cache_lost: vec![],
             look: None,
@@ -823,30 +837,31 @@ impl Agent {
         };
         // Only a tool that changes something waits for it. Without one there is nothing to undo, and the
         // save goes on by itself: the first one in a large project takes a while.
-        let mut rounds = 0;
+        self.count = Count::default();
+        let mut failed = false;
         let result = loop {
             let result = self.work(&mut wait_for_save);
+            // Only the agent's own edits set this. What a check or a program wrote is noted after it.
+            let edited = self.tools.projects.lock().unwrap().go;
+            self.note_changed();
             let Ok(whole @ (Outcome::Passed | Outcome::Builds | Outcome::Finished)) = result else {
                 break result;
             };
-            self.note_changed();
-            if rounds > 0 && !self.tools.projects.lock().unwrap().go {
-                // The model left it as it is.
+            if failed && !edited {
                 break Ok(Outcome::Failing);
             }
             match self.check_projects(whole) {
                 Ok(end) => break end,
-                Err(failed) if rounds == self.tools.router.config.read().unwrap().max_fix_rounds => {
-                    self.notice(format!("`{}` still fails after {rounds} attempts.", failed.0));
-                    break Ok(Outcome::Failing);
+                Err((line, text)) => {
+                    if !self.one_more_round(&format!("`{line}`")) {
+                        break Ok(Outcome::Failing);
+                    }
+                    self.push(Message::user(text));
                 }
-                Err(failed) => self.push(Message::user(failed.1)),
             }
-            rounds += 1;
-            self.failed = true;
+            failed = true;
             self.tools.projects.lock().unwrap().go = false;
         };
-        self.note_changed();
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
             match u.finish_since(&b, id, &one_line(input, 60), then) {
@@ -909,7 +924,10 @@ impl Agent {
         let projects = || self.tools.projects.lock().unwrap();
         let go = Some(projects()).is_some_and(|p| p.on && p.go);
         let files = projects().waits.clone();
-        let parts = if go { folders::find(&self.tools.root) } else { vec![] };
+        let (parts, all) = if go { folders::find(&self.tools.root) } else { (vec![], true) };
+        if !all {
+            self.notice(folders::TOO_MANY);
+        }
         if parts.is_empty() {
             return Ok(Ok(whole));
         }
@@ -934,10 +952,10 @@ impl Agent {
                 // Pytest from the top looks at it too, and some tests only run from there.
                 Some(_) if part.python && self.tools.check.is_some() => Err(folders::UNSURE),
                 Some((c, _)) => {
+                    let hint = if c.hint.is_empty() { String::new() } else { format!("\n\n{}", c.hint) };
                     let text = format!(
-                        "(Automatic check, not written by the user.) `{line}` failed:\n{}{}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
+                        "(Automatic check, not written by the user.) `{line}` failed:\n{}{hint}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
                         c.text,
-                        self.about(&c),
                     );
                     return Err((line.clone(), text));
                 }
@@ -947,11 +965,16 @@ impl Agent {
         let mut p = projects();
         p.waits.clear();
         p.words(&parts, whole != Outcome::Finished).into_iter().for_each(|w| self.notice(w));
-        let outside = files.iter().any(|f| folders::owner(&parts, f).is_none());
+        let outside: Vec<String> =
+            files.into_iter().filter(|f| folders::owner(&parts, f).is_none()).collect();
+        if !outside.is_empty() {
+            self.notice(format!("Changed outside of these projects: {}", some(&outside)));
+        }
+        let all = all && outside.is_empty() && p.results.len() == parts.len();
         Ok(Ok(match whole {
             _ if p.results.values().any(|r| *r != folders::PASSED) => Outcome::Finished,
-            // The check of the whole repository had no result, or nothing says that all was tested.
-            Outcome::Finished if self.tools.check.is_some() || p.results.is_empty() || outside => whole,
+            // Without a result for the whole repository, only that of every project says that all was tested.
+            Outcome::Finished if self.tools.check.is_some() || !all => whole,
             _ if p.builds => Outcome::Builds,
             Outcome::Finished => Outcome::Passed,
             _ => whole,
@@ -1006,16 +1029,14 @@ impl Agent {
     fn work(&mut self, wait_for_save: &mut dyn FnMut(&dyn Ui)) -> Result<Outcome, touchdown_models::Error> {
         let invalid = |m: String| touchdown_models::Error::new(ErrorKind::Invalid, m);
         let max_rounds = self.tools.router.config.read().unwrap().max_fix_rounds;
-        let mut rounds = 0;
         let mut last_check = None;
-        let mut late = false;
         let mut repeats: HashMap<String, usize> = HashMap::new();
-        let mut held = 0;
         let mut circles = Circles::default();
         let mut silent = 0;
         let mut looks = 0;
         let mut wordless = 0;
-        for _ in 0..self.max_steps {
+        while self.count.steps < self.max_steps {
+            self.count.steps += 1;
             self.tools.cancel.check()?;
             self.read_inbox();
             self.guard_spending().map_err(invalid)?;
@@ -1061,7 +1082,7 @@ impl Agent {
                         // It passed, and then failed when the model ran it itself.
                         last_check = None;
                     }
-                    if last_check != Some(false) && self.look_again() || self.hook_goes_on(&mut held) {
+                    if last_check != Some(false) && self.look_again() || self.hook_goes_on() {
                         continue;
                     }
                     return Ok(match last_check {
@@ -1071,7 +1092,7 @@ impl Agent {
                     });
                 }
                 // Before the work is called failing, everything must have run.
-                let near = rounds < max_rounds;
+                let near = self.count.rounds < max_rounds;
                 let Some(check) = self.tools.check_from(near) else { return Ok(Outcome::Finished) };
                 self.tools.cancel.check()?;
                 last_check = (!check.unknown()).then_some(check.ok);
@@ -1080,10 +1101,10 @@ impl Agent {
                     self.notice(
                         "The check needs a program that is not installed here, so this is not tested.",
                     );
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` could not run, because a program is missing:\n{}\n\nThis says nothing about your change. If it is one of the project's own packages, install them the usual way. If not, change nothing, do not look for a way around it, and tell the user what is missing and that the work is not tested.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -1095,10 +1116,10 @@ impl Agent {
                 }
                 if check.closed {
                     self.notice(format!("Not tested. {}", crate::cargo::CLOSED));
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` did not start. {} This says nothing about your change, so change nothing because of it. The check runs again when you are done.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -1114,10 +1135,10 @@ impl Agent {
                         u.why(),
                         u.advice()
                     ));
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` did not get to its end. {}\n{}\n\nIf you changed which packages the project uses, a name or version may be wrong: get them in a command with network set to true, and correct what is wrong. If you did not, this says nothing about your change, so change nothing because of it. The check runs again when you are done.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -1132,10 +1153,10 @@ impl Agent {
                     self.notice(format!(
                         "The check did not finish in {minutes} minutes, so this is not tested. Give it more time with `check_minutes` in config.toml, or set a smaller check with `touchdown check`."
                     ));
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` was stopped after {minutes} minutes. That is no failure: the tests may just be slow. The end of its output:\n{}\n\nIf your change can make something run forever, fix that. If not, change nothing, do not run the whole check again, and tell the user that it did not finish.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -1144,23 +1165,13 @@ impl Agent {
                     continue;
                 }
                 if check.ok {
-                    if self.look_again() || self.hook_goes_on(&mut held) {
+                    if self.look_again() || self.hook_goes_on() {
                         continue;
                     }
                     return Ok(self.passed());
                 }
-                rounds += 1;
-                self.failed = true;
-                if rounds > max_rounds {
-                    self.notice(format!("The check still fails after {max_rounds} attempts."));
+                if !self.one_more_round("The check") {
                     return Ok(self.failing());
-                }
-                // The usual model is stuck, so a stronger one takes over.
-                if rounds == 2 && self.choice == "auto" {
-                    self.level = Level::Best;
-                    if let Ok(t) = self.target() {
-                        self.notice(format!("Switching to {} for this one.", short(&t.name())));
-                    }
                 }
                 self.push(Message::user(format!(
                     "(Automatic check, not written by the user.) `{}` failed:\n{}{}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
@@ -1232,6 +1243,25 @@ impl Agent {
         }
         self.notice(format!("Stopped after {} steps. F5 or /continue goes on.", self.max_steps));
         Ok(Outcome::Stopped)
+    }
+
+    /// Counts a failed check. False when the model had its attempts in this turn.
+    fn one_more_round(&mut self, what: &str) -> bool {
+        let max = self.tools.router.config.read().unwrap().max_fix_rounds;
+        self.count.rounds += 1;
+        self.failed = true;
+        if self.count.rounds > max {
+            self.notice(format!("{what} still fails after {max} attempts."));
+            return false;
+        }
+        // The usual model is stuck, so a stronger one takes over.
+        if self.count.rounds == 2 && self.choice == "auto" {
+            self.level = Level::Best;
+            if let Ok(t) = self.target() {
+                self.notice(format!("Switching to {} for this one.", short(&t.name())));
+            }
+        }
+        true
     }
 
     /// What a passing check means in this project.
@@ -1360,15 +1390,15 @@ impl Agent {
     }
 
     /// Lets a Stop hook send the agent back to work, at most three times in one turn.
-    fn hook_goes_on(&mut self, held: &mut usize) -> bool {
-        if *held >= 3 || !self.tools.hooks.has("Stop") {
+    fn hook_goes_on(&mut self) -> bool {
+        if self.count.held >= 3 || !self.tools.hooks.has("Stop") {
             return false;
         }
-        let more = json!({"continuation_active": *held > 0});
+        let more = json!({"continuation_active": self.count.held > 0});
         let said = self.tools.hooks.run("Stop", more, &self.tools.cancel);
         self.tools.hook_failures(said.failed);
         let Some(why) = said.go_on.filter(|_| !self.tools.cancel.is_stopped()) else { return false };
-        *held += 1;
+        self.count.held += 1;
         self.notice(format!("Your hook asks for more: {}", one_line(&why, 200)));
         let text = format!("(From the user's hook, which runs when you finish.) {why}");
         self.push(Message::user(self.tools.redactor.clean(&text)));
@@ -1764,6 +1794,17 @@ pub fn check_of(brain: &Brain, root: &Path) -> Option<String> {
     set.or_else(|| touchdown_brain::check_command(root).or_else(|| touchdown_brain::build_command(root)))
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
+}
+
+/// The user chose the check of this project.
+fn has_set_check(brain: &Brain) -> bool {
+    brain.dir().join("check").exists()
+}
+
+/// The own checks of the projects in a repository that only holds projects. See `docs/guide.md`.
+pub fn own_checks(brain: &Brain, root: &Path) -> Vec<String> {
+    let parts = if has_set_check(brain) { vec![] } else { folders::find(root).0 };
+    parts.into_iter().filter_map(|p| p.line).collect()
 }
 
 /// Answers a question about the work without becoming part of it. Can run while the agent works.

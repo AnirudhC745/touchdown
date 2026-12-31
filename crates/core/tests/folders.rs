@@ -106,6 +106,12 @@ fn ran(b: &Bed) -> Vec<(String, bool)> {
     events.iter().filter_map(one).collect()
 }
 
+fn notices(b: &Bed, start: &str) -> Vec<String> {
+    let events = b.ui.events.lock().unwrap();
+    let all = events.iter().filter_map(|e| if let Event::Notice(n) = e { Some(n) } else { None });
+    all.filter(|n| n.starts_with(start)).cloned().collect()
+}
+
 /// What the user reads about the projects.
 fn said(b: &Bed) -> Vec<String> {
     let events = b.ui.events.lock().unwrap();
@@ -162,16 +168,111 @@ fn a_changed_project_runs_its_own_check_after_that() {
     assert_eq!((ran(&b), b.fake.chats().len()), (want(&[(FRONT, false)]), 3));
 
     // Nothing at the top can be checked, so today nothing runs.
-    let b = bed(MADE, vec![calls(&[edit("api/a.js", "a", "b")])]);
+    let b = bed(MADE, vec![calls(&[edit("api/a.js", "a", "b"), edit("frontend/a.js", "a", "b")])]);
     assert_eq!(b.agent().turn("go").unwrap(), Outcome::Passed);
     assert_eq!(
         (ran(&b), said(&b)),
-        (want(&[(API, true)]), vec!["Check passed: api. Not tested: frontend".into()])
+        (want(&[(API, true), (FRONT, true)]), vec!["Check passed: api, frontend".into()])
     );
-    // A file of no project was changed too, and nothing looked at that.
-    let files = [MADE, &[("shared/a.js", "a\n")]].concat();
-    let b = bed(&files, vec![calls(&[edit("api/a.js", "a", "b"), edit("shared/a.js", "a", "b")])]);
+    // Nothing looked at the other project.
+    let b = bed(MADE, vec![calls(&[edit("api/a.js", "a", "b")])]);
     assert_eq!((b.agent().turn("go").unwrap(), ran(&b)), (Outcome::Finished, want(&[(API, true)])));
+    assert_eq!(said(&b), ["Check passed: api. Not tested: frontend"]);
+}
+
+#[test]
+fn a_changed_file_of_no_project_is_named() {
+    needs!("make");
+    let files = [MADE, &[("shared/a.js", "a\n")]].concat();
+    let all = ["api/a.js", "frontend/a.js", "shared/a.js"].map(|f| edit(f, "a", "b"));
+    let b = bed(&files, vec![calls(&all)]);
+    assert_eq!(b.agent().turn("go").unwrap(), Outcome::Finished);
+    assert_eq!(ran(&b), want(&[(API, true), (FRONT, true)]));
+    assert_eq!(notices(&b, "Changed outside"), ["Changed outside of these projects: shared/a.js"]);
+}
+
+/// What the start screen offers, and how long the whole check took, is about that check only.
+#[test]
+fn an_own_check_leaves_nothing_behind_for_the_other_one() {
+    needs!("python3");
+    needs!("make");
+    let b = bed(FILES, vec![calls(&[edit("frontend/a.js", "a", "bad")])]);
+    let mut a = b.agent();
+    let brain = a.tools.brain.lock().unwrap().dir().to_path_buf();
+    assert_eq!(a.turn("go").unwrap(), Outcome::Failing);
+    let events = b.ui.events.lock().unwrap();
+    let told: Vec<_> =
+        events.iter().filter_map(|e| if let Event::Checked(c) = e { Some(c) } else { None }).collect();
+    assert_eq!(told.len(), 1, "only the check of the whole repository");
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(brain.join("last_check.json")).unwrap()).unwrap();
+    assert_eq!((kept["ok"].as_bool(), kept["seconds"].as_f64()), (Some(true), Some(told[0].seconds)));
+    drop(events);
+    // Where only own checks ran, there is nothing to offer.
+    let b = bed(MADE, vec![calls(&[edit("api/a.js", "a", "bad")])]);
+    let mut a = b.agent();
+    let brain = a.tools.brain.lock().unwrap().dir().to_path_buf();
+    assert_eq!(a.turn("go").unwrap(), Outcome::Failing);
+    assert!(!brain.join("last_check.json").exists());
+}
+
+/// How often the model heard of a failure, and how often it was asked.
+fn asked(b: &Bed) -> (usize, usize) {
+    let chats = b.fake.chats();
+    let last = chats.last().unwrap()["messages"].to_string();
+    (last.matches("(Automatic check, not written by the user.)").count(), chats.len())
+}
+
+#[test]
+fn all_checks_share_the_attempts_and_the_steps_of_a_turn() {
+    needs!("python3");
+    needs!("make");
+    // The first failure is one of the whole repository, and all others are of the frontend.
+    let mut n = 0;
+    let script = move |_: &serde_json::Value| {
+        n += 1;
+        match n {
+            1 => calls(&[edit("backend/app.py", "x = 1", "x = 2"), edit("frontend/a.js", "a", "bad 3")]),
+            3 => calls(&[edit("backend/app.py", "x = 2", "x = 1")]),
+            n if n % 2 == 1 => {
+                calls(&[edit("frontend/a.js", &format!("bad {}", n - 2), &format!("bad {n}"))])
+            }
+            _ => Reply::text("done"),
+        }
+    };
+    let start = |steps: Option<usize>| {
+        let b = Bed::new(FILES, script);
+        git(&b.project, &["add", "-A"]);
+        git(&b.project, &["commit", "-qm", "start"]);
+        let end = b.agent_with(|o| o.steps = steps.unwrap_or(o.steps)).turn("go").unwrap();
+        (b, end)
+    };
+    let most = touchdown_core::Config::default().max_fix_rounds as usize;
+    let (b, end) = start(None);
+    assert_eq!((end, asked(&b)), (Outcome::Failing, (most, 2 * most + 2)), "{:?}", ran(&b));
+    let (b, end) = start(Some(5));
+    assert_eq!((end, asked(&b).1), (Outcome::Stopped, 5), "{:?}", ran(&b));
+}
+
+#[test]
+fn a_log_that_the_check_writes_is_no_edit_of_the_agent() {
+    needs!("make");
+    let logs = "test:\n\t@echo run >> run.log\n\t@! grep -q bad a.js\n";
+    let files = [&MADE[..2], &[("frontend/Makefile", logs), ("frontend/a.js", "a\n")]].concat();
+    let b = bed(&files, vec![calls(&[edit("frontend/a.js", "a", "bad")])]);
+    assert_eq!(b.agent().turn("go").unwrap(), Outcome::Failing);
+    assert_eq!((ran(&b), asked(&b)), (want(&[(FRONT, false)]), (1, 3)));
+}
+
+#[test]
+fn too_many_folders_are_named() {
+    needs!("make");
+    let b = bed(MADE, vec![calls(&[edit("api/a.js", "a", "b"), edit("frontend/a.js", "a", "b")])]);
+    let other = b.project.join("data");
+    (0..20_000).for_each(|i| fs::create_dir_all(other.join(i.to_string())).unwrap());
+    assert_eq!(b.agent().turn("go").unwrap(), Outcome::Finished);
+    assert_eq!(ran(&b), want(&[(API, true), (FRONT, true)]));
+    assert_eq!(notices(&b, "This repository has more than 20,000 folders").len(), 1);
 }
 
 /// Point 3.
@@ -220,7 +321,7 @@ fn a_change_that_nobody_can_name_does_what_it_did_before() {
     // The edit tools know what they wrote.
     let write = ("write_file".to_string(), json!({"path": "api/settings.py", "content": "a\n"}));
     let b = bed(MADE, vec![calls(&[write])]);
-    assert_eq!((b.agent().turn("go").unwrap(), ran(&b)), (Outcome::Passed, want(&[(API, true)])));
+    assert_eq!((b.agent().turn("go").unwrap(), ran(&b)), (Outcome::Finished, want(&[(API, true)])));
     // A question changes nothing.
     let b = bed(MADE, vec![calls(&[sh("ls")])]);
     assert_eq!((b.agent().turn("go").unwrap(), ran(&b), said(&b)), (Outcome::Finished, vec![], vec![]));
@@ -263,8 +364,43 @@ fn a_new_request_does_not_forget_what_was_not_checked() {
     assert_eq!(a.turn("now the api").unwrap(), Outcome::Passed);
     assert_eq!(ran(&b), want(&[(API, true), (FRONT, false), (API, true), (FRONT, true)]));
     // Both passed, so only what is new is checked.
-    assert_eq!(a.turn("again the api").unwrap(), Outcome::Passed);
+    assert_eq!(a.turn("again the api").unwrap(), Outcome::Finished);
     assert_eq!(ran(&b)[4..], want(&[(API, true)])[..]);
+}
+
+/// A script changed the file, so only a look at the files themselves shows it.
+#[test]
+fn changes_of_a_script_wait_after_a_stop_and_after_a_failure() {
+    needs!("make");
+    let files = [MADE, &[("change.sh", "echo bad > frontend/a.js\n")]].concat();
+    for stopped in [true, false] {
+        let cancel = touchdown_models::Cancel::default();
+        let (stop, mut n) = (cancel.clone(), 0);
+        let b = bed(&files, vec![]);
+        let fake = touchdown_models::fake::Fake::with(move |_| {
+            n += 1;
+            if n == 2 && stopped {
+                stop.stop();
+            }
+            match n {
+                1 => calls(&[sh("sh change.sh")]),
+                4 => calls(&[edit("api/a.js", "a", "b")]),
+                _ => Reply::text("done"),
+            }
+        });
+        let router = touchdown_core::Router::for_test(b.home.clone(), Default::default(), fake.provider());
+        let options = touchdown_core::Options::new(&b.project);
+        let mut a = touchdown_core::Agent::new(router.into(), b.ui.clone(), cancel.clone(), options).unwrap();
+        let end = if stopped { Outcome::Stopped } else { Outcome::Failing };
+        assert_eq!(a.turn("go").unwrap(), end);
+        cancel.reset();
+        if stopped {
+            assert_eq!(a.turn("why?").unwrap(), Outcome::Finished);
+        }
+        let before = ran(&b).len();
+        assert_eq!(a.turn("now the api").unwrap(), Outcome::Failing, "{:?}", ran(&b));
+        assert_eq!(ran(&b)[before..], want(&[(API, true), (FRONT, false)])[..]);
+    }
 }
 
 /// Point 8.
@@ -279,6 +415,49 @@ fn the_question_is_the_line_and_a_set_check_wins() {
     let lines: Vec<String> = b.ui.asked.lock().unwrap().iter().map(|q| q.detail.clone()).collect();
     assert_eq!((lines, ran(&b)), (vec![API.to_string(), FRONT.to_string()], want(&[(API, true)])));
     assert_eq!(said(&b), ["Check passed: api. Not tested: frontend (changed, not allowed to run)"]);
+
+    // A yes counts from now on, for exactly this line. A no counts until Touchdown closes.
+    let next = |text: &str, files: &[(&str, &str)]| {
+        let write = |p: &str| ("write_file".to_string(), json!({"path": p, "content": text}));
+        let read = |p: &str| ("read_file".to_string(), json!({"path": p}));
+        let mut answers = vec![
+            Reply::text("done"),
+            calls(&[write("api/a.js"), write("frontend/a.js")]),
+            calls(&[read("api/a.js"), read("frontend/a.js")]),
+        ];
+        let fake = touchdown_models::fake::Fake::with(move |_| answers.pop().unwrap_or(Reply::text("done")));
+        for (p, text) in files {
+            fs::write(b.project.join(p), text).unwrap();
+        }
+        b.ui.asked.lock().unwrap().clear();
+        b.ui.events.lock().unwrap().clear();
+        let router = touchdown_core::Router::for_test(b.home.clone(), Default::default(), fake.provider());
+        let mut options = touchdown_core::Options::new(&b.project);
+        options.sandbox = false;
+        let mut a =
+            touchdown_core::Agent::new(router.into(), b.ui.clone(), Default::default(), options).unwrap();
+        let end = a.turn("go").unwrap();
+        let lines: Vec<String> = b.ui.asked.lock().unwrap().iter().map(|q| q.detail.clone()).collect();
+        (end, lines, ran(&b))
+    };
+    // Nobody answers, as in a script.
+    assert_eq!(next("c\n", &[]), (Outcome::Finished, vec![FRONT.into()], want(&[(API, true)])));
+    assert_eq!(said(&b), ["Check passed: api. Not tested: frontend (changed, not allowed to run)"]);
+    // The same folder with another command is a new question.
+    let npm = [("api/package.json", r#"{"scripts":{"test":"true"}}"#)];
+    let (_, lines, _) = next("d\n", &npm);
+    assert_eq!(lines, ["cd api && npm test", FRONT]);
+    // What `touchdown trust` does, and `touchdown untrust`.
+    let brain = touchdown_brain::Brain::open(&b.project, &b.home.0).unwrap();
+    let trust = touchdown_core::trust::Trust(&b.home);
+    for line in touchdown_core::agent::own_checks(&brain, &b.project) {
+        let print = touchdown_core::trust::fingerprint_text(&line);
+        trust.set(&touchdown_core::trust::open_own_check(&b.project, &line), Some(&print)).unwrap();
+    }
+    drop(brain);
+    assert_eq!(next("e\n", &[]).1, Vec::<String>::new());
+    trust.forget_checks(&b.project).unwrap();
+    assert_eq!(next("f\n", &[]).1, ["cd api && npm test", FRONT]);
 
     let change = || vec![calls(&[edit("api/a.js", "a", "bad")])];
     let b = bed(MADE, change());
@@ -298,7 +477,8 @@ fn folders_with_unusual_names() {
     for n in ["-P", "-L", "--", "-", "my back", "it's"] {
         let (make, file) = (format!("{n}/Makefile"), format!("{n}/a.js"));
         let files = [MADE, &[(&*make, MAKE), (&*file, "a\n")]].concat();
-        for (new, end) in [("bad", Outcome::Failing), ("b", Outcome::Passed)] {
+        // The others were not tested.
+        for (new, end) in [("bad", Outcome::Failing), ("b", Outcome::Finished)] {
             let b = bed(&files, vec![calls(&[edit(&file, "a", new)])]);
             assert_eq!(b.agent().turn("go").unwrap(), end, "{n}: {:?}", ran(&b));
         }

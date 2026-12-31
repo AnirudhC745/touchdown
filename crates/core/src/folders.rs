@@ -11,6 +11,7 @@ use touchdown_brain::{build_command, check_command, has_jvm_tests, is_foreign, i
 
 /// How many folders are looked at for projects.
 const MOST: usize = 20_000;
+pub(crate) const TOO_MANY: &str = "This repository has more than 20,000 folders. Projects after that were not looked for, so they are not tested.";
 pub(crate) const PASSED: &str = "passed";
 pub(crate) const UNSURE: &str = "unsure";
 
@@ -83,12 +84,12 @@ impl Projects {
     }
 }
 
-/// The projects in here. None if the top is a project itself, or if there are not at least two. What is inside
-/// of a project with tests belongs to it.
-pub(crate) fn find(root: &Path) -> Vec<Part> {
+/// The projects in here, and whether every folder was looked at. None if the top is a project itself, or if there
+/// are not at least two. What is inside of a project with tests belongs to it.
+pub(crate) fn find(root: &Path) -> (Vec<Part>, bool) {
     let mut parts: Vec<Part> = vec![];
     if !root.join(".git").exists() || !touchdown_brain::is_only_a_folder(root) {
-        return parts;
+        return (parts, true);
     }
     let mut queue = VecDeque::from([(root.to_path_buf(), Rc::new(vec![]))]);
     // Each folder is read only once, because there can be thousands.
@@ -121,13 +122,15 @@ pub(crate) fn find(root: &Path) -> Vec<Part> {
             let rule = rules.iter().rev().map(|r| r.matched(d, true)).find(|m| !m.is_none());
             !rule.is_some_and(|m| m.is_ignore())
         });
+        // So that it is always the same folders when there are too many.
+        inner.sort();
         queue.extend(inner.into_iter().map(|d| (d, rules.clone())));
     }
     parts.sort_by(|a, b| a.name.cmp(&b.name));
     // One project in Python can keep its code and its tests in two folders.
     let checks = parts.iter().filter(|p| p.line.is_some()).count();
     let several = parts.len() > 1 && (checks > 1 || checks == 1 && parts.iter().any(|p| !p.python));
-    if several { parts } else { vec![] }
+    (if several { parts } else { vec![] }, queue.is_empty())
 }
 
 impl Part {

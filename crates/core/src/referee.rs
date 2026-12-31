@@ -16,7 +16,7 @@ use crate::tools::{Setup, Tools};
 use crate::ui::{Event, Ui};
 use crate::{Options, Result, Router, git, shell};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -364,7 +364,7 @@ impl Game {
         tools.apart = root != self.root;
         tools.for_ref = true;
         if self.allowed {
-            tools.open_check = Some(true).into();
+            tools.open_check = HashMap::from([(String::new(), true)]).into();
         }
         let Some(check) = tools.run_check() else { return Ok(None) };
         let counts = tools.last_check.lock().unwrap().clone().unwrap_or_default();

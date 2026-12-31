@@ -4,7 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
-- In a repository that only holds projects, such as `backend` and `frontend`, each project that the agent changed now also runs its own check, after the check that ran before. The end names the projects that were tested and those that were not, and a changed project without a result no longer counts as passed. Before, a broken frontend could end with "Check passed". Nothing changes for other repositories. See [The check](docs/guide.md#the-check)
+- In a repository that only holds projects, such as `backend` and `frontend`, each project that the agent changed now also runs its own check, after the check that ran before. The end names the projects that were tested and those that were not. Before, a broken frontend could end with "Check passed". A frontend whose tests already failed before the change now ends as failing too, as in a repository with only that frontend. Without a sandbox, each of these commands is a question of its own, and `touchdown trust` covers them. Nothing changes for other repositories, nor where only one project is recognised. See [The check](docs/guide.md#the-check)
 - `touchdown ref` and the agent understand a check like `cd 'my folder' && python3 -m pytest`: when pytest is missing, that is no failure
 
 ## 0.15.0 - 2026-12-31
