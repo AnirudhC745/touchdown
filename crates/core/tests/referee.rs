@@ -1352,8 +1352,15 @@ fn a_file_that_only_leads_to_its_tests_is_no_test_file() {
     assert_eq!((v.call, v.tests.len()), (Call::NoGood, 0), "{v:?}");
     assert_eq!(v.failed, ["tests::is_three"], "{v:?}");
     // Without the line that leads there, no test runs any more. That is said.
-    for gone in ["mod tests;\n", "#[cfg(test)]\nmod tests;\n"] {
-        let left = lib.replace(gone, "").replace("    3\n", "    4\n");
+    let both = "#[cfg(test)]\nmod tests;\n";
+    for (lines, left) in [
+        ("mod tests;\n", String::new()),
+        (both, String::new()),
+        (both, format!("#[cfg(any())]\n{both}")),
+        (both, "#[cfg(test)]\n#[cfg(any())]\n#[path = \"none.rs\"]\nmod tests;\n".into()),
+        (both, format!("/*\n{both}*/\n")),
+    ] {
+        let left = lib.replace(lines, &left).replace("    3\n", "    4\n");
         put(&b, "src/lib.rs", &left);
         let v = judge_with(&b, |_| {});
         assert_eq!((v.call, v.tests.len()), (Call::NoCall, 1), "{v:?}");

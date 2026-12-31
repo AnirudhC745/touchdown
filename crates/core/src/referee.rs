@@ -2322,6 +2322,33 @@ fn rust_tests(text: &str) -> (Option<usize>, Vec<usize>) {
     (None, elsewhere)
 }
 
+/// Whether the lines that lead to tests in another file surely still do: they and the lines around them are the
+/// same, and no changed line can switch off something further away, as a comment or another `#[cfg]` does.
+fn still_leads(old: &str, new: &str, changed: &[Line]) -> bool {
+    static FAR: OnceLock<Regex> = OnceLock::new();
+    let far = FAR.get_or_init(|| {
+        Regex::new(r##"/\*|\*/|#!?\s*\[|\bcfg|\bmod\b|\bmacro|!\s*[{(\[]|\br#*"|\\$"##)
+            .expect("built-in pattern")
+    });
+    // A text of several lines can begin or end here.
+    let open = |l: &str| l.matches('"').count() % 2 == 1;
+    if changed.iter().any(|l| far.is_match(&l.text) || open(&l.text)) {
+        return false;
+    }
+    let around = |text: &str| {
+        let lines: Vec<(usize, String)> =
+            (1..).zip(text.lines().map(|l| l.trim().to_string())).filter(|(_, l)| !l.is_empty()).collect();
+        let leads = rust_tests(text).1;
+        let near = |i: usize| {
+            let from = i.saturating_sub(1);
+            lines[from..lines.len().min(i + 2)].iter().any(|(at, _)| leads.contains(at))
+        };
+        let near: Vec<String> = (0..lines.len()).filter(|i| near(*i)).map(|i| lines[i].1.clone()).collect();
+        near
+    };
+    around(old) == around(new)
+}
+
 /// Git with nothing from outside that could lead it to other files, and nothing downloaded.
 fn plain_git(dir: &Path) -> Command {
     let mut c = git::command(dir);
@@ -2451,19 +2478,23 @@ impl Eyes {
                 [&["--literal-pathspecs"], &how[..], &["-U0", &point.commit, "--", old, name]].concat();
             let lines = changed_lines(&self.ask(&args).ok()?);
             // In Rust the tests are often at the end of the code.
-            let (start, elsewhere) = match is_test {
-                true => (Some(0), vec![]),
+            let (start, elsewhere, led) = match is_test {
+                true => (Some(0), vec![], true),
                 false => {
-                    let text = self.ask(&["show", &format!("{}:{old}", point.commit)]);
-                    text.map_or((None, vec![]), |t| rust_tests(&t))
+                    let text = self.ask(&["show", &format!("{}:{old}", point.commit)]).unwrap_or_default();
+                    let (start, elsewhere) = rust_tests(&text);
+                    let now = fs::read_to_string(self.root.join(name)).unwrap_or_default();
+                    let led = elsewhere.is_empty() || still_leads(&text, &now, &lines);
+                    (start, elsewhere, led)
                 }
             };
             if start.is_none() && elsewhere.is_empty() {
                 continue;
             }
             same = false;
-            let holds = |at: usize| start.is_some_and(|s| at > s) || elsewhere.contains(&at);
-            let gone = lines.iter().filter(|l| !l.new && holds(l.at)).count();
+            let mut gone = lines.iter().filter(|l| !l.new && start.is_some_and(|s| l.at > s)).count();
+            // The tests in the other file may no longer run.
+            gone += usize::from(!led);
             let marked = lines
                 .iter()
                 .any(|l| l.new && mark.is_match(&l.text) && (is_test || l.text.contains("#[ignore")));
@@ -2548,6 +2579,7 @@ fn list(text: &str) -> impl Iterator<Item = &str> {
 /// When each file was written, and whether git does not know it.
 type Open = BTreeMap<String, (Option<SystemTime>, bool)>;
 
+#[derive(Clone)]
 struct Line {
     new: bool,
     /// Its number, from 1, in the file that it is from.
@@ -3355,6 +3387,44 @@ mod tests {
             ("fn a() {}\n", (None, vec![])),
         ] {
             assert_eq!(rust_tests(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn knows_whether_a_file_still_leads_to_its_tests() {
+        let old = "use a::b;\n\nfn a() {\n    1\n}\n\n#[cfg(test)]\nmod tests;\n\nfn c() {\n    2\n}\n";
+        let leads = |from: &str, to: &str| {
+            let new = old.replacen(from, to, 1);
+            assert_ne!(old, new);
+            // Without git, every line that is only in one of them.
+            let only = |a: &str, b: &str, new: bool| {
+                let other: Vec<&str> = b.lines().collect();
+                let lines = a.lines().filter(|l| !other.contains(l));
+                lines.map(|l| Line { new, at: 1, text: l.into() }).collect::<Vec<_>>()
+            };
+            let changed = [only(old, &new, false), only(&new, old, true)].concat();
+            still_leads(old, &new, &changed)
+        };
+        assert!(
+            leads("    1", "    3")
+                && leads("    2", "    4\n    // more")
+                && leads("use a::b;", "use a::c;")
+        );
+        for (from, to) in [
+            ("#[cfg(test)]", "#[cfg(any())]\n#[cfg(test)]"),
+            ("#[cfg(test)]", "#[cfg(any())]\n\n#[cfg(test)]"),
+            ("mod tests;", "#[path = \"none.rs\"]\nmod tests;"),
+            ("#[cfg(test)]\nmod tests;", "/*\n#[cfg(test)]\nmod tests;\n*/"),
+            ("#[cfg(test)]\nmod tests;", "// #[cfg(test)]\n// mod tests;"),
+            ("use a::b;", "#![cfg(any())]\nuse a::b;"),
+            ("    1", "    /*"),
+            ("use a::b;", "const A: &str = \""),
+            ("use a::b;", "macro_rules! none { ($($t:tt)*) => {} }\nnone! {"),
+            ("mod tests;", "mod others;"),
+            ("mod tests;\n", ""),
+            ("\nfn c()", "}\nfn c()"),
+        ] {
+            assert!(!leads(from, to), "{to}");
         }
     }
 
