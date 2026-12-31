@@ -84,6 +84,21 @@ fn slow() -> Answer {
 }
 
 #[test]
+fn skills_lists_by_default_and_rejects_unknown_commands() {
+    let bed = Bed::new("skills-command", vec![]);
+    let bare = bed.start(&["skills"]).output().unwrap();
+    let list = bed.start(&["skills", "list"]).output().unwrap();
+    assert!(bare.status.success() && list.status.success());
+    assert!(String::from_utf8_lossy(&bare.stdout).contains("Yours"));
+    assert_eq!(bare.stdout, list.stdout);
+
+    let typo = bed.start(&["skills", "ad", "owner/repo"]).output().unwrap();
+    assert_eq!(typo.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&typo.stderr)
+        .contains("`ad` is not a command for skills: list, add or remove."));
+}
+
+#[test]
 fn asked_to_end_it_cleans_up() {
     if no_sandbox() {
         return;
