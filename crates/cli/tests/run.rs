@@ -492,3 +492,17 @@ fn parallel_agents_run_the_check_that_you_set() {
     let (good, s) = go("parallel-found", None, &[]);
     assert!(good && s.contains("Check make test"), "{s}");
 }
+
+/// As with `touchdown doctor | head -4`, but whoever reads is gone before the first line.
+#[test]
+fn it_ends_quietly_when_nobody_reads_on() {
+    let b = Bed::new("closed", vec![]);
+    for args in [&["doctor"][..], &["config"], &["skills"], &["check"], &["brain"], &["stats"], &["help"]] {
+        let code = b.start(args).output().unwrap().status.code();
+        let mut c = b.start(args).spawn().unwrap();
+        drop(c.stdout.take());
+        let o = c.wait_with_output().unwrap();
+        let s = String::from_utf8_lossy(&o.stderr);
+        assert!(s.is_empty() && o.status.code() == code, "{args:?} {:?} {code:?}: {s}", o.status);
+    }
+}

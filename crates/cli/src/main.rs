@@ -1,5 +1,15 @@
 //! The `touchdown` command.
 
+/// As in the standard library, but whoever reads may stop early, as in `touchdown doctor | head -4`. The work
+/// then goes on to its end without a word, so that temporary folders go away and the exit code stays right.
+macro_rules! print {
+    ($($t:tt)*) => { $crate::put(format_args!($($t)*)) };
+}
+macro_rules! println {
+    () => { $crate::put(format_args!("\n")) };
+    ($($t:tt)*) => { $crate::put(format_args!("{}\n", format_args!($($t)*))) };
+}
+
 mod acp;
 mod args;
 mod json;
@@ -174,6 +184,14 @@ const COMMANDS: &[&str] = &[
 ];
 
 type Res = Result<ExitCode, String>;
+
+fn put(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::stdout().write_fmt(text)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("could not write to the terminal or file: {e}");
+    }
+}
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
