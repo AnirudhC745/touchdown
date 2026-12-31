@@ -382,6 +382,8 @@ Touchdown creates `.brain/` in your project. Git ignores it.
 | `check` | The check command, if you set one |
 | `rules.toml` | Your rules for this project, if you write any |
 
+In shell scripts (`.sh`, `.bash`, `.zsh`), the code map finds functions written as `deploy()`, `function deploy()` or `function deploy {`. The opening brace can also be on the next line.
+
 In Haskell files (`.hs`), the code map finds `data`, `newtype`, `type` and `class` declarations. It finds functions by their type signatures at the start of a line, such as `total :: Cart -> Total`.
 
 `touchdown brain` shows what models are told. `touchdown brain forget` deletes it all. Secrets are never written there.
