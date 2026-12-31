@@ -427,6 +427,16 @@ impl Season<'_> {
         list(&files).any(is)
             || self.eyes.ask(&["cat-file", "-e", &format!("{commit}:{test}")]).is_ok()
             || self.eyes.ask(&["grep", "-q", "-I", "-F", "-e", title, commit, "--"]).is_ok()
+            || self.in_crystal(commit, test)
+    }
+
+    /// Crystal joins the names of the groups and the test, so that no file has the whole name.
+    fn in_crystal(&self, commit: &str, test: &str) -> bool {
+        let word = test.split(' ').next_back().unwrap_or(test);
+        let args = ["grep", "-l", "-z", "-I", "-F", "-e", word, commit, "--", "*_spec.cr"];
+        let files = self.eyes.ask(&args).unwrap_or_default();
+        // Each is `<commit>:<file>`.
+        list(&files).any(|f| self.eyes.ask(&["show", f]).is_ok_and(|t| specs(&t).iter().any(|n| n == test)))
     }
 
     /// Why a run says nothing at all.
@@ -1142,6 +1152,24 @@ fn touched(diff: &str) -> Vec<usize> {
         }
     }
     out
+}
+
+/// The full names of the tests in a file of Crystal specs, by how far in each line is.
+fn specs(text: &str) -> Vec<String> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let line = r#"^( *)(describe|context|it)[ (]+(?:"([^"]*)"|([\w:]+))"#;
+    let line = LINE.get_or_init(|| Regex::new(line).expect("built-in pattern"));
+    let (mut groups, mut names) = (Vec::<(usize, &str)>::new(), vec![]);
+    for c in text.lines().filter_map(|l| line.captures(l)) {
+        let deep = c[1].len();
+        let name = c.get(3).or(c.get(4)).map_or("", |m| m.as_str());
+        groups.retain(|g| g.0 < deep);
+        groups.push((deep, name));
+        if &c[2] == "it" {
+            names.push(groups.iter().map(|g| g.1).collect::<Vec<_>>().join(" "));
+        }
+    }
+    names
 }
 
 /// What the source calls this test: the last part of its name.
