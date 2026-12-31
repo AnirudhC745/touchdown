@@ -61,6 +61,8 @@ pub enum Event {
     Member(usize, Box<Event>),
     /// One of them ended: whether it went well, and a few words about it.
     MemberEnd(usize, bool, String),
+    /// Work of helpers that was not put into the project is on this branch.
+    Kept(String),
     /// The work of helpers changed this file of the project.
     Changed(std::sync::Arc<Change>),
 }

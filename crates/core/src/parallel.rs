@@ -683,6 +683,9 @@ pub fn crew(c: Crew) -> Result<Report> {
         end: &|i, p| {
             let (ok, text) = p.words();
             c.ui.event(Event::MemberEnd(i, ok, text));
+            if let Some(b) = &p.left_on {
+                c.ui.event(Event::Kept(b.clone()));
+            }
         },
     };
     let (mut report, commit, total) = work.run(&mut place, &start)?;
@@ -717,7 +720,9 @@ pub fn crew(c: Crew) -> Result<Report> {
         }
         return Ok(report);
     };
-    report.branch = Some(place.keep("", &commit)?);
+    let branch = place.keep("", &commit)?;
+    c.ui.event(Event::Kept(branch.clone()));
+    report.branch = Some(branch);
     Ok(report)
 }
 
