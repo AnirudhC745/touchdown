@@ -32,7 +32,8 @@ impl Runs {
 
 pub(super) fn read(text: &str) -> Vec<Runs> {
     let lines: Vec<&str> = text.lines().collect();
-    let tools = [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit];
+    let tools =
+        [mocha, maven, gradle, minitest, xctest, swift_testing, ava, dotnet, exunit, rspec, phpunit, ctest];
     tools.iter().filter_map(|t| t(&lines)).collect()
 }
 
@@ -55,7 +56,7 @@ pub(super) fn unmixed(text: &str) -> Cow<'_, str> {
     scripts.sort();
     scripts.dedup();
     if scripts.is_empty() {
-        return text.into();
+        return ctest_output(text.into());
     }
     let mut parts = vec![String::new(); scripts.len() + 1];
     for l in text.lines() {
@@ -65,7 +66,7 @@ pub(super) fn unmixed(text: &str) -> Cow<'_, str> {
         parts[i] += l;
         parts[i].push('\n');
     }
-    parts.concat().into()
+    ctest_output(parts.concat().into())
 }
 
 /// The numbers in a line, 0 where the tool leaves one out.
@@ -359,6 +360,117 @@ fn phpunit(lines: &[&str]) -> Option<Runs> {
         }
     }
     Some(out)
+}
+
+/// Older CTest always says how many failed. Newer versions omit the zero.
+fn ctest_count(line: &str) -> Option<(u32, u32)> {
+    let (percent, tail) = line.split_once("% tests passed")?;
+    let (counts, ran) = tail.split_once(" out of ")?;
+    let broken = match counts {
+        "" if percent == "100" => 0,
+        s => s.strip_prefix(", ")?.strip_suffix(" tests failed")?.parse().ok()?,
+    };
+    let ran = ran.parse::<u32>().ok()?;
+    (percent.parse::<u8>().ok()? <= 100 && broken <= ran).then_some((ran, broken))
+}
+
+/// With --output-on-failure a test can print a whole other tool's results. Hide the body from
+/// *all* readers, including the single-line ones. Keep unrelated output on either side.
+fn ctest_output(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains("Test project ") || !text.contains("% tests passed") {
+        return text;
+    }
+    let mut kept = String::with_capacity(text.len());
+    let mut start = None;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("Test project ") {
+            start = Some(kept.len());
+        } else if line.starts_with("Total Test time (real)") {
+            start = None;
+        } else if let Some(i) = start
+            && ctest_count(line.trim_end()).is_some()
+        {
+            kept.truncate(i);
+        }
+        kept.push_str(line);
+    }
+    kept.into()
+}
+
+/// Both the name and the optional labels can contain parentheses. Only accept an unambiguous
+/// status. A platform-specific exception we do not know can still count as a failure.
+fn ctest_name(entry: &str) -> Option<&str> {
+    let mut name = None;
+    for (i, _) in entry.match_indices(" (") {
+        let Some((status, rest)) = entry[i + 2..].split_once(')') else { break };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        if matches!(
+            status,
+            "Failed"
+                | "Timeout"
+                | "Not Run"
+                | "SEGFAULT"
+                | "ILLEGAL"
+                | "INTERRUPT"
+                | "NUMERICAL"
+                | "OTHER_FAULT"
+                | "BAD_COMMAND"
+                | "Subprocess aborted"
+                | "Subprocess killed"
+                | "Subprocess terminated"
+                | "Bus error"
+        ) {
+            if name.is_some() || entry[..i].trim().is_empty() {
+                return None;
+            }
+            name = Some(&entry[..i]);
+        }
+    }
+    name
+}
+
+fn ctest(lines: &[&str]) -> Option<Runs> {
+    let mut out = Runs::default();
+    let mut found = false;
+    let mut names_ok = true;
+    let mut lines = lines.iter().copied().peekable();
+    while let Some(line) = lines.next() {
+        if let Some((ran, broken)) = ctest_count(line.trim_end()) {
+            // Counts must balance in each run, even if a second run has an extra name.
+            names_ok &= out.complete();
+            out.passed = out.passed.checked_add(ran - broken)?;
+            out.broken = out.broken.checked_add(broken)?;
+            found = true;
+            continue;
+        }
+        let failures = match line {
+            "The following tests did not run:" if found => false,
+            "The following tests FAILED:" if found => true,
+            _ => continue,
+        };
+        while let Some((n, entry)) = lines.peek().and_then(|l| l.trim_start().split_once(" - ")) {
+            if n.parse::<u32>().is_err() {
+                break;
+            }
+            if failures {
+                match ctest_name(entry) {
+                    Some(name) => out.failed.push(name.to_string()),
+                    None => names_ok = false,
+                }
+            } else if entry.ends_with(" (Skipped)") {
+                // CTest includes skipped tests among the passes. Disabled tests are outside ran.
+                out.passed = out.passed.checked_sub(1)?;
+                out.skipped = out.skipped.checked_add(1)?;
+            }
+            lines.next();
+        }
+    }
+    if !names_ok {
+        out.failed.clear();
+    }
+    found.then_some(out)
 }
 
 fn rspec(lines: &[&str]) -> Option<Runs> {
@@ -944,6 +1056,82 @@ ERRORS!
 Tests: 0, Assertions: 0, Errors: 1.
 ";
         reads(setup_err, 0, 1, 0, &["App\\Tests\\DbTest::setUpBeforeClass"]);
+    }
+
+    #[test]
+    fn ctest() {
+        // CTest 3.28.3, --output-on-failure. The failing program itself prints a Cargo summary.
+        let text = "Test project /work/build
+    Start 2: sums (large)
+2/5 Test #2: sums (large) .....................***Failed  Error regular expression found in output. Regex=[FAILED]  0.01 sec
+test result: FAILED. 91 passed; 8 failed; 7 ignored; 0 measured
+
+50% tests passed, 2 tests failed out of 4
+
+Label Time Summary:
+math    =   0.01 sec*proc (1 test)
+slow    =   0.01 sec*proc (1 test)
+
+Total Test time (real) =   0.04 sec
+
+The following tests did not run:
+\t  4 - optional (Skipped)
+\t  5 - disabled (Disabled)
+
+The following tests FAILED:
+\t  2 - sums (large) (Failed)
+\t  3 - subtracts (Failed)
+Errors while running CTest
+";
+        let names = ["sums (large)", "subtracts"];
+        let c = reads(text, 1, 2, 1, &names);
+        assert_eq!(c.each, Some(c.failed));
+        all_or_none(text, "\t  3 - subtracts (Failed)\n");
+        let ok =
+            read(true, "100% tests passed, 0 tests failed out of 1\n\nTotal Test time (real) =   0.01 sec\n");
+        assert_eq!(numbers(&ok), [Some(1), None, Some(0)]);
+        let skip = "100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.02 sec
+
+The following tests did not run:
+\t  4 - optional (Skipped)
+\t  5 - disabled (Disabled)
+";
+        assert_eq!(numbers(&read(true, skip)), [Some(1), None, Some(1)]);
+        // CTest 4.5.2 on the same project, with labels in the list and the shorter success line.
+        let labels = text
+            .replace("sums (large) (Failed)", "sums (large) (Failed)                             math slow");
+        reads(&labels, 1, 2, 1, &names);
+        assert_eq!(numbers(&read(true, "100% tests passed out of 1")), [Some(1), None, Some(0)]);
+    }
+
+    #[test]
+    fn ctest_labels_and_missing_names() {
+        let text = "25% tests passed, 3 tests failed out of 4
+The following tests FAILED:
+\t307 - sum (large) (Timeout)   math slow
+\t  2 - worker - setup (Not Run)
+\t  4 - parser (SEGFAULT) cli
+";
+        reads(text, 1, 3, 0, &["sum (large)", "worker - setup", "parser"]);
+        reads(&text.replace("math slow", "math (Failed)"), 1, 3, 0, &[]);
+        reads(&text.replace("SEGFAULT", "unexpected"), 1, 3, 0, &[]);
+        let missing = text.replace("\t  2 - worker - setup (Not Run)\n", "");
+        let extra = format!("{text}\t  5 - other (Failed)\n");
+        reads(&(missing + &extra), 2, 6, 0, &[]);
+    }
+
+    #[test]
+    fn ctest_keeps_surrounding_checks() {
+        let text = "100% tests passed out of 3
+Test project /work/build
+test result: FAILED. 91 passed; 8 failed; 7 ignored; 0 measured
+100% tests passed out of 2
+Total Test time (real) = 0.01 sec
+100% tests passed out of 7
+";
+        assert_eq!(numbers(&read(true, text)), [Some(12), None, Some(0)]);
     }
 
     #[test]
