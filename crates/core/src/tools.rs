@@ -1769,7 +1769,7 @@ impl Tools {
         });
         let (done, summary) = match found {
             Ok(r) => r,
-            Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
+            Err(e) => (Check { killed: true, text: e.clone(), ..Check::default() }, e),
         };
         {
             let mut t = self.tally.lock().unwrap();
@@ -1939,7 +1939,7 @@ impl Tools {
         // Killed or ended from outside, often because memory ran out. Shells, and bubblewrap on Linux, say
         // that with 128 plus the number of the signal.
         if first.code.is_none() || matches!(first.code, Some(137 | 143)) && c.failed.is_empty() {
-            return Ok((Check { text, ..Check::default() }, "stopped".into()));
+            return Ok((Check { killed: true, text, ..Check::default() }, "stopped".into()));
         }
         // What a shell says when it does not find a program.
         if first.code == Some(127) && c.failed.is_empty() {

@@ -71,6 +71,9 @@ pub struct Check {
     pub closed: bool,
     /// Or there was no internet to get them from.
     pub unfetched: Option<unfetched::Unfetched>,
+    /// It was killed, ended from outside or could not be started. That can be the fault of the code, so it
+    /// counts as a failure, but not as the same one as another.
+    pub killed: bool,
     pub text: String,
     /// What running it again showed about a failure, for the model.
     pub hint: String,

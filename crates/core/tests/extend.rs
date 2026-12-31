@@ -496,6 +496,43 @@ fn a_test_that_failed_before_is_not_held_against_new_work() {
     assert!(git(&b.project, &["branch"]).contains("touchdown/"));
 }
 
+/// The tests ran on the combined work and failed, but on the project as it was they never came to an end.
+#[test]
+fn nobody_is_blamed_or_cleared_when_the_start_could_not_be_tested() {
+    let named = "echo 'FAILED test_a.py::test_a - broken'; exit 1";
+    for (start, now) in [
+        // A program is missing there.
+        ("exit 127", named),
+        // It was killed there. A failure without a name must not look like the same one.
+        ("kill -9 $$", "exit 1"),
+        ("kill -9 $$", named),
+    ] {
+        let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+        let check = format!("grep -q a a.py && {start}; {now}");
+        b.agent_with(|o| o.check = Some(check.clone())).turn("do both").unwrap();
+        let said = b.tool_results()[0].clone();
+        assert!(!said.contains("as it did before"), "{check}: {said}");
+        assert!(said.contains("the check fails on it"), "{check}: {said}");
+        assert!(said.contains("nobody knows whether it failed before"), "{check}: {said}");
+        assert_eq!(b.read("a.py"), "a\n", "it stays out of the folder");
+        assert!(git(&b.project, &["branch"]).contains("touchdown/"));
+        let chats = b.fake.chats();
+        let fix = chats.iter().map(last).find(|m| m.contains("Several changes were just merged")).unwrap();
+        assert!(fix.contains("could not be tested before the changes"), "{check}: {fix}");
+    }
+}
+
+/// The start fails for real, and then the combined check is killed: that is not the same failure.
+#[test]
+fn a_check_that_was_killed_is_no_old_failure() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let check = "grep -q a a.py && exit 1; kill -9 $$";
+    b.agent_with(|o| o.check = Some(check.into())).turn("do both").unwrap();
+    let said = b.tool_results()[0].clone();
+    assert!(!said.contains("as it did before") && said.contains("the check fails on it"), "{said}");
+    assert_eq!(b.read("a.py"), "a\n");
+}
+
 #[test]
 fn work_that_no_longer_fits_is_kept_on_a_branch() {
     let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);

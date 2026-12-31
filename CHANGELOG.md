@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - The same goes for a check such as `npm test && cargo test` when only the second part cannot get its packages. The first part has to pass, or it stays `NO GOOD`
 - The second look no longer says that new tests "failed on the code as it was" when they could not run there, for example because a package or a program was missing
+- When several agents work and the check fails on their combined work, Touchdown compares it with the project as it was. If that run was killed, a failure could count as an old one, and the work went into your folder. Now it stays on a branch. If the project as it was could not be tested, Touchdown says that nobody knows whether the check failed before
 - Commands without internet fail at once when Cargo, npm or uv wants to download something. Before, Cargo tried for 11 seconds and npm for more than a minute
 - `touchdown brain` says "1 file" and no longer "1 files". Thanks to @isMeeet
 - In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet

@@ -798,6 +798,7 @@ fn copy_of(r: &Run) -> Run {
         missing: c.missing,
         closed: c.closed,
         unfetched: c.unfetched.clone(),
+        killed: c.killed,
         text: c.text.clone(),
         hint: c.hint.clone(),
         failed: c.failed.clone(),
