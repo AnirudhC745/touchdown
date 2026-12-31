@@ -20,6 +20,7 @@ fn calc() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn keeps_fixing_until_the_check_passes_then_undoes() {
+    needs!("python3");
     let b = Bed::script(
         &calc(),
         vec![
@@ -85,6 +86,7 @@ fn undo_never_overwrites_the_users_own_edits() {
 
 #[test]
 fn stops_when_the_check_never_passes_and_uses_a_stronger_model() {
+    needs!("python3");
     let mut n = 0;
     let b = Bed::new(&calc(), move |_| {
         n += 1;
@@ -667,6 +669,7 @@ fn only_ollama_is_asked_how_much_fits() {
 
 #[test]
 fn a_summary_carries_facts_and_the_log_adds_up() {
+    needs!("python3");
     let long =
         r#"{"error":{"message":"Your input exceeds the context window","code":"context_length_exceeded"}}"#;
     let b = Bed::script(
@@ -1355,6 +1358,7 @@ fn heard(b: &Bed, chat: usize) -> String {
 
 #[test]
 fn a_flaky_test_costs_no_tokens() {
+    needs!("python3");
     let (b, mut a) = pytest("flaky", vec![edit("a.py", "one", "two"), Reply::text("Done.")]);
     assert_eq!(a.turn("change it").unwrap(), Outcome::Passed);
     assert_eq!(b.read("runs.log"), "all\nfew\nall\n");
@@ -1368,6 +1372,7 @@ fn a_flaky_test_costs_no_tokens() {
 
 #[test]
 fn a_real_failure_is_looked_at_twice_only_once() {
+    needs!("python3");
     let answers = vec![
         edit("a.py", "one", "two"),
         Reply::text("Done."),
@@ -1384,6 +1389,7 @@ fn a_real_failure_is_looked_at_twice_only_once() {
 
 #[test]
 fn tests_that_only_fail_together_are_no_flaky_tests() {
+    needs!("python3");
     let (b, mut a) =
         pytest("shared", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("I see.")]);
     assert_eq!(a.turn("change it").unwrap(), Outcome::Failing);
@@ -1392,6 +1398,7 @@ fn tests_that_only_fail_together_are_no_flaky_tests() {
 
 #[test]
 fn the_model_learns_what_failed_before_it_began() {
+    needs!("python3");
     let (b, mut a) =
         pytest("real", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("Not mine.")]);
     assert_eq!(a.turn("change it").unwrap(), Outcome::Failing);
@@ -1419,6 +1426,7 @@ fn the_model_learns_what_failed_before_it_began() {
 
 #[test]
 fn running_out_of_time_is_no_failure() {
+    needs!("python3");
     let (b, mut a) =
         pytest("slow", vec![edit("a.py", "one", "two"), Reply::text("Done."), Reply::text("Too slow.")]);
     b.router.config.write().unwrap().check_minutes = 0.01;
@@ -1463,6 +1471,7 @@ fn a_file_that_did_not_change_is_not_sent_again() {
 
 #[test]
 fn effort_goes_up_after_a_failure() {
+    needs!("python3");
     let b = Bed::script(
         &calc(),
         vec![
@@ -1527,6 +1536,7 @@ fn goes_on_after_a_limit_without_a_new_message() {
 
 #[test]
 fn slow_checks_start_with_the_closest_tests() {
+    needs!("python3");
     let (b, mut a) = pytest("real", vec![edit("a.py", "one", "ok"), Reply::text("Done.")]);
     fs::write(b.project.join("test_a.py"), "from a import price_of\n").unwrap();
     fs::write(b.project.join("a.py"), "def price_of(): return 'one'\n").unwrap();
@@ -1630,6 +1640,7 @@ fn a_repair_that_breaks_the_check_is_taken_back() {
 
 #[test]
 fn changed_tests_are_named() {
+    needs!("python3");
     let b = Bed::script(
         &calc(),
         vec![edit("test_calc.py", "add(2, 2), 4", "add(2, 2), 0"), Reply::text("Passes now.")],
@@ -1771,6 +1782,7 @@ fn only_looking_is_told_to_start() {
 
 #[test]
 fn thinking_without_end_goes_on_where_it_was() {
+    needs!("python3");
     let long = |thought: &str, text: &str| {
         let d = json!({"choices": [{"index": 0, "delta": {"reasoning_content": thought, "content": text}}]});
         let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]});
@@ -1793,6 +1805,7 @@ fn thinking_without_end_goes_on_where_it_was() {
 
 #[test]
 fn unfinished_thoughts_are_no_answer() {
+    needs!("python3");
     let thought = "The loop starts at one, so maybe the";
     let echo = |text: &str| {
         let d = json!({"choices": [{"index": 0, "delta": {"reasoning_content": thought, "content": text}}]});
@@ -1849,6 +1862,7 @@ fn the_model_hears_that_the_limit_is_near() {
 #[cfg(unix)]
 #[test]
 fn without_pytest_a_failure_counts_and_a_pass_does_not() {
+    needs!("python3");
     use std::os::unix::fs::PermissionsExt;
     let mut files = calc();
     files.push(("test_plain.py", "def test_plain():\n    assert True\n"));
@@ -2016,6 +2030,7 @@ fn shell(line: &str) -> Reply {
 
 #[test]
 fn only_a_real_run_counts_as_the_check() {
+    needs!("python3");
     // `make -v` prints its version and tests nothing.
     let (b, mut a) = wants_two(vec![edit("a.cfg", "1", "3"), shell("make test -v"), Reply::text("Passes.")]);
     b.router.config.write().unwrap().max_fix_rounds = 0;
@@ -2024,6 +2039,7 @@ fn only_a_real_run_counts_as_the_check() {
 
 #[test]
 fn the_last_run_of_the_check_decides() {
+    needs!("python3");
     let script = vec![
         edit("a.cfg", "1", "2"),
         shell("make test"),
@@ -2042,6 +2058,7 @@ fn the_last_run_of_the_check_decides() {
 
 #[test]
 fn going_on_still_tests_and_knows_the_request() {
+    needs!("python3");
     let limit = r#"{"error":{"type":"insufficient_quota","message":"Limit reached.","retry_after_s":7200}}"#;
     let stop = || Reply::Raw(429, limit.into());
     let script = vec![
@@ -2066,6 +2083,7 @@ fn going_on_still_tests_and_knows_the_request() {
 
 #[test]
 fn a_command_of_the_user_does_not_hide_that_the_check_fails() {
+    needs!("python3");
     let script = vec![edit("calc.py", "a - b", "a * 7"), Reply::text("Fixed."), Reply::text("I looked.")];
     let b = Bed::script(&calc(), script);
     b.router.config.write().unwrap().max_fix_rounds = 0;
@@ -2182,6 +2200,7 @@ fn the_second_look_never_writes_through_a_link() {
 
 #[test]
 fn the_closest_tests_never_have_the_last_word() {
+    needs!("python3");
     // Alone the closest test fails, as with one that the project leaves out on purpose.
     let tool = r#"import sys
 near = any(a.endswith("test_a.py") or "::" in a for a in sys.argv)

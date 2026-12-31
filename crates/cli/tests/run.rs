@@ -1,6 +1,10 @@
 //! `touchdown run` and `parallel` when somebody ends them.
 #![cfg(unix)]
 
+#[path = "../../core/tests/common/host.rs"]
+mod host;
+
+use host::there;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -188,13 +192,12 @@ fn servers_and_hooks_do_not_outlive_a_kill() {
             assert!(c.try_wait().unwrap().is_none() && Instant::now() < end, "{kind}");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let pid: i32 = fs::read_to_string(&note).unwrap().trim().parse().unwrap();
-        let there = || unsafe { libc::kill(pid, 0) == 0 };
-        assert!(there(), "{kind}");
+        let pid = fs::read_to_string(&note).unwrap();
+        assert!(there(&pid), "{kind}");
         c.kill().unwrap();
         c.wait().unwrap();
         let end = Instant::now() + Duration::from_secs(10);
-        while there() {
+        while there(&pid) {
             assert!(Instant::now() < end, "{kind}");
             std::thread::sleep(Duration::from_millis(10));
         }

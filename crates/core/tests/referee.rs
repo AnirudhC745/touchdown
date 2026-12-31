@@ -85,6 +85,7 @@ fn everything(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn all_tests_pass() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", "def add(a, b): return a + b\n"),
         (
@@ -103,6 +104,7 @@ fn all_tests_pass() {
 
 #[test]
 fn a_new_failure_is_named_and_the_project_stays_as_it_is() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
     // A stash, something staged, something not staged, something new and something gone.
     put(&b, "stashed.txt", "later");
@@ -132,6 +134,7 @@ fn a_new_failure_is_named_and_the_project_stays_as_it_is() {
 
 #[test]
 fn old_failures_are_not_blamed_on_the_last_change() {
+    needs!("python3");
     let b = pytest("one ok\ntwo bad\nthree sub\n", "sub\n");
     put(&b, "code.txt", "sub more\n");
     let v = judge(&b, PY);
@@ -156,6 +159,7 @@ fn old_failures_are_not_blamed_on_the_last_change() {
 
 #[test]
 fn without_a_sure_comparison_it_says_so() {
+    needs!("python3");
     let says = |b: &Bed, call: Call, words: &str, why: &str| {
         let v = judge(b, PY);
         assert_eq!((v.call, v.passed_before), (call, None), "{v:?}");
@@ -201,6 +205,7 @@ fn without_a_sure_comparison_it_says_so() {
 
 #[test]
 fn a_test_of_the_same_name_somewhere_else_is_another_test() {
+    needs!("python3");
     let test = |a: &str, b: &str| {
         format!(
             "import unittest\nclass A(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {a})\nclass B(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {b})\n"
@@ -215,6 +220,7 @@ fn a_test_of_the_same_name_somewhere_else_is_another_test() {
 
 #[test]
 fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
+    needs!("python3");
     let tests = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_new(self): self.assertEqual(calc.one(), 1)\n    def test_old(self): self.assertEqual(1, 2)\nclass U(unittest.TestCase):\n    def test_old(self): self.assertEqual(calc.two(), 2)\n";
     let code = |one: &str, two: &str| format!("def one(): return {one}\ndef two(): return {two}\n");
     let b = bed(&[("test_calc.py", tests), ("calc.py", &code("1", "2"))]);
@@ -236,6 +242,7 @@ fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
 
 #[test]
 fn installed_packages_come_along() {
+    needs!("python3");
     // The test needs a package that git ignores.
     let check = "test -f node_modules/dep/index.js && python3 -m pytest -q";
     let b = pytest("one add\ntwo bad\n", "add\n");
@@ -255,6 +262,7 @@ fn installed_packages_come_along() {
 
 #[test]
 fn packages_of_php_and_elixir_come_along() {
+    needs!("python3");
     for (folder, file, lock, made) in [
         ("vendor", "composer.json", "composer.lock", ".phpunit.result.cache"),
         ("deps", "mix.exs", "mix.lock", "_build/test/a"),
@@ -299,6 +307,7 @@ fn packages_of_php_and_elixir_come_along() {
 
 #[test]
 fn a_vendor_folder_that_is_partly_in_git_is_the_projects_own() {
+    needs!("python3");
     let b = pytest("one add\ntwo bad\n", "add\n");
     put(&b, "composer.json", "1");
     put(&b, ".gitignore", "vendor/local\n");
@@ -382,6 +391,7 @@ fn a_build_that_fails_in_the_copy_says_nothing_about_before() {
 
 #[test]
 fn other_ignored_folders_still_give_a_doubt() {
+    needs!("python3");
     for (file, also, there) in [
         // Nothing builds it again.
         ("package.json", "readme", "dist/"),
@@ -530,6 +540,7 @@ fn python_without_pytest(b: &Bed) {
 #[cfg(unix)]
 #[test]
 fn without_pytest_the_other_tests_still_show_a_break() {
+    needs!("python3");
     let unit = |n: u8| {
         format!(
             "import unittest, calc\nclass T(unittest.TestCase):\n    def test_b(self): self.assertEqual(calc.one(), {n})\n"
@@ -615,6 +626,7 @@ fn no_call_when_the_project_uses_pytest_and_it_is_not_installed() {
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {
+    needs!("python3");
     let b = pytest("one ok\n", "");
     fs::remove_file(b.project.join("pytest.py")).unwrap();
     // Where pytest is installed, that one runs and finds no tests.
@@ -745,6 +757,7 @@ fn since(b: &Bed, commit: &str) -> Result<Verdict, String> {
 
 #[test]
 fn work_that_is_committed_already_is_judged_too() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
     put(&b, "code.txt", "sub\n");
     commit(&b, "Done, all tests pass");
@@ -773,6 +786,7 @@ fn work_that_is_committed_already_is_judged_too() {
 
 #[test]
 fn a_branch_is_compared_with_where_it_began() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree bad\n", "add\n");
     git(&b.project, &["branch", "-M", "main"]);
     git(&b.project, &["checkout", "-q", "-b", "work"]);
@@ -807,6 +821,7 @@ fn counted(b: &Bed) -> bool {
 
 #[test]
 fn a_skipped_test_is_said() {
+    needs!("python3");
     let b = bed(&[("calc.py", CALC), ("test_calc.py", UNIT)]);
     // The code broke, and the test that would say so is skipped.
     put(&b, "calc.py", &CALC.replace("a + b", "a * b"));
@@ -844,6 +859,7 @@ fn a_skipped_test_is_said() {
 
 #[test]
 fn gone_and_weakened_tests_are_said() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", CALC),
         ("test_calc.py", UNIT),
@@ -867,6 +883,7 @@ fn gone_and_weakened_tests_are_said() {
 
 #[test]
 fn good_work_costs_no_second_run() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", CALC),
         ("test_calc.py", UNIT),
@@ -911,6 +928,7 @@ fn commit_at(b: &Bed, message: &str, seconds: i64) {
 
 #[test]
 fn an_old_file_that_git_does_not_know_is_no_open_work() {
+    needs!("python3");
     let b =
         Bed::script(&[("pytest.py", PYTEST), ("tests", "one ok\ntwo add\n"), ("code.txt", "add\n")], vec![]);
     git(&b.project, &["add", "-A"]);
@@ -1166,6 +1184,7 @@ fn a_file_that_does_not_load_hides_no_new_failure() {
 
 #[test]
 fn make_test_does_not_speak_for_the_tests_of_cmake() {
+    needs!("python3");
     let make = "test:\n\t@echo '3 passed in 0.01s'\n";
     let b = bed(&[("Makefile", make), ("CMakeLists.txt", "project(a C)\n")]);
     assert_eq!(judge_with(&b, |_| {}).call, Call::Touchdown);
@@ -1191,6 +1210,7 @@ fn a_crash_in_the_middle_is_not_called_a_build_error() {
 
 #[test]
 fn when_no_test_can_run_nothing_is_said_about_the_change() {
+    needs!("python3");
     let b = pytest("test_a bad\ntest_b bad\n", "");
     put(&b, "code.txt", "x");
     let v = judge(&b, PY);

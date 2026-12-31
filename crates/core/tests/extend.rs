@@ -25,6 +25,7 @@ const MCP: &str = r#"{"mcpServers": {"docs": {"command": "python3", "args": ["se
 
 #[test]
 fn a_new_project_cannot_start_programs_until_trusted() {
+    needs!("python3");
     let files = [
         ("server.py", SERVER),
         (".mcp.json", MCP),
@@ -274,6 +275,7 @@ fn tool_servers_at_an_address_old_protocol() {
 
 #[test]
 fn hooks_run_at_their_moments() {
+    needs!("python3");
     let b = Bed::script(
         &[("a.txt", "x\n")],
         vec![

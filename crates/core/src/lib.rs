@@ -15,6 +15,9 @@ mod entries;
 pub mod fetch;
 pub mod git;
 pub mod hooks;
+#[cfg(test)]
+#[path = "../tests/common/host.rs"]
+mod host;
 pub mod ideas;
 pub mod log;
 mod look;

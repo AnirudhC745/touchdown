@@ -965,6 +965,7 @@ fn entry(home: &Home) -> Option<Value> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::host::{lacks, needs};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Bed(PathBuf, Home, Places);
@@ -1043,6 +1044,7 @@ for line in sys.stdin:
 
     #[test]
     fn blender_goes_into_the_file_of_the_user_and_out_again() {
+        needs!("python3");
         let b = Bed::new("blender");
         b.program("uvx", SERVES);
         let app = find("blender").unwrap();
@@ -1121,6 +1123,7 @@ for line in sys.stdin:
 
     #[test]
     fn what_the_user_wrote_is_never_touched() {
+        needs!("python3");
         let b = Bed::new("theirs");
         b.program("uvx", SERVES);
         let (app, path) = (find("blender").unwrap(), b.1.path("mcp.json"));
@@ -1366,6 +1369,7 @@ for line in sys.stdin:
             "{}",
             q.detail
         );
+        needs!("python3");
         b.add("blender").unwrap();
         // The script that starts it names this one with its full address.
         let start = own_folder(&b.1).join("uvx");
@@ -1536,6 +1540,7 @@ done
         let e = b.add("blender").unwrap_err();
         assert!(e.contains("belongs to a version manager") && e.contains("shims/uvx"), "{e}");
         assert!(!b.0.join("shims/started").exists());
+        needs!("python3");
         // The next one that is a real program is good.
         b.program("uvx", SERVES);
         b.2.folders.push(b.0.join("bin"));
@@ -1583,6 +1588,7 @@ done
 
     #[test]
     fn two_that_set_up_blender_at_once_do_not_disturb_each_other() {
+        needs!("python3");
         let b = Bed::new("twice");
         // Says when it was started, and waits for a sign before it answers.
         let slow = SERVES.replace(
@@ -1593,6 +1599,7 @@ done
         std::thread::scope(|s| {
             let first = s.spawn(|| b.add("blender"));
             while !b.0.join("bin/started").exists() {
+                assert!(!first.is_finished(), "the server did not start");
                 std::thread::sleep(Duration::from_millis(10));
             }
             let e = b.add("blender").unwrap_err();

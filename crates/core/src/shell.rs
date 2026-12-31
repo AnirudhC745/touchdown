@@ -435,6 +435,7 @@ pub fn plain(text: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::host::there;
 
     #[cfg(unix)]
     #[test]
@@ -469,12 +470,6 @@ mod tests {
         run_with(moment, c, None, Duration::from_millis(ms), &Cancel::default(), &mut |_| {}).unwrap()
     }
 
-    fn there(pid: &str) -> bool {
-        let o = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-        // One that ended but was not waited for yet is gone as well.
-        !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
-    }
-
     #[test]
     fn commands_end_with_this_program_and_nothing_else_does() {
         use std::io::BufRead;
@@ -505,8 +500,7 @@ mod tests {
         }
         // Until the watcher is waited for, its number belongs to nobody else.
         let id = group.watcher.id().to_string();
-        let o = Command::new("ps").args(["-o", "pid=", "-p", &id]).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), id);
+        assert_eq!(unsafe { libc::kill(id.parse().unwrap(), 0) }, 0);
         drop(group);
         // Without an accident everything ends with the group, the watcher too.
         let (mut child, group, pids) = start("sleep 30 & echo $!; wait");
