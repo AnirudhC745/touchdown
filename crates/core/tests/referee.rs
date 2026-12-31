@@ -1720,6 +1720,45 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     assert_eq!(judge(&b, "npm test").call, Call::NoCall);
 }
 
+/// A step before the tests that cannot work here, so that no test ever runs. It once said only `NO CALL`.
+#[test]
+fn when_a_step_before_the_tests_fails_it_names_the_check_without_it() {
+    needs!("node");
+    let node = "const test = require('node:test');\nconst assert = require('assert');\n\
+                test('adds', () => assert.equal(require('./add.js')(1, 2), 3));\n";
+    let package =
+        r#"{"name":"app","scripts":{"pretest":"sh hook.sh >/dev/null 2>&1","test":"node --test a.test.js"}}"#;
+    let add = "module.exports = (a, b) => a + b;\n";
+    let Some(b) = steps_of(
+        "true",
+        &[("a.test.js", node), ("add.js", add), ("hook.sh", "[ -s works ]\n"), ("works", "")],
+    ) else {
+        return;
+    };
+    put(&b, "package.json", package);
+    commit(&b, "hook");
+    put(&b, "add.js", &format!("{add}// more\n"));
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, v.failed.len()), (Call::NoCall, 0), "{v:?}");
+    assert!(v.reason.ends_with("they test the old build: touchdown check 'node --test a.test.js'"), "{v:?}");
+    // What it names gives a verdict, also a bad one.
+    assert_eq!(judge(&b, "node --test a.test.js").call, Call::Touchdown);
+    put(&b, "add.js", &add.replace('+', "*"));
+    let v = judge(&b, "node --test a.test.js");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.test.js › adds".to_string()][..]), "{v:?}");
+    // A break stays one when the step works, and when it is the step that broke.
+    put(&b, "works", "yes");
+    commit(&b, "works");
+    put(&b, "add.js", add);
+    commit(&b, "right");
+    put(&b, "add.js", &add.replace('+', "*"));
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.test.js › adds".to_string()][..]), "{v:?}");
+    put(&b, "works", "");
+    let v = judge(&b, "npm test");
+    assert!(v.call == Call::NoGood && !v.reason.contains("touchdown check"), "{v:?}");
+}
+
 /// Prints what Jest does: one old failure, then what the file `said` holds.
 const COVER: &str = "echo 'FAIL a.test.js'\necho '  \u{25cf} all \u{203a} old'\ncat said\n\
     echo 'Tests:       1 failed, 4 passed, 5 total'\nexit 1\n";

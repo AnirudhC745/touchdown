@@ -297,6 +297,8 @@ const SLOW: Duration = Duration::from_secs(20);
 const VERY_SLOW: Duration = Duration::from_secs(120);
 
 const DIFFERS: &str = "the tests behave differently in a clean copy of your project";
+const NAMELESS: &str = "the check fails there too, but it does not name the same tests";
+const SILENT: &str = "The check fails, but its output does not say that a test failed.";
 const ONCE_MORE: &str = "A copy lacks files that git ignores. Testing it again with them.";
 
 /// One run of the check: what the agent's own check returns, and the counts.
@@ -467,8 +469,13 @@ impl Game {
             }
             (p, _) => Before::Unknown(p.as_ref().err().cloned().unwrap_or_default()),
         };
+        let there = matches!(&before, Before::Unknown(why) if why == NAMELESS)
+            && self.then.as_ref().is_some_and(|t| no_result(t) && no_result(&now.counts));
         let mut v = self.decide_and_hint(&now, before, self.then.as_ref());
         v.passed = now.counts.passed;
+        if v.reason == SILENT && there {
+            v.reason += &self.smaller_check();
+        }
         if v.output.is_empty() && now.check.failed.is_empty() {
             v.output = end_of(text);
         }
@@ -522,7 +529,7 @@ impl Game {
             let how = absent(text).map(|n| install::package(&self.root, &self.line, text, n));
             Some(format!("{p}.{}", how.unwrap_or_default()))
         } else if all.is_empty() && now.counts.extras.is_empty() && !says_fail(text) {
-            Some("The check fails, but its output does not say that a test failed.".into())
+            Some(SILENT.into())
         } else {
             None
         };
@@ -659,6 +666,24 @@ impl Game {
         let more = v.reason.strip_prefix("No tests ran. ").unwrap_or(&v.reason);
         found.notes.push(format!("Tests that need pytest did not run. {more}"));
         Ok(found)
+    }
+
+    /// What to do when the check fails before any test runs, now and at the commit: often only a step before
+    /// the tests is in the way.
+    fn smaller_check(&self) -> String {
+        let there = self.point.as_ref().map_or("", |p| &p.words);
+        // A command that is cut or hides a secret would be another one.
+        let whole = |l: &String| l.len() < 300 && redactor(&self.router, &self.root).clean(l) == *l;
+        let what = match tests_alone(&self.line, &self.root).filter(whole) {
+            Some(line) => format!(
+                "You can check the tests alone. If a step before them builds your code, build it yourself first each time, or they test the old build: touchdown check {}",
+                crate::text::quote(&line)
+            ),
+            None => "You can set a check that starts only the tests, with `touchdown check`.".into(),
+        };
+        format!(
+            " At {there}, it fails too, and no test gave a result in either place. Maybe a step before the tests does not work here or in the sandbox. {what}"
+        )
     }
 
     fn get_pytest(&self, python: &str) -> String {
@@ -1256,10 +1281,7 @@ impl Game {
             return Ok(Before::Some { old: vec![], new: same.check.failed.clone(), passed: false });
         }
         if failed.is_empty() || old.check.failed.is_empty() {
-            return more.map_or_else(
-                || unknown("the check fails there too, but it does not name the same tests"),
-                Ok,
-            );
+            return more.map_or_else(|| unknown(NAMELESS), Ok);
         }
         // Several tests can share a name, so each failure there explains one here.
         let whole = |r: &Run| r.counts.each.clone().filter(|_| !r.counts.cut);
@@ -1649,7 +1671,7 @@ fn to_the_end(line: &str) -> String {
 
 /// Whether this check has several steps with tests, so that a failure in one hides the next.
 fn steps_after(line: &str, root: &Path) -> bool {
-    let all = steps(line, root, 0);
+    let all = steps(line, root);
     let stops = |s: &String| {
         let has = |w: &str| {
             s.split_whitespace().any(|x| x == w || x.strip_prefix(w).is_some_and(|r| r.starts_with('=')))
@@ -1683,7 +1705,13 @@ fn set_to_stop(root: &Path) -> bool {
 
 /// The steps of a command that can run tests. Follows the scripts of package.json and the recipes of a
 /// Makefile or a justfile, because there the steps are.
-fn steps(line: &str, root: &Path, deep: usize) -> Vec<String> {
+fn steps(line: &str, root: &Path) -> Vec<String> {
+    whole_steps(line, root, 0).into_iter().map(|s| s.0).filter(|s| !s.is_empty()).collect()
+}
+
+/// Each step, and how it is written with what stands before the program, such as `CI=1 npx`. The first is empty
+/// for what changes the steps after it, such as `cd`.
+fn whole_steps(line: &str, root: &Path, deep: usize) -> Vec<(String, String)> {
     /// First words of steps that run no tests.
     const OTHER: &[&str] = &[
         "eslint",
@@ -1768,14 +1796,63 @@ fn steps(line: &str, root: &Path, deep: usize) -> Vec<String> {
                 | ["python" | "python3", "-m", "black" | "ruff" | "flake8" | "mypy" | "isort" | "pip", ..]
         );
         match deeper {
-            Some(lines) => out.extend(steps(&lines, root, deep + 1)),
+            Some(lines) => out.extend(whole_steps(&lines, root, deep + 1)),
+            None if words.is_empty() && !step.is_empty()
+                || matches!(first, "cd" | "export" | "set" | "unset" | "source" | ".") =>
+            {
+                out.push((String::new(), step.into()))
+            }
             None if words.is_empty() || OTHER.contains(&first) || build => {}
             // The others only print what was measured.
             None if first == "coverage" && words.get(1) != Some(&"run") => {}
-            None => out.push(words.join(" ")),
+            None => out.push((words.join(" "), step.into())),
         }
     }
     out
+}
+
+/// The test tools that `line` starts, without what runs before and after them. `None` when there are none that we
+/// know, or nothing else.
+fn tests_alone(line: &str, root: &Path) -> Option<String> {
+    static TOOL: OnceLock<Regex> = OnceLock::new();
+    let tool = TOOL.get_or_init(|| {
+        Regex::new(concat!(
+            r"^(?:(?:npx|bunx|cross-env|env|[A-Za-z_]\w*=\S*) +)*(?:(?P<node>jest|vitest|mocha|ava|tap|tape|uvu)",
+            r"|node (?:\S+ )*--test|(?:\S*/)?(?:pytest|py\.test|phpunit|rspec)|(?:\S*/)?python[\d.]* -m (?:pytest|unittest)",
+            r"|(?:cargo|go) test)(?: |$)"
+        ))
+        .expect("built-in pattern")
+    });
+    let mut found = vec![];
+    for (step, whole) in whole_steps(line, root, 0) {
+        // Then the tests need what stands before them.
+        if step.is_empty() {
+            return None;
+        }
+        let Some(c) = tool.captures(&whole) else { continue };
+        // Npm finds the programs of the project itself, a shell does not.
+        let own =
+            c.name("node").filter(|m| !["npx ", "bunx "].iter().any(|n| whole[..m.start()].contains(n)));
+        let line = match own {
+            Some(m) => format!("{}npx {}", &whole[..m.start()], &whole[m.start()..]),
+            None => whole,
+        };
+        // Only a part of something larger, such as `if`, or cut in the middle of quoted words.
+        let odd = |q: char| line.matches(q).count() % 2 == 1;
+        if line.contains([';', '(', ')', '`', '#']) || line.ends_with('\\') || odd('\'') || odd('"') {
+            return None;
+        }
+        if !found.contains(&line) {
+            found.push(line);
+        }
+    }
+    let all = found.join(" && ");
+    (!all.is_empty() && all != line.trim()).then_some(all)
+}
+
+/// No test passed or failed, as far as the output says.
+fn no_result(c: &Checked) -> bool {
+    c.failed.is_empty() && c.passed.unwrap_or(0) == 0 && c.broken.unwrap_or(0) == 0
 }
 
 /// A script of package.json, with what npm runs before and after it.
@@ -3217,6 +3294,36 @@ mod tests {
         ] {
             assert_eq!(in_turn(line), want);
         }
+    }
+
+    #[test]
+    fn names_the_command_that_runs_only_the_tests() {
+        let root = std::env::temp_dir().join(format!("td-alone-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let alone = |scripts: &str, line: &str| {
+            fs::write(root.join("package.json"), format!("{{\"scripts\": {{{scripts}}}}}")).unwrap();
+            tests_alone(line, &root)
+        };
+        for (scripts, want) in [
+            (
+                r#""pretest": "if [ -d .git ]; then npm run build; fi", "test": "node --test --enable-source-maps out/*.js""#,
+                Some("node --test --enable-source-maps out/*.js"),
+            ),
+            (
+                r#""test": "npm run build && CI=1 jest -w 2", "build": "tsc && node pack.js""#,
+                Some("CI=1 npx jest -w 2"),
+            ),
+            (r#""test": "node a.js && npx vitest run""#, Some("npx vitest run")),
+            (r#""test": "node a.js && cross-env A=1 mocha""#, Some("cross-env A=1 npx mocha")),
+            (r#""test": "my-tool test""#, None),
+            (r#""test": "node a.js && cd app && jest""#, None),
+            (r#""test": "node a.js && jest -t 'a && b'""#, None),
+        ] {
+            assert_eq!(alone(scripts, "npm test").as_deref(), want, "{scripts}");
+        }
+        assert_eq!(alone("", "sh gen.sh && python3 -m pytest -q").as_deref(), Some("python3 -m pytest -q"));
+        assert_eq!(alone("", "python3 -m pytest -q"), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
