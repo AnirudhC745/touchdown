@@ -307,6 +307,9 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "skills" => {
+            if let Some(word) = a.words.first().filter(|word| word.as_str() != "list") {
+                return Err(format!("`{word}` is not a command for skills: list, add or remove."));
+            }
             let root = config::project_root(&dir).ok();
             let mine = skills::own(&home, root.as_deref());
             println!("{}", bold("Yours"));
