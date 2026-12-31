@@ -68,7 +68,7 @@ After `Ctrl+Z` Touchdown stands still, and no model is asked. A command that alr
 | `touchdown ref` | run this project's tests and give a verdict, whoever wrote the code |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
 | `touchdown skills`, `plugin`, `mcp` | extend it. Skills in `~/.agents/skills`, which other agents share, [work as your own](extending.md#skills) |
-| `touchdown stats` | time, cost and checks of your past requests here |
+| `touchdown stats` | time, cost and checks of your past requests here, and the cost by model if you used more than one |
 | `touchdown doctor` | check that everything is ready |
 
 `touchdown help` lists everything.
