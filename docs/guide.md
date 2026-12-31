@@ -224,6 +224,10 @@ In a Cargo workspace it tests every package. If `Cargo.toml` names `default-memb
 
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
+**Several projects in one repository.** When the top folder is no project itself and holds at least two, such as `backend` and `frontend`, the check of the repository runs as always. In most of these repositories that is pytest from the top, or nothing. After it, each project that the agent changed runs its own check in its own folder. If that fails, the agent has to repair it. At the end you read which projects were tested and which were not. A changed project that has no check, or whose tests cannot start, never counts as passed.
+
+Its limits: A project that was not changed does not run, also when it uses one that was. If only a script or another command changed files that git ignores, Touchdown does not know which project they belong to. When pytest runs from the top and only the tests in the folder of a Python project fail, you read "Not sure" and the agent is not sent back, because some tests only work from the top. After `touchdown parallel` only the check of the repository runs. A check that you set replaces all of this. Without a sandbox you are asked about each of these commands. This needs git, and Touchdown looks for projects in the first 20,000 folders only.
+
 **The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, or fail again in the same way, everything still runs, so the whole check always decides.
 
 **Problems right after an edit.** Off by default. With `edit_check = "auto"` in `config.toml`, a quick command such as `cargo check` runs after edits, and the model sees new problems at once. You can also write your own command there.

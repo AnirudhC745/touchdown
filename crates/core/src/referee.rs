@@ -1969,6 +1969,12 @@ fn absent(text: &str) -> Option<&str> {
     package.captures(text)?.iter().skip(1).flatten().next().map(|m| m.as_str())
 }
 
+/// Whether tests could not start because something has to be installed. No test may have failed.
+pub(crate) fn not_installed(root: &Path, line: &str, c: &Check) -> bool {
+    install::only_absent(root, line, &c.text, &c.failed).is_some()
+        || c.failed.is_empty() && lacks(&c.text).is_some()
+}
+
 /// Something that has to be installed. The code can also be at fault, for example with a wrong import.
 fn lacks(text: &str) -> Option<String> {
     static PROGRAM: OnceLock<Regex> = OnceLock::new();

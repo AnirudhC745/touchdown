@@ -18,7 +18,7 @@ use crate::sandbox::{self, Limits};
 use crate::skills::Skill;
 use crate::text::{middle_cut, one_line, some};
 use crate::ui::{Answer, Change, Event, Question, Ui};
-use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
+use crate::{Result, fetch, folders, mcp, parallel, plugins, prompt, shell};
 use ignore::{DirEntry, WalkState};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
@@ -142,6 +142,9 @@ pub struct Tools {
     pub(crate) boxed: bool,
     /// The user's answer to running the check without one.
     pub(crate) open_check: Mutex<Option<bool>>,
+    /// The same for the own checks of projects, each by its line.
+    open_own: Mutex<HashMap<String, bool>>,
+    pub(crate) projects: Mutex<folders::Projects>,
     /// The conversation contains text from web pages or tool servers.
     pub outside: AtomicBool,
     /// Where programs can stay after the command. `None` where nobody would see them.
@@ -489,6 +492,8 @@ impl Tools {
             for_ref: false,
             boxed: s.boxed,
             open_check: Default::default(),
+            open_own: Default::default(),
+            projects: Default::default(),
             outside: s.outside.into(),
             programs: s.programs,
             next_id: AtomicU64::new(1),
@@ -1110,6 +1115,8 @@ impl Tools {
         drop(wrote);
         if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
+            // Git may ignore it, and then nothing else sees it.
+            self.projects.lock().unwrap().changed([self.shown(full)].into_iter());
         }
         Ok(())
     }
@@ -1423,6 +1430,7 @@ impl Tools {
         }
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
+            self.projects.lock().unwrap().go = true;
         }
         let closed = self.cargo_closed(how.boxed, &o);
         let started = !closed && self.unfetched(how, &o).is_none();
@@ -1762,6 +1770,28 @@ impl Tools {
             )));
             return None;
         }
+        Some(self.check_line(line, near))
+    }
+
+    /// The own check of a project in this repository, and whether it passed without a test. `None` when the user
+    /// does not let it run.
+    pub(crate) fn check_own(&self, line: &str) -> Option<(Check, bool)> {
+        let ask = || {
+            let why = "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. The answer counts for this command until you close Touchdown.";
+            self.ask("Run this check without a sandbox?", line, why, None).is_ok()
+        };
+        if !self.boxed && !*self.open_own.lock().unwrap().entry(line.into()).or_insert_with(ask) {
+            return None;
+        }
+        // What the check of the whole repository said stays its result.
+        let whole = self.last_check.lock().unwrap().clone();
+        let check = self.check_line(line, false);
+        let own = std::mem::replace(&mut *self.last_check.lock().unwrap(), whole);
+        let empty = own.is_some_and(|c| c.ok && c.passed == Some(0));
+        Some((check, empty))
+    }
+
+    fn check_line(&self, line: &str, near: bool) -> Check {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
@@ -1792,7 +1822,7 @@ impl Tools {
         let text = middle_cut(&self.redactor.clean(&text), 12_000);
         let output = text.clone();
         self.ui.event(Event::ToolEnd { id, title, ok: done.ok, summary, diff: vec![], output, change: None });
-        Some(Check { text, hint: self.redactor.clean(&hint), ..done })
+        Check { text, hint: self.redactor.clean(&hint), ..done }
     }
 
     /// Pytest is not installed. What `unittest` can run may still show what broke, but never that all is well.

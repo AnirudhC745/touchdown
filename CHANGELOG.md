@@ -4,6 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- In a repository that only holds projects, such as `backend` and `frontend`, each project that the agent changed now also runs its own check, after the check that ran before. The end names the projects that were tested and those that were not, and a changed project without a result no longer counts as passed. Before, a broken frontend could end with "Check passed". Nothing changes for other repositories. See [The check](docs/guide.md#the-check)
+- `touchdown ref` and the agent understand a check like `cd 'my folder' && python3 -m pytest`: when pytest is missing, that is no failure
+
 ## 0.15.0 - 2026-12-31
 
 - `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts

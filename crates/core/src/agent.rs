@@ -16,7 +16,7 @@ use crate::text::{head, one_line, some};
 use crate::tools::{Setup, Tools, from_outside};
 use crate::trust::{INSTRUCTIONS, Trust, extras_of};
 use crate::ui::{Event, Status, Ui};
-use crate::{Result, mcp, plugins, prompt, sandbox, skills};
+use crate::{Result, folders, mcp, plugins, prompt, sandbox, skills};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -351,6 +351,7 @@ impl Agent {
         let (servers, failed) = mcp::start_all(&servers, &root, &home);
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
+        let own = o.check.is_none() && !brain.dir().join("check").exists();
         let check = match o.check {
             Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
             None => check_of(&brain, &root),
@@ -426,12 +427,14 @@ impl Agent {
             rules,
             programs: o.programs,
         })?;
+        tools.projects.lock().unwrap().on = own;
         let ids: Vec<String> = match o.resume {
             Some(_) => session.known(tools.brain.lock().unwrap().dir()).into_iter().map(|p| p.id).collect(),
             None => vec![],
         };
         let earlier = tools.undo.as_ref().and_then(|u| u.before(&ids).ok()).unwrap_or_default();
         tools.touched.lock().unwrap().extend(earlier.iter().map(|f| f.0.clone()));
+        tools.projects.lock().unwrap().changed(earlier.iter().map(|f| f.0.clone()));
         // An old conversation may not know the skills that were added since.
         let told = tools.skills().into_iter().map(|s| s.name);
         let told = told.filter(|n| system.contains(&format!("\n- {n}: "))).collect();
@@ -710,6 +713,7 @@ impl Agent {
             self.tools.unchecked.store(false, Ordering::Relaxed);
             self.tools.self_checked.store(false, Ordering::Relaxed);
         }
+        self.tools.projects.lock().unwrap().new_turn(new.is_none());
         self.tools.confirmed.lock().unwrap().clear();
         self.changed.clear();
         let mut added = String::new();
@@ -819,7 +823,30 @@ impl Agent {
         };
         // Only a tool that changes something waits for it. Without one there is nothing to undo, and the
         // save goes on by itself: the first one in a large project takes a while.
-        let result = self.work(&mut wait_for_save);
+        let mut rounds = 0;
+        let result = loop {
+            let result = self.work(&mut wait_for_save);
+            let Ok(whole @ (Outcome::Passed | Outcome::Builds | Outcome::Finished)) = result else {
+                break result;
+            };
+            self.note_changed();
+            if rounds > 0 && !self.tools.projects.lock().unwrap().go {
+                // The model left it as it is.
+                break Ok(Outcome::Failing);
+            }
+            match self.check_projects(whole) {
+                Ok(end) => break end,
+                Err(failed) if rounds == self.tools.router.config.read().unwrap().max_fix_rounds => {
+                    self.notice(format!("`{}` still fails after {rounds} attempts.", failed.0));
+                    break Ok(Outcome::Failing);
+                }
+                Err(failed) => self.push(Message::user(failed.1)),
+            }
+            rounds += 1;
+            self.failed = true;
+            self.tools.projects.lock().unwrap().go = false;
+        };
+        self.note_changed();
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
             match u.finish_since(&b, id, &one_line(input, 60), then) {
@@ -857,6 +884,78 @@ impl Agent {
         };
         self.log(&result, began.elapsed(), usage, spent);
         result
+    }
+
+    /// Notes which files changed since the last look in this turn.
+    fn note_changed(&self) {
+        let before = self.before.lock().unwrap().clone();
+        let mut p = self.tools.projects.lock().unwrap();
+        let (Some(undo), Some(before), true) = (&self.undo, before, p.on) else { return };
+        if touchdown_brain::is_only_a_folder(&self.tools.root)
+            && let Ok(now) = undo.save()
+        {
+            let files = undo.changed(p.seen.as_ref().unwrap_or(&before), &now).unwrap_or_default();
+            p.changed(files.into_iter().map(|c| c.1));
+            p.seen = Some(now);
+        }
+    }
+
+    /// Once the check of the whole repository has nothing to repair: the own check of each changed project.
+    /// Returns how the work ends, or the command that failed and what the model should hear of it.
+    fn check_projects(
+        &self,
+        whole: Outcome,
+    ) -> Result<Result<Outcome, touchdown_models::Error>, (String, String)> {
+        let projects = || self.tools.projects.lock().unwrap();
+        let go = Some(projects()).is_some_and(|p| p.on && p.go);
+        let files = projects().waits.clone();
+        let parts = if go { folders::find(&self.tools.root) } else { vec![] };
+        if parts.is_empty() {
+            return Ok(Ok(whole));
+        }
+        for part in &parts {
+            if !files.iter().any(|f| folders::owner(&parts, f) == Some(&part.name)) {
+                continue;
+            }
+            let Some(line) = &part.line else {
+                projects().note(part, Err("changed, no check found"));
+                continue;
+            };
+            let check = self.tools.check_own(line);
+            if let Err(e) = self.tools.cancel.check() {
+                return Ok(Err(e));
+            }
+            let result = match check {
+                None => Err("changed, not allowed to run"),
+                Some((c, empty)) if c.ok => Ok(part.builds || empty),
+                Some((c, _)) if c.unknown() || crate::referee::not_installed(&self.tools.root, line, &c) => {
+                    Err("changed, its tests cannot run here")
+                }
+                // Pytest from the top looks at it too, and some tests only run from there.
+                Some(_) if part.python && self.tools.check.is_some() => Err(folders::UNSURE),
+                Some((c, _)) => {
+                    let text = format!(
+                        "(Automatic check, not written by the user.) `{line}` failed:\n{}{}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
+                        c.text,
+                        self.about(&c),
+                    );
+                    return Err((line.clone(), text));
+                }
+            };
+            projects().note(part, result);
+        }
+        let mut p = projects();
+        p.waits.clear();
+        p.words(&parts, whole != Outcome::Finished).into_iter().for_each(|w| self.notice(w));
+        let outside = files.iter().any(|f| folders::owner(&parts, f).is_none());
+        Ok(Ok(match whole {
+            _ if p.results.values().any(|r| *r != folders::PASSED) => Outcome::Finished,
+            // The check of the whole repository had no result, or nothing says that all was tested.
+            Outcome::Finished if self.tools.check.is_some() || p.results.is_empty() || outside => whole,
+            _ if p.builds => Outcome::Builds,
+            Outcome::Finished => Outcome::Passed,
+            _ => whole,
+        }))
     }
 
     /// Notes where the time and money of this turn went.
