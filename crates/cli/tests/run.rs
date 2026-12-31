@@ -420,3 +420,37 @@ fn parallel_agents_follow_the_rules_of_the_project() {
     assert_eq!(b.text(), "x", "{s}");
     assert!(b.1.chats().iter().any(|c| c["messages"].to_string().contains("echo *")), "{s}");
 }
+
+#[test]
+fn limits_and_prices_are_real_numbers() {
+    let b = Bed::new("amounts", vec![]);
+    let odd = ["nan", "NaN", "inf", "-inf", "-1", "1e999", "five", ""];
+    for n in odd {
+        let (good, s) = said(&mut b.start(&["run", &format!("--limit={n}"), "go"]));
+        assert!(!good && s.contains("--limit needs a number of dollars, 0 or more"), "{n}: {s}");
+        let price = format!("--input-price={n}");
+        let (good, s) = said(&mut b.start(&["login", "mine", "--url", "http://localhost:1/v1", &price]));
+        assert!(!good && s.contains("--input-price needs a number, 0 or more"), "{n}: {s}");
+    }
+    fs::create_dir_all(b.0.join("home")).unwrap();
+    let write = |text: &str| fs::write(b.0.join("home/config.toml"), text).unwrap();
+    for n in ["nan", "inf", "-inf", "-1", "-0.5"] {
+        for text in [
+            format!("mode = 'ask'\nspend_limit_usd = {n}\n"),
+            format!("mode = 'ask'\ncheck_minutes = {n}\n"),
+            format!("[providers.mine]\noutput_price = {n}\n"),
+        ] {
+            write(&text);
+            let (good, s) = said(&mut b.start(&["run", "go"]));
+            let says = s.contains("config.toml has a mistake") && s.contains("line 2");
+            assert!(!good && says && s.contains("0 or more"), "{text}: {s}");
+        }
+    }
+    assert!(asked_nothing(&b));
+    // Zero means to be asked at once, and whole numbers count as well.
+    write("spend_limit_usd = 0\ncheck_minutes = 3\n[providers.mine]\ninput_price = 1\n");
+    for args in [&["config"][..], &["--limit", "$5", "config"], &["--limit=0.5", "config"]] {
+        let (good, s) = said(&mut b.start(args));
+        assert!(good, "{s}");
+    }
+}

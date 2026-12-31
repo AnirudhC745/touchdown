@@ -220,8 +220,12 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
         }
         conf.format = f.into();
     }
-    let number =
-        |n: &str| a.get(n).map(|v| v.parse::<f64>().map_err(|_| format!("--{n} needs a number"))).transpose();
+    let number = |n: &str| {
+        let read = |v| {
+            touchdown_core::config::amount(v).ok_or(format!("--{n} needs a number, 0 or more, not `{v}`."))
+        };
+        a.get(n).map(read).transpose()
+    };
     conf.context = number("context")?.map(|n| n as u64).or(conf.context);
     conf.input_price = number("input-price")?.or(conf.input_price);
     conf.output_price = number("output-price")?.or(conf.output_price);

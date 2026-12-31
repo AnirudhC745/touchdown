@@ -266,9 +266,9 @@ pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
     /// Dollars per million tokens, if you want costs counted.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "read_price")]
     pub input_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "read_price")]
     pub output_price: Option<f64>,
 }
 
@@ -279,10 +279,12 @@ pub struct Config {
     pub model: String,
     pub mode: Mode,
     /// A session stops and asks at this many dollars.
+    #[serde(deserialize_with = "read_amount")]
     pub spend_limit_usd: f64,
     /// How many times a failing check is sent back to the model.
     pub max_fix_rounds: u32,
     /// The check is stopped after this many minutes.
+    #[serde(deserialize_with = "read_amount")]
     pub check_minutes: f64,
     /// How long models think.
     #[serde(skip_serializing_if = "Think::is_auto")]
@@ -384,6 +386,24 @@ impl Default for Config {
             notify: true,
         }
     }
+}
+
+/// An amount such as dollars or minutes: neither below zero, nor endless, nor `nan`, which is never above a limit.
+pub fn amount(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|n| is_amount(*n))
+}
+
+fn is_amount(n: f64) -> bool {
+    n.is_finite() && n >= 0.0
+}
+
+fn read_amount<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    let n = f64::deserialize(d)?;
+    is_amount(n).then_some(n).ok_or_else(|| serde::de::Error::custom("this has to be a number, 0 or more"))
+}
+
+fn read_price<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
+    read_amount(d).map(Some)
 }
 
 /// The text of a file with settings, or `None` if there is none. One that is there and cannot be read is an

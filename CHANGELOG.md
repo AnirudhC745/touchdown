@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
 - `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
 - A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
+- `--limit`, `spend_limit_usd`, `check_minutes` and the prices of a provider take only real numbers, 0 or more. Before, `--limit inf` meant that there was no limit at all
 
 ## 0.14.0 - 2026-12-31
 

@@ -221,8 +221,8 @@ fn start(raw: Vec<String>) -> Res {
         config.model = m.into();
     }
     if let Some(l) = a.get("limit") {
-        config.spend_limit_usd =
-            l.trim_start_matches('$').parse().map_err(|_| "--limit needs a number of dollars")?;
+        config.spend_limit_usd = config::amount(l.trim_start_matches('$'))
+            .ok_or_else(|| format!("--limit needs a number of dollars, 0 or more, such as 5, not `{l}`."))?;
     }
     if let Some(m) = a.get("mode") {
         config.mode = match m {
