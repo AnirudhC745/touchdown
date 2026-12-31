@@ -2045,6 +2045,9 @@ impl Tools {
     }
 
     fn start_agents(&self, id: u64, a: &Value) -> Result<Out> {
+        if self.mode() == Mode::Plan {
+            return Err("Plan mode is on: no agents may be started. Describe the plan instead.".into());
+        }
         let list = entries(a);
         let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
         let mut goals: Vec<parallel::Goal> = vec![];

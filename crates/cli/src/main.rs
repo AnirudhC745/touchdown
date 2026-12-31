@@ -1,5 +1,19 @@
 //! The `touchdown` command.
 
+/// As in the standard library, but whoever reads may stop early, as in `touchdown doctor | head -4`. The work
+/// then goes on to its end without a word, so that temporary folders go away and the exit code stays right.
+macro_rules! print {
+    ($($t:tt)*) => { $crate::put(format_args!($($t)*)) };
+}
+macro_rules! println {
+    () => { $crate::put(format_args!("\n")) };
+    ($($t:tt)*) => { $crate::put(format_args!("{}\n", format_args!($($t)*))) };
+}
+/// Nothing depends on what goes to stderr, so it does not matter when nobody reads it.
+macro_rules! eprintln {
+    ($($t:tt)*) => { drop(std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*)))) };
+}
+
 mod acp;
 mod args;
 mod json;
@@ -25,7 +39,7 @@ use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
 use touchdown_models::{Cancel, Kind};
 use touchdown_tui::picture::{Live, Picture};
-use touchdown_tui::plain::Plain;
+use touchdown_tui::plain::{Plain, can_ask, stop_unread};
 use touchdown_tui::style::{accent, bold, clean, dim, green, red};
 
 const HELP: &str = "\
@@ -175,6 +189,14 @@ const COMMANDS: &[&str] = &[
 
 type Res = Result<ExitCode, String>;
 
+fn put(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::stdout().write_fmt(text)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("could not write to the terminal or file: {e}");
+    }
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     match start(raw) {
@@ -285,7 +307,7 @@ fn start(raw: Vec<String>) -> Res {
             println!("{}", dim("Files that git ignores are not covered."));
             ok()
         }
-        "parallel" => run_parallel(router, &dir, &a.words),
+        "parallel" => run_parallel(router, &a.words, o),
         "login" | "connect" => setup::login(&home, &a),
         "logout" | "disconnect" => {
             setup::logout(&home, a.words.first().map_or("tensorfactory", String::as_str))
@@ -630,10 +652,12 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         let brain = Brain::open(&root, &router.home().0).map_err(|e| e.to_string())?;
         o.resume = Some(conversation(&brain, which)?);
     }
-    let lines = Arc::new(json::Json::default());
-    let ui: Arc<dyn Ui> = if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"))) };
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
+    stop_unread(&cancel);
+    let lines = Arc::new(json::Json::new(cancel.clone()));
+    let ui: Arc<dyn Ui> =
+        if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"), cancel.clone())) };
     let mut agent = Agent::new(router, ui, cancel, o)?;
     if as_json {
         json::start(&agent.status(), agent.root());
@@ -694,21 +718,29 @@ impl Ui for Named {
         }
     }
     fn ask(&self, q: &touchdown_core::Question) -> touchdown_core::Answer {
-        self.1.ask(q)
+        // Each agent asks for itself, so the question says which one it is.
+        self.1.ask(&Question { title: format!("[{}] {}", self.0 + 1, q.title), ..q.clone() })
     }
 }
 
-fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
+fn run_parallel(router: Arc<Router>, goals: &[String], o: Options) -> Res {
     if goals.len() < 2 {
         return Err(
             "Give at least two tasks: touchdown parallel \"add tests for login\" \"fix the footer\"".into()
         );
     }
+    match o.mode {
+        Mode::Plan => return Err(parallel::PLAN_ONLY_READS.into()),
+        Mode::Ask if !can_ask() => {
+            return Err("Ask mode needs somebody at a terminal who approves each change, so nothing was started. To let the agents work alone, add `--mode auto`.".into());
+        }
+        _ => {}
+    }
     signed_in(&router)?;
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
-    let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::default())) };
-    let r = parallel::run(router.clone(), &ui, &cancel, dir, goals)?;
+    let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::new(false, cancel.clone()))) };
+    let r = parallel::run(router.clone(), &ui, &cancel, &o.dir, goals, o.check, o.mode)?;
     println!();
     for (i, p) in r.pieces.iter().enumerate() {
         let (good, text) = touchdown_tui::describe(p);

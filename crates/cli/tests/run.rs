@@ -454,3 +454,186 @@ fn limits_and_prices_are_real_numbers() {
         assert!(good, "{s}");
     }
 }
+
+#[test]
+fn parallel_agents_run_the_check_that_you_set() {
+    if no_sandbox() {
+        return;
+    }
+    // The one that would be found by itself always passes.
+    let go = |name: &str, set: Option<&str>, more: &[&str]| {
+        let answers = std::iter::once(edit()).chain((0..40).map(|_| Answer::text("done"))).collect();
+        let b = Bed::new(name, answers);
+        fs::write(b.0.join("app/Makefile"), "test:\n\t@true\n").unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-qm", "make"]] {
+            let mut c = Command::new("git");
+            c.args(["-c", "user.name=t", "-c", "user.email=t@localhost"]).args(args);
+            assert!(c.current_dir(b.0.join("app")).status().unwrap().success());
+        }
+        fs::create_dir_all(b.0.join("home")).unwrap();
+        fs::write(b.0.join("home/config.toml"), "max_fix_rounds = 1\n").unwrap();
+        if let Some(c) = set {
+            assert!(said(&mut b.start(&["check", c])).0);
+        }
+        let (good, s) = said(&mut b.start(&[&["parallel", "one", "two"], more].concat()));
+        // What fails its check stays on a branch.
+        assert_eq!(good, b.text() == "y", "{s}");
+        (good, s)
+    };
+    // Passes before the edit, so the failure is new.
+    let fails = "echo seen here; grep -q x a.txt";
+    let (good, s) = go("parallel-check", Some(fails), &[]);
+    assert!(!good && s.contains("echo seen here"), "{s}");
+    let (good, s) = go("parallel-option", Some("true"), &["--check", fails]);
+    assert!(!good && s.contains("echo seen here"), "{s}");
+    // `--check ""` means none, also when one is set.
+    let (good, s) = go("parallel-none", Some(fails), &["--check", ""]);
+    assert!(good && !s.contains("Check "), "{s}");
+    let (good, s) = go("parallel-found", None, &[]);
+    assert!(good && s.contains("Check make test"), "{s}");
+}
+
+#[test]
+fn parallel_agents_do_not_start_without_leave() {
+    let b = Bed::new("parallel-mode", (0..4).map(|_| edit()).collect());
+    let head = || fs::read(b.0.join("app/.git/logs/HEAD")).unwrap();
+    let start = head();
+    let two = ["parallel", "one", "two"];
+    for (mode, says) in [("plan", "Plan mode only reads"), ("ask", "Ask mode needs somebody at a terminal")] {
+        let _ = fs::remove_file(b.0.join("home/config.toml"));
+        let (good, option) = said(&mut b.start(&[&["--mode", mode], &two[..]].concat()));
+        assert!(!good && option.contains(says) && option.contains("--mode auto"), "{option}");
+        fs::create_dir_all(b.0.join("home")).unwrap();
+        fs::write(b.0.join("home/config.toml"), format!("mode = '{mode}'\n")).unwrap();
+        let (good, config) = said(&mut b.start(&two));
+        assert!(!good && config == option, "{config}");
+    }
+    assert!(b.1.chats().is_empty());
+    assert!(b.text() == "x" && head() == start);
+    // The option counts more than the settings.
+    if !no_sandbox() {
+        let (_, s) = said(&mut b.start(&[&["--mode", "auto"], &two[..]].concat()));
+        assert!(b.text() == "y" && head() != start, "{s}");
+    }
+}
+
+/// Two agents ask one person, who answers only what is on the screen, or ends it all.
+#[test]
+fn parallel_agents_ask_the_person_at_the_terminal() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    for answer in ["y\n", "n\n", "stop"] {
+        let answers = [edit(), edit()].into_iter().chain((0..9).map(|_| Answer::text("done")));
+        let b = Bed::new(&format!("parallel-ask-{}", answer.trim()), answers.collect());
+        let (mut person, mut terminal) = (0, 0);
+        let none = std::ptr::null_mut();
+        // The two last parts are a different type of pointer on each system.
+        assert_eq!(unsafe { libc::openpty(&mut person, &mut terminal, none, none as _, none as _) }, 0);
+        let (mut person, terminal) =
+            unsafe { (fs::File::from_raw_fd(person), fs::File::from_raw_fd(terminal)) };
+        // Typed before there is a question, so it answers none.
+        person.write_all(b"y\ny\ny\n").unwrap();
+        let mut c = b.start(&["--mode", "ask", "parallel", "one", "two"]);
+        c.stdin(terminal.try_clone().unwrap()).stderr(terminal).stdout(Stdio::null());
+        let mut child = c.spawn().unwrap();
+        // Its copies of the terminal go, so that reading ends with the program.
+        drop(c);
+        let (mut seen, mut asked, mut some) = (String::new(), 0, [0; 4096]);
+        while let Ok(n @ 1..) = person.read(&mut some) {
+            seen += &String::from_utf8_lossy(&some[..n]);
+            while seen.matches("Allow? [y/N]").count() > asked {
+                assert_eq!(b.text(), "x", "{seen}");
+                asked += 1;
+                match answer {
+                    "stop" => unsafe { assert_eq!(libc::kill(child.id() as i32, libc::SIGTERM), 0) },
+                    _ => person.write_all(answer.as_bytes()).unwrap(),
+                }
+            }
+        }
+        child.wait().unwrap();
+        if answer == "stop" {
+            assert!(asked == 1 && b.text() == "x" && b.1.chats().len() == 2, "{seen}");
+            continue;
+        }
+        assert_eq!(asked, 2, "{seen}");
+        assert!(seen.contains("[1] Edit a.txt?") && seen.contains("[2] Edit a.txt?"), "{seen}");
+        assert_eq!(b.text(), if answer == "y\n" { "y" } else { "x" }, "{seen}");
+    }
+}
+
+/// As with `touchdown run "fix it" | head -4`: it costs nothing more, and ends as after Ctrl+C.
+#[test]
+fn work_that_nobody_reads_is_stopped() {
+    if no_sandbox() {
+        return;
+    }
+    let text = |r: &mut dyn std::io::Read| {
+        let mut s = vec![];
+        r.read_to_end(&mut s).unwrap();
+        String::from_utf8_lossy(&s).into_owned()
+    };
+    let mut beds = vec![];
+    for (i, more) in [&[][..], &["-q"], &["--json"], &["2>&1"]].iter().enumerate() {
+        let b = Bed::new(
+            &format!("unread-{i}"),
+            vec![edit(), slow(), Answer::text("more"), Answer::text("more")],
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        let both = more == &["2>&1"];
+        let mut c = b.start(&[&["run", "fix it"][..], if both { &[] } else { *more }].concat());
+        if both {
+            c.stderr(writer.try_clone().unwrap());
+        }
+        c.stdout(writer);
+        let mut child = c.spawn().unwrap();
+        drop(c);
+        b.at_work(&mut child, 2);
+        drop(reader);
+        assert_eq!(child.wait().unwrap().code(), Some(130), "{more:?}");
+        let said = child.stderr.take().map(|mut e| text(&mut e)).unwrap_or_default();
+        assert!(!said.contains("panicked") && !said.contains("Broken pipe"), "{more:?}: {said}");
+        assert_eq!((b.1.chats().len(), b.text().as_str()), (2, "y"), "{more:?}");
+        beds.push(b);
+    }
+    // Long enough for the last one to write its file, if it still ran.
+    std::thread::sleep(Duration::from_secs(3));
+    for b in beds {
+        assert!(!b.0.join("app/late.txt").exists());
+        assert!(b.undo().contains("Undid \"fix it\""));
+        assert_eq!(b.text(), "x");
+    }
+
+    // Some programs read from a socket instead. There the next line shows that the reader is gone.
+    for more in [&[][..], &["--json"]] {
+        let call = |old: &str, new: &str| {
+            let edit = json!({"path": "a.txt", "old": old, "new": new});
+            Answer::Calls("On it.".into(), vec![("edit_file".into(), edit)])
+        };
+        let b = Bed::new("unread-socket", vec![call("x", "y"), call("y", "z"), Answer::text("done")]);
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        let mut c = b.start(&[&["run", "fix it"][..], more].concat());
+        let o = c.stdout(std::os::fd::OwnedFd::from(writer)).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.code() == Some(130) && !said.contains("panicked"),
+            "{more:?} {:?}: {said}",
+            o.status
+        );
+        assert_eq!(b.1.chats().len(), 1, "{more:?}");
+    }
+}
+
+/// As with `touchdown doctor | head -4`, but whoever reads is gone before the first line.
+#[test]
+fn it_ends_quietly_when_nobody_reads_on() {
+    let b = Bed::new("closed", vec![]);
+    for args in [&["doctor"][..], &["config"], &["skills"], &["check"], &["brain"], &["stats"], &["help"]] {
+        let code = b.start(args).output().unwrap().status.code();
+        let mut c = b.start(args).spawn().unwrap();
+        drop(c.stdout.take());
+        let o = c.wait_with_output().unwrap();
+        let s = String::from_utf8_lossy(&o.stderr);
+        assert!(s.is_empty() && o.status.code() == code, "{args:?} {:?} {code:?}: {s}", o.status);
+    }
+}

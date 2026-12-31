@@ -23,7 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - A slip after `/mode`, such as `/mode aks`, changes nothing and names the choices. Before, any unknown word switched to the next mode, so in Plan mode a slip let the agent work alone
-- Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found a check, or a build, keeps it
+- Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found tests keeps its check. If it found only a build, the build stays, except in a Python project: there the tests are run instead
 - A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
 - `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
 - A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
@@ -31,6 +31,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `/mode` and `Enter` switches the mode. Before, it opened the list of models, because `/model` begins with the same letters
 - The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
 - `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
+- `touchdown parallel` runs the check that you set with `touchdown check`, or give with `--check`. Before, it ignored both and ran only what it found by itself
+- `touchdown doctor | head -4` and similar lines end quietly. Before, they ended with a crash message
+- `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
+- When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
+- `touchdown run "..." | head` stops the work when nobody reads any more, as `Ctrl+C` does: no more requests to the model, and `touchdown undo` takes back what was done. Before, it ended with a crash message, and with `--json` it went on to its end and spent money on work that nobody saw
 
 ## 0.14.0 - 2026-12-31
 

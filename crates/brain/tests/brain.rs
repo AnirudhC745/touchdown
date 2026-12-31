@@ -244,6 +244,48 @@ fn finds_tests_for_pytest_in_deeper_folders() {
     assert_eq!(check_command(&p), None);
 }
 
+/// A build says nothing about the tests, so in a Python project they win, wherever they are.
+#[test]
+fn tests_for_pytest_win_over_a_build_in_a_python_project() {
+    let t = temp("tests-first");
+    let p = t.join("p");
+    let check = |files: &[(&str, &str)]| {
+        fs::remove_dir_all(&p).unwrap();
+        for (f, text) in files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert!(build_command(&p).is_some(), "{files:?}");
+        check_command(&p)
+    };
+    let pytest = Some("python3 -m pytest -q".to_string());
+    let (make, npm) =
+        (("Makefile", "build:\n\ttrue\n"), ("package.json", r#"{"scripts":{"build":"vite build"}}"#));
+    let deep = ("tests/unit/test_a.py", "def test_a(): pass\n");
+    for sign in [
+        ("pyproject.toml", ""),
+        ("setup.py", ""),
+        ("setup.cfg", ""),
+        ("requirements.txt", "flask\n"),
+        ("requirements-dev.txt", ""),
+        ("pytest.ini", "[pytest]\n"),
+        ("tox.ini", "[pytest]\n"),
+    ] {
+        assert_eq!(check(&[make, sign, deep]), pytest, "{sign:?}");
+        assert_eq!(check(&[npm, sign, deep]), pytest, "{sign:?}");
+        // Without tests the build stays.
+        assert_eq!(check(&[make, sign]), None, "{sign:?}");
+    }
+    assert_eq!(check(&[make, deep]), None);
+    // A tox.ini that has nothing to do with pytest is no sign.
+    assert_eq!(check(&[make, ("tox.ini", "[flake8]\n"), deep]), None);
+    // In the usual folders they have always won, in every project.
+    assert_eq!(check(&[make, ("tests/test_a.py", "def test_a(): pass\n")]), pytest);
+    // Another command for tests keeps its place.
+    let both = ("Makefile", "build:\n\ttrue\ntest:\n\ttrue\n");
+    assert_eq!(check(&[both, ("pyproject.toml", ""), deep]).as_deref(), Some("make test"));
+}
+
 #[test]
 fn deeper_tests_for_pytest_change_no_other_check() {
     let t = temp("deeper-same");

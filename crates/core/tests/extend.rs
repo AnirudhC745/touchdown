@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use touchdown_core::trust::{Trust, project_extras};
 use touchdown_core::ui::Member;
-use touchdown_core::{Agent, Answer, Event, Outcome, parallel, plugins};
+use touchdown_core::{Agent, Answer, Event, Mode, Outcome, parallel, plugins};
 use touchdown_models::Cancel;
 use touchdown_models::fake::Answer as Reply;
 
@@ -146,7 +146,8 @@ fn parallel_agents_merge_and_resolve_conflicts() {
     let goals = ["first job".to_string(), "second job".to_string()];
     let ui = b.ui.clone();
     let make = move |_: usize| -> Arc<dyn touchdown_core::Ui> { ui.clone() };
-    let run = || parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals);
+    let run =
+        || parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals, None, Mode::Auto);
     assert!(run().unwrap_err().contains("one commit"));
     git(&b.project, &["add", "-A"]);
     git(&b.project, &["commit", "-qm", "start"]);
@@ -650,8 +651,9 @@ fn cut_off(stop: bool, again: bool) -> (Bed, Agent, Vec<Member>) {
         find(&|e| matches!(e, Event::Crew(_)));
         let all = ui.events.lock().unwrap().clone();
         let who = all.into_iter().find_map(|e| if let Event::Crew(m) = e { Some(m) } else { None }).unwrap();
-        assert!(!who[0].again.go_on(), "it works");
         if stop {
+            // Only here: without a stop it fails by itself, and on a slow computer that has happened by now.
+            assert!(!who[0].again.go_on(), "it works");
             find(&|e| match e {
                 Event::Member(0, e) => matches!(&**e, Event::ToolStart { name, .. } if name == "shell"),
                 _ => false,
@@ -957,4 +959,155 @@ fn notes_about_connections_that_cannot_be_read_are_not_passed_over() {
     let events = b.ui.events.lock().unwrap();
     let said = |e: &&Event| matches!(e, Event::Notice(n) if n.contains("apps.json cannot be read"));
     assert_eq!(events.iter().filter(said).count(), 1);
+}
+
+#[test]
+fn parallel_agents_do_not_start_in_plan_mode() {
+    let b = crew_bed(&[("a.py", "a\n"), ("b.py", "b\n")], [("a.py", "a", "A"), ("b.py", "b", "B")]);
+    let ui = b.ui.clone();
+    let make = move |_: usize| -> Arc<dyn touchdown_core::Ui> { ui.clone() };
+    let goals = ["left".to_string(), "right".to_string()];
+    let run =
+        parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals, None, Mode::Plan);
+    assert_eq!(run.unwrap_err(), parallel::PLAN_ONLY_READS);
+    // Inside the app, not even the small model is asked whether the parts are the same.
+    let mut a = b.agent_with(|o| o.mode = Mode::Plan);
+    a.turn("do both").unwrap();
+    assert!(b.tool_results()[0].contains("no agents may be started"), "{:?}", b.tool_results());
+    assert_eq!(b.fake.chats().len(), 2);
+    assert_eq!(b.read("a.py"), "a\n");
+}
+
+/// Both change `same.txt`, so there is a conflict, and with both the check fails until `fix.py` is there.
+fn clash() -> Bed {
+    let files = [("a.txt", "a\n"), ("b.txt", "b\n"), ("same.txt", "start\n")];
+    let mut started = false;
+    let b = Bed::new(&files, move |req| {
+        let m = req["messages"].as_array().unwrap();
+        let text = last(req);
+        if m.last().unwrap()["role"] == "tool" {
+            return Reply::text("done");
+        }
+        let edit = |p: &str, o: &str, n: &str| ("edit_file".into(), json!({"path": p, "old": o, "new": n}));
+        if text.contains("stopped with conflicts") {
+            let read = ("read_file".into(), json!({"path": "same.txt"}));
+            let write = ("write_file".into(), json!({"path": "same.txt", "content": "one and two\n"}));
+            return Reply::Calls(String::new(), vec![read, write]);
+        }
+        if text.contains("Several changes were just merged") {
+            return Reply::call("write_file", json!({"path": "fix.py", "content": "fixed\n"}));
+        }
+        if text.contains("left job") && !text.contains("do both") || text.contains("left job\\n\\n(You are") {
+            return Reply::Calls(
+                String::new(),
+                vec![edit("a.txt", "a", "A"), edit("same.txt", "start", "one")],
+            );
+        }
+        if text.contains("right job") {
+            return Reply::Calls(
+                String::new(),
+                vec![edit("b.txt", "b", "B"), edit("same.txt", "start", "two")],
+            );
+        }
+        match std::mem::replace(&mut started, true) {
+            false => crew(&["left", "right"]),
+            true => Reply::text("ok"),
+        }
+    });
+    git(&b.project, &["add", "-A"]);
+    git(&b.project, &["commit", "-qm", "start"]);
+    b
+}
+
+const BOTH: &str = "grep -q A a.txt && grep -q B b.txt || exit 0; grep -q fixed fix.py";
+
+#[test]
+fn combining_and_repairing_ask_as_well() {
+    // From the command line. The third one combines and repairs.
+    for yes in [true, false] {
+        let b = clash();
+        let uis: Vec<Arc<common::Watch>> = (0..3).map(|_| Default::default()).collect();
+        for (i, ui) in uis.iter().enumerate() {
+            let n = if i < 2 || yes { 9 } else { 0 };
+            ui.answers.lock().unwrap().extend((0..n).map(|_| Answer::Yes));
+        }
+        let make = |i: usize| -> Arc<dyn touchdown_core::Ui> { uis[i].clone() };
+        let goals = ["left job".to_string(), "right job".to_string()];
+        let check = Some(BOTH.to_string());
+        let stop = Cancel::default();
+        let r = parallel::run(b.router.clone(), &make, &stop, &b.project, &goals, check, Mode::Ask).unwrap();
+        let asked = |i: usize| -> Vec<String> {
+            uis[i].asked.lock().unwrap().iter().map(|q| q.title.clone()).collect()
+        };
+        assert!(asked(0).len() == 2 && asked(1).len() == 2, "{:?} {:?}", asked(0), asked(1));
+        assert!(asked(2)[0].contains("same.txt"), "{:?}", asked(2));
+        assert_eq!(asked(2).iter().any(|t| t.contains("fix.py")), yes, "{:?}", asked(2));
+        assert_eq!(r.placed && b.project.join("fix.py").exists(), yes, "{r:?}");
+        assert!(yes || b.read("same.txt") != "one and two\n");
+    }
+    // Inside the app.
+    let b = clash();
+    b.ui.answers.lock().unwrap().extend((0..20).map(|_| Answer::Yes));
+    let mut a = b.agent_with(|o| {
+        o.mode = Mode::Ask;
+        o.check = Some(BOTH.into());
+    });
+    a.turn("do both").unwrap();
+    let asked = b.ui.asked.lock().unwrap();
+    for f in ["same.txt", "fix.py"] {
+        let combining =
+            |q: &&touchdown_core::Question| q.title.starts_with("Combining: ") && q.title.contains(f);
+        assert!(asked.iter().any(|q| combining(&q)), "{f}: {asked:?}");
+    }
+    assert_eq!(b.read("same.txt"), "one and two\n");
+}
+
+#[test]
+fn a_mode_that_changes_while_helpers_work_counts_for_their_work() {
+    use std::sync::{OnceLock, RwLock};
+    for (mode, yes) in [(Mode::Plan, false), (Mode::Ask, true), (Mode::Ask, false)] {
+        let now: Arc<OnceLock<Arc<RwLock<Mode>>>> = Default::default();
+        let switch = now.clone();
+        let (mut started, mut edited) = (false, 0);
+        let b = Bed::new(&[("a.py", "a\n"), ("b.py", "b\n")], move |req| {
+            let text = last(req);
+            let helper = text.contains("(You are one of 2");
+            if req["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
+                edited += helper as usize;
+                if helper && edited == 2 {
+                    *switch.get().unwrap().write().unwrap() = mode;
+                }
+                return Reply::text("done");
+            }
+            if helper {
+                let f = if text.contains("left job\\n\\n(You are") { "a" } else { "b" };
+                let new = f.to_uppercase();
+                return Reply::call("edit_file", json!({"path": format!("{f}.py"), "old": f, "new": new}));
+            }
+            match std::mem::replace(&mut started, true) {
+                false => crew(&["left", "right"]),
+                true => Reply::text("ok"),
+            }
+        });
+        git(&b.project, &["add", "-A"]);
+        git(&b.project, &["commit", "-qm", "start"]);
+        if yes {
+            b.ui.answers.lock().unwrap().push(Answer::Yes);
+        }
+        let mut a = b.agent();
+        assert!(now.set(a.tools.mode.clone()).is_ok());
+        a.turn("do both").unwrap();
+        let new = if yes { ("A\n", "B\n") } else { ("a\n", "b\n") };
+        assert_eq!((b.read("a.py").as_str(), b.read("b.py").as_str()), new, "{mode:?}");
+        let asked = b.ui.asked.lock().unwrap();
+        assert_eq!(asked.len(), (mode == Mode::Ask) as usize, "{asked:?}");
+        assert!(
+            asked.iter().all(|q| q.title.contains("combined work") && q.detail == "a.py\nb.py"),
+            "{asked:?}"
+        );
+        // Nothing is lost.
+        assert_eq!(git(&b.project, &["branch"]).contains("touchdown/"), !yes);
+        let said = b.tool_results()[0].clone();
+        assert_eq!(said.contains(&format!("{mode:?} mode was turned on")), !yes, "{said}");
+    }
 }

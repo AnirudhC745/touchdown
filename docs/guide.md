@@ -157,6 +157,8 @@ This needs a git project. Several agents help most with a job that has large, se
 
 From the command line, `touchdown parallel "add tests for login" "translate the settings page"` does the same and commits the result. There, commit your own changes first.
 
+Agents follow the mode, also while it changes. In *Ask* each of them asks you before it changes something, and so does the one that combines the work. If you switch to *Ask* while they work, you are also asked before the combined work goes into your project. In *Plan* no agents start. If you switch to *Plan* while they work, what they already did is kept on a branch. `touchdown parallel` takes the mode from `--mode` or from `config.toml`: with `plan`, and with `ask` when nobody is at the terminal, it says so and starts nothing.
+
 ## Apps and servers that stay open
 
 Ask for it, for example "open the app, I want to try it" or "start the dev server". The agent starts it so that it stays open while you talk about something else. The last line of the window says that it runs. It ends when you close it, when you type `/stop`, when the agent stops it, and always when you leave Touchdown. `/stop` ends all of them, `/stop 2` only the second. At most four can be open at once.
@@ -197,6 +199,8 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 ```
 
 `outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+
+If whoever reads the output goes away, as in `touchdown run "..." | head`, the work stops as with `Ctrl+C`, and `touchdown undo` takes back what was done. To let it work to its end, write the output to a file.
 
 ## Editors
 

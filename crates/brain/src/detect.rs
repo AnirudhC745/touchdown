@@ -134,8 +134,18 @@ pub fn check_command(root: &Path) -> Option<String> {
     if has("build/CTestTestfile.cmake") {
         return Some(ctest.into());
     }
-    // Comes last, and only where not even a build is known, so nothing that was found before changes.
-    (build_command(root).is_none() && deep_pytest(root)).then(|| format!("{} -m pytest -q", python_of(root)))
+    // Comes last, so that no other tests lose their place. A build says nothing about tests, but in a project of
+    // another kind, such as a website with a small tool in Python, it says more than the tests of that tool.
+    let wins = is_python(root) || build_command(root).is_none();
+    (wins && deep_pytest(root)).then(|| format!("{} -m pytest -q", python_of(root)))
+}
+
+/// Whether the project itself is one in Python, by the files in its root.
+fn is_python(root: &Path) -> bool {
+    let list = |n: &str| n.starts_with("requirements") && n.ends_with(".txt");
+    ["pyproject.toml", "setup.py", "setup.cfg"].iter().any(|f| root.join(f).is_file())
+        || pytest_settings(root)
+        || fs::read_dir(root).into_iter().flatten().flatten().any(|e| list(&e.file_name().to_string_lossy()))
 }
 
 /// Whether the `Cargo.toml` in the root has this table, or a table in it.
