@@ -2644,15 +2644,10 @@ impl Drop for Place {
 fn sweep(temp: &Path) {
     for e in fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let pid = name.strip_prefix(NAME).and_then(|n| n.split_once('-')?.0.parse::<i32>().ok());
-        #[cfg(unix)]
-        if pid.is_some_and(|p| p > 0 && unsafe { libc::kill(p, 0) } != 0)
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
+        let pid = name.strip_prefix(NAME).and_then(|n| n.split_once('-'));
+        if pid.is_some_and(|(p, _)| !crate::checkpoint::runs(p)) {
             let _ = fs::remove_dir_all(e.path());
         }
-        #[cfg(not(unix))]
-        let _ = pid;
     }
 }
 
@@ -2741,6 +2736,35 @@ fn leads_back(dir: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_folders_of_programs_that_ended_are_removed() {
+        let temp = std::env::temp_dir().join(format!("td-sweep-{}", std::process::id()));
+        let mut live = Command::new("sleep").arg("60").spawn().unwrap();
+        // It ends, and nobody asks how, so it stays on the list of the system.
+        let mut listed = Command::new("sleep").arg("60").spawn().unwrap();
+        listed.kill().unwrap();
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let named = |pid: &dyn std::fmt::Display| temp.join(format!("{NAME}{pid}-1"));
+        let kept = [named(&std::process::id()), named(&live.id()), named(&1), named(&0), named(&"x")];
+        let old = [named(&listed.id()), named(&gone.id())];
+        for d in kept.iter().chain(&old).chain([&temp.join("other-1-1")]) {
+            fs::create_dir_all(d.join("copy")).unwrap();
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        while old.iter().any(|d| d.exists()) {
+            assert!(Instant::now() < end, "{:?}", old.map(|d| d.exists()));
+            sweep(&temp);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(kept.iter().all(|d| d.join("copy").exists()) && temp.join("other-1-1/copy").exists());
+        live.kill().unwrap();
+        live.wait().unwrap();
+        listed.wait().unwrap();
+        fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn knows_when_no_test_ran() {

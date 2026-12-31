@@ -14,14 +14,16 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const NAMES: [&str; 4] = [".git", ".brain", ".mcp.json", ".touchdown"];
 
-/// What tells one state of an entry from the next, without reading it.
-type State = Vec<(u64, i64, i64)>;
+/// What tells one state of an entry from the next, without reading it. Where a link leads belongs to it: a new
+/// link can get the number of the one that was removed, and on older Linux kernels the same time as well.
+type State = Vec<(u64, i64, i64, Option<PathBuf>)>;
 
 /// `None` if nothing is there.
 fn state(p: &Path) -> Option<State> {
     let one = |p: &Path, time: bool| {
         let m = fs::symlink_metadata(p).ok()?;
-        Some(if time { (m.ino(), m.ctime(), m.ctime_nsec()) } else { (m.ino(), 0, 0) })
+        let to = m.is_symlink().then(|| fs::read_link(p).unwrap_or_default());
+        Some(if time { (m.ino(), m.ctime(), m.ctime_nsec(), to) } else { (m.ino(), 0, 0, to) })
     };
     // The folder itself gets a new time with every git command.
     let mut all = vec![one(p, !p.is_dir())?];
@@ -697,6 +699,31 @@ mod tests {
     }
 
     #[test]
+    fn a_link_is_known_by_where_it_leads_too() {
+        let b = Bed::new("leads");
+        let app = b.app();
+        for d in ["one", "two"] {
+            fs::create_dir(app.join(d)).unwrap();
+        }
+        // To nowhere, to a folder, and one inside of the entry.
+        for (at, from, to) in [(".git", "a", "b"), (".git", "one", "two"), (".touchdown/hooks", "a", "b")] {
+            let (entry, at) = (app.join(at.split('/').next().unwrap()), app.join(at));
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let look = |to: &str| {
+                symlink(to, &at).unwrap();
+                let mut now = state(&entry).unwrap();
+                assert_eq!(Some(&now), state(&entry).as_ref());
+                fs::remove_file(&at).unwrap();
+                // As where both get the same number at the same time.
+                now.iter_mut().for_each(|s| (s.0, s.1, s.2) = (1, 1, 1));
+                now
+            };
+            assert_ne!(look(from), look(to));
+            assert_eq!(look(from), look(from));
+        }
+    }
+
+    #[test]
     fn what_the_user_is_making_is_not_moved_but_told() {
         let b = Bed::new("beside");
         let app = b.app();
@@ -746,15 +773,6 @@ mod tests {
         symlink("a", app.join(".git")).unwrap();
         let short = note();
         let user = Meant::by(&app, By::User);
-        // Nobody is so fast that the new link has the time of the old one. Older Linux kernels count in steps
-        // of some milliseconds, and the new one can get the number of the old one too.
-        let made = |p: &Path| fs::symlink_metadata(p).map(|m| (m.ctime(), m.ctime_nsec())).unwrap();
-        while {
-            fs::write(b.0.join("now"), "").unwrap();
-            made(&b.0.join("now")) == made(&app.join(".git"))
-        } {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
         fs::remove_file(app.join(".git")).unwrap();
         symlink("b", app.join(".git")).unwrap();
         assert!(user.over().is_empty());
