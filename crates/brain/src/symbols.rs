@@ -90,7 +90,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Elixir",
         extensions: &["ex", "exs"],
-        pattern: r"^\s*(?:defp?|defmodule|defmacro)\s+([A-Za-z_][\w.?!]*)",
+        pattern: r"^\s*(?:defp?|defmodule|defmacrop?|defguardp?|defprotocol|defdelegate)\s+([A-Za-z_][\w.?!]*)",
     },
     Rules {
         name: "Haskell",
@@ -710,5 +710,38 @@ service Shop {
         assert_eq!(names("a.rb", "class A::B < C\ndef self.ok?\ndef save!"), ["A::B", "ok?", "save!"]);
         let parts = ["M.foo", "Foo::foo", ".foo", "User#foo", "foo()", "foo"].map(short);
         assert_eq!(parts, ["foo"; 6]);
+    }
+
+    #[test]
+    fn elixir() {
+        let text = r#"
+defprotocol Shop.Priced do
+  def price(item)
+end
+
+defimpl Shop.Priced, for: Shop.Item do
+  def price(item), do: item.price
+end
+
+defmodule Shop.Cart do
+  defguard is_amount(n) when is_integer(n) and n > 0
+  defguardp is_small(n) when n < 10
+
+  defmacrop twice(n), do: quote(do: unquote(n) * 2)
+
+  defdelegate count(list), to: Enum
+
+  defstruct items: []
+
+  default = 1
+  define(x)
+end
+"#;
+        assert_eq!(language(Path::new("cart.ex")), Some("Elixir"));
+        assert_eq!(language(Path::new("test.exs")), Some("Elixir"));
+        assert_eq!(
+            names("cart.ex", text),
+            ["Shop.Priced", "price", "price", "Shop.Cart", "is_amount", "is_small", "twice", "count",]
+        );
     }
 }
