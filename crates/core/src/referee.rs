@@ -425,6 +425,11 @@ impl Game {
                 "No tests ran. The shard `{name}` is in shard.yml, but not in `lib`. Run `shards install` once yourself, then try again."
             ));
         }
+        if !now.check.ok
+            && let Some(v) = self.not_installed(place, &now)?
+        {
+            return Ok(v);
+        }
         let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
             return no_call("No tests ran.");
@@ -469,6 +474,32 @@ impl Game {
             v.output = end_of(text);
         }
         Ok(v)
+    }
+
+    /// An agent can write a new package into the list, but not install it: it has no internet. That is no
+    /// break, as long as nothing else is wrong.
+    fn not_installed(&self, place: &Place, now: &Run) -> Result<Option<Verdict>> {
+        // Pytest stops when it cannot load a file, and then a broken test in another one is not seen.
+        let line = to_the_end(&self.line);
+        let more = match line != self.line && now.check.text.contains(" Interrupted: ") {
+            true => self.run(&self.root, &place.base.join("notes"), &line)?,
+            false => None,
+        };
+        let now = more.as_ref().unwrap_or(now);
+        let (text, failed) = (&now.check.text, &now.check.failed);
+        let Some(name) = install::only_absent(&self.root, &self.line, text, failed) else { return Ok(None) };
+        let how = install::package(&self.root, &self.line, text, name);
+        let name = crate::text::one_line(name, 80);
+        Ok(Some(Verdict {
+            failed: failed.clone(),
+            passed: now.counts.passed,
+            ..Verdict::new(
+                Call::NoCall,
+                format!(
+                    "The project asks for the package `{name}`, but it is not installed, so the tests that need it could not start. If the name is right, install it.{how}"
+                ),
+            )
+        }))
     }
 
     fn decide(&self, now: &Run, before: Before) -> Verdict {

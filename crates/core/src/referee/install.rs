@@ -67,6 +67,143 @@ pub(super) fn package(root: &Path, line: &str, text: &str, name: &str) -> String
     }
 }
 
+/// The package that the project asks for, that is not installed, and that is the only thing the output
+/// complains about. Every failure has to be a file that could not be loaded for this reason. With any other
+/// error next to it, or a test that ran and failed, there is no name, because that can be a real break.
+/// Only for tools whose output says enough: Vitest, Jest and pytest.
+pub(super) fn only_absent<'a>(root: &Path, line: &str, text: &'a str, failed: &[String]) -> Option<&'a str> {
+    static ERROR: OnceLock<Regex> = OnceLock::new();
+    static FAILED: OnceLock<Regex> = OnceLock::new();
+    let (dir, _) = place(root, line);
+    let first = super::absent(text)?;
+    let bad = FAILED.get_or_init(|| {
+        Regex::new(r"(?m)^\s*Tests:?\s.*\b[1-9]\d* failed|\b[1-9]\d* failed\b.* in [\d.]+s|^FAILED ")
+            .expect("built-in pattern")
+    });
+    if bad.is_match(text) {
+        return None;
+    }
+    let begins = |s: &str| text.lines().any(|l| l.starts_with(s));
+    // A step before or after pytest can be broken too.
+    let alone = steps(line).is_some_and(|s| s.len() == 1);
+    if python_of(line).is_some() && (begins("ERROR ") || begins("ImportError while loading conftest")) {
+        // `a.b` is what Python says when `a` is there and has no `b`.
+        let gone = |l: &str| super::absent(l).is_some_and(|m| !m.contains('.') && asked(&dir, m));
+        let why: Vec<&str> = text.lines().filter(|l| l.starts_with("E ")).collect();
+        let files = text.lines().filter(|l| l.starts_with("ERROR ")).count();
+        // Then other tests did not run, and one of them could be broken.
+        if !alone || text.contains(" Interrupted: ") || text.contains(" stopping after ") {
+            return None;
+        }
+        // One for each file that could not be loaded.
+        let all = why.len() >= files && !why.is_empty() && why.into_iter().all(gone);
+        return (all && failed.iter().all(|f| !f.contains("::"))).then_some(first);
+    }
+    // Vitest says one error once for several files, and Jest for each.
+    let vitest = text.lines().any(|l| l.trim_start().starts_with("Test Files "));
+    if !(vitest || begins("Test Suites: ")) || !failed.is_empty() || !only_script_tests(&dir, line) {
+        return None;
+    }
+    let gone = |l: &str| {
+        super::absent(l).map(script_package).is_some_and(|p| {
+            listed(&dir, p) && fs::symlink_metadata(dir.join("node_modules").join(p)).is_err()
+        })
+    };
+    let error = r"(?i)error\b|cannot find (module|package) |failed to resolve import ";
+    let error = ERROR.get_or_init(|| Regex::new(error).expect("built-in pattern"));
+    let why: Vec<&str> =
+        text.lines().filter(|l| error.is_match(l) && !l.starts_with("Serialized Error: {")).collect();
+    let suites = text.lines().filter(|l| l.trim().ends_with("Test suite failed to run")).count();
+    (!why.is_empty() && why.len() >= suites && why.into_iter().all(gone)).then_some(first)
+}
+
+/// The steps of a plain chain like `a && b`, without a `cd` at its start. `None` for anything else, because
+/// there a step can fail without a trace, or not run at all.
+fn steps(line: &str) -> Option<Vec<String>> {
+    let line = line.trim();
+    let rest = line
+        .strip_prefix("cd ")
+        .and_then(|l| l.split_once(" && "))
+        .filter(|(d, _)| d.chars().all(|c| c.is_alphanumeric() || "-_./".contains(c)));
+    let steps = super::plain_steps(&format!("true && {}", rest.map_or(line, |r| r.1)))?;
+    Some(steps[1..].to_vec())
+}
+
+/// Whether the check is Vitest or Jest alone, or after steps that only read the code, and goes on to its end.
+/// Otherwise something that did not run, or that nobody can see here, could be broken.
+fn only_script_tests(dir: &Path, line: &str) -> bool {
+    /// Before a program: what starts it.
+    const START: &[&str] = &["npx", "bunx", "pnpm", "yarn", "exec", "cross-env", "node"];
+    const READ: &[&str] = &["tsc", "vue-tsc", "eslint", "prettier", "biome", "oxlint"];
+    let v: serde_json::Value = serde_json::from_str(&read(dir, "package.json")).unwrap_or_default();
+    let Some(mut all) = steps(line) else { return false };
+    if let [one] = &all[..]
+        && let Some(name) = super::script_of(one)
+    {
+        if ["pre", "post"].iter().any(|w| v["scripts"].get(format!("{w}{name}")).is_some()) {
+            return false;
+        }
+        let Some(script) = v["scripts"][name].as_str().and_then(steps) else { return false };
+        all = script;
+    }
+    let program = |step: &str| {
+        let mut words = step.split_whitespace();
+        let word = words.find(|w| !w.contains('=') && !w.starts_with('-') && !START.contains(w));
+        let file = word.unwrap_or_default().rsplit('/').next().unwrap_or_default();
+        file.split('.').next().unwrap_or_default().to_string()
+    };
+    let Some((last, before)) = all.split_last() else { return false };
+    let mut settings = fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name == "package.json"
+            || ["jest.config.", "vite.config.", "vitest."].iter().any(|s| name.starts_with(s))
+    });
+    ["vitest", "jest"].contains(&&*program(last))
+        && before.iter().all(|s| READ.contains(&&*program(s)))
+        && !line.contains("bail")
+        && !settings.any(|e| fs::read_to_string(e.path()).is_ok_and(|t| t.contains("bail")))
+}
+
+/// Whether a list of Python packages names this module. Many packages have another name than their module, and
+/// then the answer is no.
+fn asked(dir: &Path, module: &str) -> bool {
+    let same = |s: &str| s.to_lowercase().replace(['-', '.'], "_");
+    let module = same(module);
+    let entry = |l: &str| {
+        let l = l.trim_start_matches([' ', '\t', '"', '\'', '[']);
+        let end = l.find(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).unwrap_or(l.len());
+        same(&l[..end]) == module
+    };
+    let lists = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned());
+    let lists = lists.filter(|n| n.contains("requirements") && n.ends_with(".txt"));
+    lists.map(|n| read(dir, &n)).any(|t| t.lines().any(entry)) || in_project(dir, &entry)
+}
+
+/// The same for pyproject.toml, which holds them in a few places.
+fn in_project(dir: &Path, entry: &dyn Fn(&str) -> bool) -> bool {
+    let v: toml::Table = read(dir, "pyproject.toml").parse().unwrap_or_default();
+    let at = |keys: &[&str]| {
+        let mut v = v.get(keys[0]);
+        for k in &keys[1..] {
+            v = v.and_then(|x| x.get(k));
+        }
+        v.cloned()
+    };
+    let list = |v: &toml::Value| v.as_array().is_some_and(|a| a.iter().filter_map(|x| x.as_str()).any(entry));
+    let groups = |v: Option<toml::Value>| v.and_then(|v| v.as_table().cloned()).unwrap_or_default();
+    at(&["project", "dependencies"]).is_some_and(|v| list(&v))
+        || groups(at(&["project", "optional-dependencies"])).values().any(list)
+        || groups(at(&["dependency-groups"])).values().any(list)
+        || groups(at(&["tool", "poetry", "dependencies"])).keys().any(|k| entry(k))
+        || groups(at(&["tool", "poetry", "group"])).values().any(|g| {
+            g.get("dependencies").and_then(|d| d.as_table()).is_some_and(|d| d.keys().any(|k| entry(k)))
+        })
+}
+
 /// `zod/v4` belongs to the package `zod`, and `@a/b/c` to `@a/b`.
 fn script_package(name: &str) -> &str {
     let parts = if name.starts_with('@') { 2 } else { 1 };

@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown ref --last` sees that a test of RSpec passes again. Before, it said that the break was not repaired
 - On Linux, Touchdown no longer makes an empty `~/.pnpm-store` in your home. Only a project with a lock file of pnpm 6 or older gets it
 - When packages or a program are missing, `touchdown ref` names what is missing and the command that installs it in your project: npm, pnpm, Yarn or Bun, and pip, uv, Poetry, PDM or Pipenv
+- When the agent adds a package that is not installed yet, `touchdown ref` no longer says `NO GOOD` with Vitest, Jest and pytest. It says `NO CALL` and how to install it. If anything else is wrong too, it stays `NO GOOD`
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - The same goes for a check such as `npm test && cargo test` when only the second part cannot get its packages. The first part has to pass, or it stays `NO GOOD`

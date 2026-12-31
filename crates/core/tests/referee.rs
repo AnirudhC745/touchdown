@@ -724,6 +724,153 @@ fn a_python_package_that_is_missing_comes_with_the_command_that_installs_it() {
     assert!(v.reason.contains(how), "{}", v.reason);
 }
 
+/// An agent can add a package, but not install it. With anything else wrong it stays a break.
+#[cfg(unix)]
+#[test]
+fn a_new_package_that_is_not_installed_is_no_break_and_hides_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let gone = |name: &str| {
+        format!(
+            " FAIL  a.test.js [ a.test.js ]\nError: Cannot find package '{name}' imported from /x/a.js\nSerialized Error: {{ code: 'ERR_MODULE_NOT_FOUND' }}\n"
+        )
+    };
+    let end = |tests: &str| format!("\n Test Files  1 failed | 1 passed (2)\n      Tests  {tests}\n");
+    let package = r#"{"dependencies":{"zod":"^4","@a/b":"1"},"scripts":{"test":"vitest"}}"#;
+    let run = "#!/bin/sh\n[ -s out ] || exit 0\ncat out\nexit 1\n";
+    let b = bed(&[
+        ("package.json", "{}"),
+        ("vitest", run),
+        ("other.sh", "exit 0\n"),
+        ("out", ""),
+        (".gitignore", "node_modules\n"),
+    ]);
+    fs::set_permissions(b.project.join("vitest"), PermissionsExt::from_mode(0o755)).unwrap();
+    git(&b.project, &["commit", "-qam", "run it"]);
+    put(&b, "node_modules/vitest/package.json", "{}");
+    put(&b, "package.json", package);
+    let check = "./vitest";
+    for (out, line) in [
+        (gone("zod") + &end("1 passed (1)"), check),
+        (gone("zod/v4") + &gone("@a/b/c") + &end("no tests"), check),
+    ] {
+        put(&b, "out", &out);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoCall, "{out}: {v:?}");
+        let says =
+            v.reason.contains("asks for the package `zod") && v.reason.contains("Run `npm install` once");
+        assert!(says, "{}", v.reason);
+    }
+    let new = gone("zod");
+    for (out, line) in [
+        // A name that the project does not list is a mistake in the code.
+        (gone("left-pad") + &end("1 passed (1)"), check),
+        (format!("{new}{}{}", gone("left-pad"), end("no tests")), check),
+        // A test that ran and failed, a file that cannot be read, and an error outside of the tests.
+        (
+            format!(
+                "{new} FAIL  b.test.js > adds\nAssertionError: expected 1 to be 2\n{}",
+                end("1 failed (1)")
+            ),
+            check,
+        ),
+        (
+            format!(
+                "{new} FAIL  c.test.js [ c.test.js ]\nSyntaxError: Unexpected token\n{}",
+                end("no tests")
+            ),
+            check,
+        ),
+        (format!("{new}{}", end("2 failed | 1 passed (3)")), check),
+        // What comes after it did not run.
+        (new.clone() + &end("no tests"), "./vitest && true"),
+        (new.clone() + &end("no tests"), "./vitest a && ./vitest b"),
+        (new.clone() + &end("no tests"), "./vitest && sh other.sh vitest"),
+        // Nobody sees how a step before it ended, and what it said may look like anything.
+        (new.clone() + &end("no tests"), "sh other.sh; ./vitest"),
+        (new.clone() + &end("no tests"), "sh other.sh & ./vitest"),
+        (new.clone() + &end("no tests"), "sh other.sh\n./vitest"),
+        (new.clone() + &end("no tests"), "./vitest --bail 1"),
+    ] {
+        put(&b, "out", &out);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoGood, "{line} {out}: {v:?}");
+    }
+    // It is there, so something else is wrong.
+    put(&b, "node_modules/zod/package.json", "{}");
+    put(&b, "out", &(new + &end("no tests")));
+    assert_eq!(judge(&b, check).call, Call::NoGood);
+}
+
+/// Pytest stops at a file that it cannot load, so the other tests have to run before anybody is excused.
+#[cfg(unix)]
+#[test]
+fn a_new_python_package_that_is_not_installed_hides_no_broken_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let python = r#"#!/bin/sh
+[ -s why ] || { echo '2 passed in 0.01s'; exit 0; }
+echo '_____ ERROR collecting test_a.py _____'
+echo "ImportError while importing test module '/x/test_a.py'."
+cat why
+case "$*" in *--continue-on*) ;; *) echo 'ERROR test_a.py'; echo '!!!!!! Interrupted: 1 error during collection !!!!!!'; echo '1 error in 0.05s'; exit 2;; esac
+if [ -s other ]; then echo 'FAILED test_b.py::test_b - assert 1 == 2'; echo 'ERROR test_a.py'; echo '1 failed, 1 error in 0.05s'
+else echo 'ERROR test_a.py'; echo '1 passed, 1 error in 0.05s'; fi
+exit 1
+"#;
+    let b = bed(&[
+        ("requirements.txt", "pytest\n"),
+        ("why", ""),
+        ("other", ""),
+        ("step.sh", "exit 0\n"),
+        (".gitignore", ".venv\n"),
+    ]);
+    put(&b, ".venv/bin/python", python);
+    fs::set_permissions(b.project.join(".venv/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    let line = ".venv/bin/python -m pytest -q";
+    let why = |m: &str| format!("E   ModuleNotFoundError: No module named '{m}'\n");
+    put(&b, "requirements.txt", "pytest\nRequests>=2 # web\n");
+    put(&b, "why", &why("requests"));
+    let v = judge(&b, line);
+    assert_eq!((v.call, v.passed), (Call::NoCall, Some(1)), "{v:?}");
+    assert!(v.reason.contains("asks for the package `requests`"), "{}", v.reason);
+    // Listed in pyproject.toml.
+    put(&b, "requirements.txt", "pytest\n");
+    assert_eq!(judge(&b, line).call, Call::NoGood);
+    for list in [
+        "[project]\nname = \"a\"\ndependencies = [\"requests>=2\"]\n",
+        "[dependency-groups]\ndev = [\"requests\", {include-group = \"x\"}]\n",
+        "[tool.poetry.group.dev.dependencies]\nrequests = \"^2\"\n",
+    ] {
+        put(&b, "pyproject.toml", list);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoCall, "{list}: {v:?}");
+    }
+    // The package is there, but not this part of it. And another error.
+    for m in [why("requests.nothing"), why("requests") + "E   SyntaxError: invalid syntax\n"] {
+        put(&b, "why", &m);
+        assert_eq!(judge(&b, line).call, Call::NoGood, "{m}");
+    }
+    put(&b, "why", &why("requests"));
+    // Another step is broken too: it did not run, or its failure went by without a word that we know.
+    put(&b, "step.sh", "echo boom\nexit 1\n");
+    for l in [
+        format!("{line} && sh step.sh"),
+        format!("{line}; sh step.sh"),
+        format!("{line} || sh step.sh"),
+        format!("{line}\nsh step.sh"),
+        format!("{line} && {line} other"),
+        format!(".venv/bin/python step.py; {line}"),
+        format!("cd . && {line} && sh step.sh"),
+        format!("sh step.sh; {line}"),
+    ] {
+        assert_eq!(judge(&b, &l).call, Call::NoGood, "{l}");
+    }
+    assert_eq!(judge(&b, &format!("cd . && {line}")).call, Call::NoCall);
+    put(&b, "other", "x");
+    let v = judge(&b, line);
+    assert_eq!(v.call, Call::NoGood, "{v:?}");
+    assert!(v.failed.iter().any(|t| t.contains("test_b")), "{v:?}");
+}
+
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {
