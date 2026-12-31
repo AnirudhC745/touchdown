@@ -185,6 +185,90 @@ fn finds_out_that_a_project_uses_pytest() {
 }
 
 #[test]
+fn finds_tests_for_pytest_in_deeper_folders() {
+    let t = temp("deeper");
+    let p = t.join("p");
+    let put = |f: &str, text: &str| {
+        fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+        fs::write(p.join(f), text).unwrap();
+    };
+    let clear = |f: &str| {
+        let top = p.join(f.split('/').next().unwrap());
+        if top.is_dir() { fs::remove_dir_all(top).unwrap() } else { fs::remove_file(top).unwrap() }
+    };
+    let (plain, unit) = (
+        "def test_a():\n    assert True\n",
+        "import unittest\nclass A(unittest.TestCase):\n    def test_a(self): pass\n",
+    );
+    let pytest = Some("python3 -m pytest -q".to_string());
+    for f in ["tests/unit/test_a.py", "src/app/tests/test_b.py", "app/test_c.py", "a/b/c/d/e/f/g_test.py"] {
+        put(f, plain);
+        assert_eq!(check_command(&p), pytest, "{f}");
+        clear(f);
+    }
+    // A test file of somebody else gives the project no check, and neither does what git ignores.
+    put(".gitignore", "/made/\n");
+    put("envs/mine/pyvenv.cfg", "home = /usr/bin\n");
+    put("libs/other/.git", "gitdir: ../../.git/modules/other\n");
+    put("requirements.txt", "pytest\n");
+    for dir in [
+        "made",
+        ".venv/lib/python3.13/site-packages",
+        "venv/lib",
+        "envs/mine/lib",
+        "env/x",
+        "libs/other/tests",
+        "web/node_modules/x",
+        "app/vendor/x",
+        "app/_vendor/x",
+        "third_party/x/tests",
+        "lib/site-packages/x",
+        ".tox/py",
+        "build/lib/app/tests",
+        "external/x",
+    ] {
+        let f = format!("{dir}/test_a.py");
+        put(&f, plain);
+        assert_eq!(check_command(&p), None, "{f}");
+    }
+    // Next to all of them, the project's own test counts.
+    put("tests/unit/test_a.py", unit);
+    assert_eq!(check_command(&p), pytest);
+    // Without a sign of pytest it stays as it was: unittest may find nothing there and say that all is well.
+    clear("requirements.txt");
+    assert_eq!(check_command(&p), None);
+    put("tests/unit/conftest.py", "");
+    assert_eq!(check_command(&p), pytest);
+    // The name alone makes no test.
+    put("tests/unit/test_a.py", "DATA = 1\n");
+    assert_eq!(check_command(&p), None);
+}
+
+#[test]
+fn deeper_tests_for_pytest_change_no_other_check() {
+    let t = temp("deeper-same");
+    let p = t.join("p");
+    let same = |files: &[(&str, &str)], want: &str| {
+        fs::remove_dir_all(&p).unwrap();
+        for (f, text) in
+            files.iter().chain(&[("tools/x/tests/test_a.py", "import pytest\ndef test_a(): pass\n")])
+        {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        let now = check_command(&p).or_else(|| build_command(&p));
+        assert_eq!(now.as_deref(), Some(want), "{files:?}");
+    };
+    same(&[("Cargo.toml", "[package]\n")], "cargo test -q");
+    same(&[("Makefile", "test:\n\ttrue\n")], "make test");
+    same(&[("Makefile", "build:\n\ttrue\n")], "make build");
+    same(&[("package.json", r#"{"scripts":{"build":"vite build"}}"#)], "npm run build");
+    same(&[("build.zig", "b.step(\"test\", \"x\")")], "zig build test");
+    same(&[("Gemfile", ""), ("spec/a_spec.rb", "")], "bundle exec rspec");
+    same(&[("tests/test_a.py", "import unittest\n")], "python3 -m unittest discover -q -s tests -t .");
+}
+
+#[test]
 fn finds_definitions_by_short_and_full_name() {
     let t = temp("names");
     let p = t.join("p");
