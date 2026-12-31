@@ -17,7 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet
 - "Review my changes" now counts each file inside a new folder instead of counting the whole folder as 1 file. Thanks to @surya57596
 - `image`, `video`, `speak` and `music` check that the folder given with `-o` exists before you pay for a file that cannot be saved. Thanks to @sahinlokman
-- In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`
+- In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 
 ## 0.14.0 - 2026-12-31
 
