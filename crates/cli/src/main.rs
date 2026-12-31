@@ -766,6 +766,13 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
     if prompt.is_empty() && a.get("input").is_none() {
         return Err("Say what to make, in quotes.".into());
     }
+    let output = a.get("out").map(Path::new);
+    if let Some(dir) = output.and_then(Path::parent)
+        && !dir.as_os_str().is_empty()
+        && !dir.is_dir()
+    {
+        return Err(format!("There is no folder {}. Nothing was made.", dir.display()));
+    }
     signed_in(router)?;
     let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
     let input = a.get("input").map(read).transpose()?;
@@ -810,7 +817,7 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         eprint!("\r\x1b[K");
     }
     let made = made.map_err(|e| e.message)?;
-    let base = a.get("out").map(PathBuf::from).unwrap_or_else(|| {
+    let base = output.map(Path::to_path_buf).unwrap_or_else(|| {
         let words: String = r
             .prompt
             .chars()
@@ -820,7 +827,7 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         let name = words.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
         PathBuf::from(if name.is_empty() { "media".into() } else { name })
     });
-    let named = a.get("out").is_some();
+    let named = output.is_some();
     let mut path = base.with_extension(made.extension);
     let mut n = 2;
     // Without -o, never replace something that is already there.
