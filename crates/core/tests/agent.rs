@@ -200,6 +200,7 @@ fn the_second_model_sees_no_secrets() {
 
 #[test]
 fn the_sandbox_holds() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         eprintln!("no sandbox here; skipped");
         return;
@@ -235,6 +236,7 @@ EOF"#;
 
 #[test]
 fn a_script_cannot_destroy_the_history() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -267,6 +269,7 @@ fn a_script_cannot_destroy_the_history() {
 
 #[test]
 fn a_tool_that_cannot_use_the_users_cache_is_told_why() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -1586,6 +1589,7 @@ const MORE: &str = "import unittest\nfrom calc import add\nclass N(unittest.Test
 
 #[test]
 fn the_second_look_finds_what_the_check_misses() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -1610,6 +1614,7 @@ fn the_second_look_finds_what_the_check_misses() {
 
 #[test]
 fn a_broken_test_never_reopens_the_work() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -1622,6 +1627,7 @@ fn a_broken_test_never_reopens_the_work() {
 
 #[test]
 fn a_repair_that_breaks_the_check_is_taken_back() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -1830,6 +1836,7 @@ fn unfinished_thoughts_are_no_answer() {
 
 #[test]
 fn a_test_without_a_true_reason_is_ignored() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -2124,6 +2131,7 @@ fn repaired(calls: Vec<(String, serde_json::Value)>) -> (Bed, Agent) {
 
 #[test]
 fn a_repair_is_taken_back_whole_or_not_at_all() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -2147,6 +2155,7 @@ fn a_repair_is_taken_back_whole_or_not_at_all() {
 
 #[test]
 fn a_new_wish_during_a_repair_is_not_taken_back() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
@@ -2184,6 +2193,7 @@ fn a_new_wish_during_a_repair_is_not_taken_back() {
 
 #[test]
 fn the_second_look_never_writes_through_a_link() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }
