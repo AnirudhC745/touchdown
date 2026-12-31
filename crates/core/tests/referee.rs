@@ -1916,6 +1916,126 @@ fn the_same_failure_without_an_ignored_file_proves_nothing() {
     assert_eq!(v.call, Call::NoCall, "{v:?}");
 }
 
+/// A package whose build wrote `_version.py`, which git ignores. Without it no test can start.
+fn with_version(check: &str) -> Bed {
+    let run = "import sys\nsys.path.insert(0, 'src')\n\
+               try:\n    from shop import add\n\
+               except ImportError:\n    print('=== short test summary info ===\\nERROR test_shop.py - no version'); print('1 error in 0.1s'); sys.exit(1)\n\
+               bad = ['old'] * ('old' in open('tests').read()) + ['adds'] * (add(1, 2) != 3)\n\
+               for b in bad: print(f'FAILED test_shop.py::{b} - broken')\n\
+               print(f'{len(bad)} failed, {3 - len(bad)} passed in 0.1s' if bad else '3 passed in 0.1s')\nsys.exit(bool(bad))\n";
+    let b = bed(&[
+        ("run.py", run),
+        ("tests", "adds\n"),
+        ("src/shop/__init__.py", "from ._version import plus\ndef add(a, b): return a + b * plus\n"),
+        ("ok.sh", ""),
+        ("package.json", "{\"scripts\": {\"test\": \"sh ok.sh && python3 -B run.py\"}}"),
+        (".gitignore", "_version.py\n.env\n"),
+    ]);
+    put(&b, "src/shop/_version.py", "plus = 1\n");
+    // The checks with the file, before anything changes.
+    assert_eq!(judge(&b, check).call, Call::Touchdown);
+    b
+}
+
+const SHOP_CHECKS: [&str; 2] = ["python3 -B run.py", "npm test"];
+
+fn age(b: &Bed, file: &str, seconds: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    fs::File::options().write(true).open(b.project.join(file)).unwrap().set_modified(then).unwrap();
+}
+
+#[test]
+fn a_break_is_seen_next_to_code_that_git_ignores() {
+    needs!("python3");
+    needs!("npm");
+    let code = "from ._version import plus\ndef add(a, b): return a - b * plus\n";
+    let adds = "test_shop.py::adds".to_string();
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        let version = everything(&b.project.join("src"));
+        put(&b, "src/shop/__init__.py", code);
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        assert_eq!(v.failed, [&*adds]);
+        assert_eq!(b.read("src/shop/_version.py"), "plus = 1\n");
+        assert_eq!(everything(&b.project.join("src")).len(), version.len());
+        // Next to an old failure, too.
+        put(&b, "src/shop/__init__.py", &code.replace("a - b", "a + b"));
+        put(&b, "tests", "adds old\n");
+        commit(&b, "old");
+        put(&b, "src/shop/__init__.py", code);
+        let v = judge(&b, check);
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &[adds.clone()][..]), "{v:?}");
+        assert_eq!(v.failed_before, ["test_shop.py::old"]);
+    }
+}
+
+/// Both copies get the same file, so a break in the file itself fails in both and would look old.
+#[test]
+fn a_break_in_code_that_git_ignores_is_never_called_old() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        put(&b, "src/shop/_version.py", "plus = 2\n");
+        put(&b, "ok.sh", "# a comment\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("the tests may need `src/shop/_version.py`"), "{v:?}");
+        // With its time set back, the file system still knows when it changed.
+        age(&b, "src/shop/_version.py", 3600);
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+    }
+}
+
+#[test]
+fn code_that_git_ignores_and_that_did_not_change_since_the_commit_is_no_doubt() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        put(&b, "tests", "adds old\n");
+        git(&b.project, &["add", "-A"]);
+        // The file is older than this commit.
+        commit_at(&b, "old", 5);
+        put(&b, "ok.sh", "# a comment\n");
+        let v = judge(&b, check);
+        assert_eq!(
+            (v.call, v.failed_before),
+            (Call::FailedBefore, vec!["test_shop.py::old".into()]),
+            "{}",
+            v.reason
+        );
+        // Something else that git ignores is one.
+        put(&b, ".env", "A=1\n");
+        let v = judge(&b, check);
+        assert_eq!(v.call, Call::NoCall, "{v:?}");
+        assert!(v.reason.contains("`.env`"), "{}", v.reason);
+    }
+}
+
+#[test]
+fn a_file_that_may_hold_a_secret_stays_out_of_the_copies_and_is_named() {
+    needs!("python3");
+    let key = format!("plus = 1\nk = 'sk-{}'\n", "a1B2".repeat(8));
+    for (name, text) in [("_secrets", "plus = 1\n"), ("_version", key.as_str())] {
+        let b = with_version(SHOP_CHECKS[0]);
+        put(&b, ".gitignore", &format!("{name}.py\n"));
+        let code = b.read("src/shop/__init__.py").replace("_version", name);
+        put(&b, "src/shop/__init__.py", &code);
+        fs::remove_file(b.project.join("src/shop/_version.py")).unwrap();
+        commit(&b, "other name");
+        put(&b, &format!("src/shop/{name}.py"), text);
+        put(&b, "src/shop/__init__.py", &code.replace("a + b", "a - b"));
+        let v = judge(&b, SHOP_CHECKS[0]);
+        assert_eq!(v.call, Call::NoCall, "{v:?}");
+        let lacks = format!("The copy lacks `src/shop/{name}.py`, which git ignores");
+        assert!(v.reason.contains("behave differently") && v.reason.contains(&lacks), "{}", v.reason);
+    }
+}
+
 #[test]
 fn no_path_of_a_copy_is_shown() {
     let run = "cat table\n[ -s table ] || echo \"ERROR: Coverage for lines (50%) does not meet threshold (90%) for $PWD/src/a.js\"\n\

@@ -296,6 +296,7 @@ const SLOW: Duration = Duration::from_secs(20);
 const VERY_SLOW: Duration = Duration::from_secs(120);
 
 const DIFFERS: &str = "the tests behave differently in a clean copy of your project";
+const ONCE_MORE: &str = "A copy lacks files that git ignores. Testing it again with them.";
 
 /// One run of the check: what the agent's own check returns, and the counts.
 struct Run {
@@ -666,20 +667,33 @@ impl Game {
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
     /// trusted at all, then of the commit to compare with. Both copies differ only in what git tracks or would.
     fn before(&mut self, place: &mut Place, now: &mut Run, eyes: &Eyes, point: &Point) -> Result<Before> {
-        let unknown = |s: &str| Err(s.to_string());
-        let state = State::read(eyes, point)?;
+        let mut state = State::read(eyes, point)?;
         // Some tools stop at the first failure, and that can be an old one in front of a new one.
         let line = to_the_end(&self.line);
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
         let began = Instant::now();
-        let same = self.in_copy(place, &dir, &line)?;
-        let took = began.elapsed();
+        let mut same = self.in_copy(place, &dir, &line)?;
+        let mut took = began.elapsed();
         if same.check.ok {
             return Ok(Before::OnlyHere);
         }
+        // A copy that names no test says less than the user's folder did, also with the same count.
+        let named = |r: &Run| now.check.failed.is_empty() || !r.check.failed.is_empty();
+        let fits = |r: &Run| r.ended() && named(r) && alike(now, r, line != self.line);
+        if !fits(&same)
+            && let Some(more) = state.with_ignored(&self.root, &redactor(&self.router, &self.root))
+        {
+            self.ui.event(Event::Notice(ONCE_MORE.into()));
+            let began = Instant::now();
+            let run = self.fresh(place, &more, true).and_then(|dir| self.in_copy(place, &dir, &line));
+            match run.ok().filter(|r| !r.check.ok && fits(r)) {
+                Some(run) => (state, same, took) = (more, run, began.elapsed()),
+                None => state.brings_nothing = true,
+            }
+        }
         if !same.ended() {
-            return unknown("the tests did not run to their end in a clean copy of your project");
+            return Err(state.lacks("the tests did not run to their end in a clean copy of your project"));
         }
         let known = match alike(now, &same, line != self.line) {
             true => None,
@@ -691,7 +705,7 @@ impl Game {
                 let known = self.settle(place, &line, now, &same, took, again);
                 Some(known.ok_or_else(|| {
                     let env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
-                    install::far_environment(&self.root, env).unwrap_or(DIFFERS.into())
+                    install::far_environment(&self.root, env).unwrap_or_else(|| state.lacks(DIFFERS))
                 })?)
             }
         };
@@ -915,27 +929,49 @@ impl Game {
         if old.is_none_or(|o| o.0 != script) || shell.contains("script-shell") {
             return Ok(None);
         }
-        let state = State::read(eyes, point)?;
+        let mut state = State::read(eyes, point)?;
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
         state.bring(&self.root, &dir)?;
         let began = Instant::now();
-        let Some(same) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
-        let took = began.elapsed();
-        let Some(first) = same.iter().position(|r| !r.check.ok) else {
-            return Ok(Some(self.decide(now, Before::OnlyHere)));
-        };
-        if !same.iter().all(Run::ended) {
-            return Err("the tests did not run to their end in a clean copy of your project".into());
-        }
+        let Some(mut same) = self.each_step(place, &dir, &script, &steps)? else { return Ok(None) };
+        let mut took = began.elapsed();
+        let failing = |all: &[Run]| all.iter().position(|r| !r.check.ok);
         // In the user's folder everything stopped at the first step that failed.
-        let mut known = match alike(now, &same[first], to_the_end(&steps[first]) != steps[first]) {
+        let is_alike = |all: &[Run], i: usize| alike(now, &all[i], to_the_end(&steps[i]) != steps[i]);
+        let named = |r: &Run| now.check.failed.is_empty() || !r.check.failed.is_empty();
+        let fits = |all: &[Run]| {
+            all.iter().all(Run::ended) && failing(all).is_some_and(|i| named(&all[i]) && is_alike(all, i))
+        };
+        if failing(&same).is_none() {
+            return Ok(Some(self.decide(now, Before::OnlyHere)));
+        }
+        if !fits(&same)
+            && let Some(more) = state.with_ignored(&self.root, &redactor(&self.router, &self.root))
+        {
+            self.ui.event(Event::Notice(ONCE_MORE.into()));
+            let began = Instant::now();
+            let run =
+                self.fresh(place, &more, true).and_then(|dir| self.each_step(place, &dir, &script, &steps));
+            match run.ok().flatten().filter(|all| fits(all)) {
+                Some(all) => (state, same, took) = (more, all, began.elapsed()),
+                None => state.brings_nothing = true,
+            }
+        }
+        let first = failing(&same).ok_or(DIFFERS)?;
+        if !same.iter().all(Run::ended) {
+            return Err(state.lacks("the tests did not run to their end in a clean copy of your project"));
+        }
+        let mut known = match is_alike(&same, first) {
             true => None,
             false => {
                 let again = |place: &mut Place| {
                     let dir = self.fresh(place, &state, true)?;
                     Ok(self.each_step(place, &dir, &script, &steps)?.map(|mut all| all.swap_remove(first)))
                 };
-                Some(self.settle(place, &self.line, now, &same[first], took, again).ok_or(DIFFERS)?)
+                Some(
+                    self.settle(place, &self.line, now, &same[first], took, again)
+                        .ok_or_else(|| state.lacks(DIFFERS))?,
+                )
             }
         };
         let dir = place.copy(&self.root, &state, self.boxed, &self.cancel)?;
@@ -1345,7 +1381,7 @@ impl Game {
             state.bring(&self.root, &dir)?;
             let same = self.in_copy(place, &dir, &self.line)?;
             if tally(&same.counts) != Some(here) {
-                return Err(DIFFERS.into());
+                return Err(state.lacks(DIFFERS));
             }
         }
         Ok(there)
@@ -2443,7 +2479,37 @@ fn built_again(root: &Path, path: &str) -> bool {
     })
 }
 
+fn not_in_git(path: &str) -> String {
+    format!("the tests may need `{path}`, which is not in git")
+}
+
+/// Such a file never goes into a copy, and we do not look into it.
+fn may_be_secret(path: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "password",
+        "passwords",
+        "passwd",
+        "private",
+        "key",
+        "keys",
+        "apikey",
+        "apikeys",
+        "token",
+        "tokens",
+        "auth",
+        "env",
+    ];
+    let words =
+        |s: &str| s.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WORDS.contains(&w));
+    is_secret_file(Path::new(path)) || words(path)
+}
+
 /// How the project differs from its last commit.
+#[derive(Clone)]
 struct State {
     commit: String,
     /// The user's store of commits, which the copy reads.
@@ -2461,6 +2527,16 @@ struct State {
     modules: BTreeSet<String>,
     /// Why a test could fail in the last commit's copy although it passed there at the time.
     doubt: Option<String>,
+    /// What git ignores and the copies lack. A name with `/` at its end is a folder.
+    ignored: Vec<String>,
+    /// Those of them that both copies get, see [`State::with_ignored`].
+    brought: Vec<String>,
+    /// Bringing them did not help.
+    brings_nothing: bool,
+    /// The doubt is about `ignored` alone.
+    only_ignored: bool,
+    /// When the commit was made.
+    time: SystemTime,
 }
 
 impl State {
@@ -2513,7 +2589,7 @@ impl State {
         let cargo = root.join("Cargo.toml").exists();
         let cmake = root.join("CMakeLists.txt").exists();
         let (mut new, mut kept, mut packages, mut doubt) = (vec![], vec![], BTreeSet::new(), None);
-        let mut locks = vec![];
+        let (mut locks, mut lacking, mut only_ignored) = (vec![], vec![], true);
         let time = eyes.time(&commit).ok_or("that commit has no date")?;
         for (p, is_new) in list(&untracked).map(|p| (p, true)).chain(list(&ignored).map(|p| (p, false))) {
             let own = || package_of(root, p).filter(|_| !is_new);
@@ -2528,7 +2604,11 @@ impl State {
             } else if !is_new || is_secret_file(Path::new(p)) {
                 // Also a report that the run writes itself. A test can read the one of the run before: in the copies
                 // that is missing, and the user's own is from the changed code.
-                doubt.get_or_insert(format!("the tests may need `{p}`, which is not in git"));
+                doubt.get_or_insert_with(|| not_in_git(p));
+                match is_new {
+                    true => only_ignored = false,
+                    false => lacking.push(p.to_string()),
+                }
             } else if p.ends_with('/') {
                 return Err("there is another git project inside this one".into());
             } else {
@@ -2537,6 +2617,7 @@ impl State {
                     // Git keeps no parts of a second.
                     Some((first, _)) if first >= time + Duration::from_secs(1) => {}
                     _ => {
+                        only_ignored = false;
                         doubt.get_or_insert(format!(
                             "the tests may need `{p}`, and it is not clear whether it was there then"
                         ));
@@ -2550,10 +2631,70 @@ impl State {
             WANTS.contains(&name) || name.starts_with("requirements") && name.ends_with(".txt")
         };
         if changed.iter().map(|c| &c.0).chain(&new).any(|p| wants(p)) {
+            only_ignored = false;
             doubt.get_or_insert("the packages that the project needs changed since then".into());
         }
         let objects = eyes.path("objects")?;
-        Ok(State { commit, objects, changed, new, kept, packages, locks, modules, doubt })
+        Ok(State {
+            commit,
+            objects,
+            changed,
+            new,
+            kept,
+            packages,
+            locks,
+            modules,
+            doubt,
+            ignored: lacking,
+            brought: vec![],
+            brings_nothing: false,
+            only_ignored,
+            time,
+        })
+    }
+
+    /// The same, but both copies also get the small files of code that git ignores, such as a `_version.py` that
+    /// a build wrote. `None` when there are none, or one may hold a secret.
+    ///
+    /// Both get the same file, so a test that passes at the commit and fails now shows a break in what git
+    /// knows. But a break in such a file is in both copies too, and looks old. So the doubt stays, unless the
+    /// file was there before the commit and did not change since.
+    fn with_ignored(&self, root: &Path, secrets: &crate::redact::Redactor) -> Option<State> {
+        const MOST: usize = 50;
+        const LARGEST: u64 = 1_000_000;
+        let code: Vec<String> = self.ignored.iter().filter(|p| is_code(p)).cloned().collect();
+        let open = |p: &String| {
+            let path = root.join(p);
+            let small = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= LARGEST);
+            // Read only if its name says nothing of a secret.
+            small
+                && !may_be_secret(p)
+                && fs::read_to_string(&path).is_ok_and(|text| secrets.clean(&text) == text)
+        };
+        if code.is_empty() || code.len() > MOST || !code.iter().all(open) {
+            return None;
+        }
+        let old = |p: &String| times(&root.join(p), true).is_some_and(|t| t.1 < self.time);
+        let left = |p: &&String| !code.contains(p) || !old(p);
+        let doubt = match self.only_ignored {
+            true => self.ignored.iter().find(left).map(|p| not_in_git(p)),
+            false => self.doubt.clone(),
+        };
+        Some(State { doubt, brought: code, ..self.clone() })
+    }
+
+    /// The reason, with what the copies lack: that is where to look.
+    fn lacks(&self, why: &str) -> String {
+        let tried = |p: &&String| !(self.brings_nothing || self.brought.contains(p)) || !is_code(p);
+        let mut all: Vec<&String> = self.ignored.iter().filter(tried).collect();
+        all.sort_by_key(|p| !is_code(p));
+        match all[..] {
+            [] => why.into(),
+            [one] => format!("{why}. The copy lacks `{one}`, which git ignores"),
+            [first, ..] => {
+                format!("{why}. The copy lacks `{first}` and {} more that git ignores", all.len() - 1)
+            }
+        }
     }
 
     /// Makes the copy of that commit equal to the user's files.
@@ -2561,13 +2702,18 @@ impl State {
         let gone: Vec<&String> = self.changed.iter().filter(|c| c.1).map(|c| &c.0).collect();
         let there = self.changed.iter().filter(|c| !c.1).map(|c| &c.0).chain(&self.new).collect();
         self.put(root, copy, gone, there)?;
-        self.put(root, copy, vec![], self.locks.iter().collect())
+        self.put(root, copy, vec![], self.locks.iter().chain(&self.brought).collect())
     }
 
     /// Adds what git did not know at that commit either.
     fn bring_kept(&self, root: &Path, copy: &Path) -> Result<()> {
         let free = |p: &&String| fs::symlink_metadata(copy.join(p)).is_err();
-        self.put(root, copy, vec![], self.kept.iter().chain(&self.locks).filter(free).collect())
+        self.put(
+            root,
+            copy,
+            vec![],
+            self.kept.iter().chain(&self.locks).chain(&self.brought).filter(free).collect(),
+        )
     }
 
     fn put(&self, root: &Path, copy: &Path, gone: Vec<&String>, there: Vec<&String>) -> Result<()> {
@@ -2946,6 +3092,16 @@ mod tests {
         assert!(says_fail(&broken) && says_fail(&own) && lacks(&own).is_none());
         for text in ["10 examples, 0 failures", "something went wrong", NO_SHARD] {
             assert!(!says_fail(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn files_whose_names_speak_of_secrets_stay_where_they_are() {
+        for p in ["src/secrets.py", "local_keys.py", "config/api-token.ts", ".env.ts", "a/credentials.js"] {
+            assert!(may_be_secret(p), "{p}");
+        }
+        for p in ["src/shop/_version.py", "src/keyboard.ts", "tokenizer.py", "gen/parser.c"] {
+            assert!(!may_be_secret(p), "{p}");
         }
     }
 
