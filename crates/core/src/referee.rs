@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use touchdown_brain::Brain;
 use touchdown_models::Cancel;
 
+mod install;
 pub mod season;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +189,10 @@ pub fn call(
     let line = match &o.check {
         Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
         // A build alone is no test.
-        None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
+        None => check_of(&brain, &root).filter(|_| {
+            set || touchdown_brain::check_command(&root).is_some()
+                && !install::only_holds_projects(&root, &o.dir)
+        }),
     };
     let looked = eyes.as_ref().ok().zip(point.as_ref().ok()).and_then(|(e, p)| e.tests(p, start.as_ref()));
     let Some(line) = line else {
@@ -197,13 +201,7 @@ pub fn call(
         return Ok(Verdict {
             commit: named.and_then(|(e, p)| e.about(p)),
             tests,
-            ..Verdict::new(
-                Call::NoCall,
-                format!(
-                    "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
-                    shell::own_command()
-                ),
-            )
+            ..Verdict::new(Call::NoCall, install::no_tests(&root, &o.dir, "ref"))
         });
     };
     let small = line == "make test" && touchdown_brain::has_cmake_tests(&root);
@@ -393,7 +391,7 @@ impl Game {
         if now.check.missing {
             return Ok(Verdict {
                 output: end_of(text),
-                ..Verdict::new(Call::NoCall, "A program that the tests need is not installed.")
+                ..Verdict::new(Call::NoCall, install::program(&self.root, &self.line, text))
             });
         }
         if now.check.closed {
@@ -423,6 +421,11 @@ impl Game {
             return no_call(&format!(
                 "No tests ran. The shard `{name}` is in shard.yml, but not in `lib`. Run `shards install` once yourself, then try again."
             ));
+        }
+        if !now.check.ok
+            && let Some(v) = self.not_installed(place, &now)?
+        {
+            return Ok(v);
         }
         let jvm = touchdown_brain::is_jvm_check(&self.line);
         if no_tests(text, now.counts.passed) || jvm && !touchdown_brain::has_jvm_tests(&self.root) {
@@ -470,6 +473,32 @@ impl Game {
         Ok(v)
     }
 
+    /// An agent can write a new package into the list, but not install it: it has no internet. That is no
+    /// break, as long as nothing else is wrong.
+    fn not_installed(&self, place: &Place, now: &Run) -> Result<Option<Verdict>> {
+        // Pytest stops when it cannot load a file, and then a broken test in another one is not seen.
+        let line = to_the_end(&self.line);
+        let more = match line != self.line && now.check.text.contains(" Interrupted: ") {
+            true => self.run(&self.root, &place.base.join("notes"), &line)?,
+            false => None,
+        };
+        let now = more.as_ref().unwrap_or(now);
+        let (text, failed) = (&now.check.text, &now.check.failed);
+        let Some(name) = install::only_absent(&self.root, &self.line, text, failed) else { return Ok(None) };
+        let how = install::package(&self.root, &self.line, text, name);
+        let name = crate::text::one_line(name, 80);
+        Ok(Some(Verdict {
+            failed: failed.clone(),
+            passed: now.counts.passed,
+            ..Verdict::new(
+                Call::NoCall,
+                format!(
+                    "The project asks for the package `{name}`, but it is not installed, so the tests that need it could not start. If the name is right, install it.{how}"
+                ),
+            )
+        }))
+    }
+
     fn decide(&self, now: &Run, before: Before) -> Verdict {
         let (text, mut all) = (&now.check.text, now.check.failed.clone());
         let what = fails(&all);
@@ -488,7 +517,8 @@ impl Game {
         } else if let Some(python) = no_pytest(&self.line, text) {
             Some(self.get_pytest(python))
         } else if let Some(p) = lacks(text) {
-            Some(format!("{p}."))
+            let how = absent(text).map(|n| install::package(&self.root, &self.line, text, n));
+            Some(format!("{p}.{}", how.unwrap_or_default()))
         } else if all.is_empty() && now.counts.extras.is_empty() && !says_fail(text) {
             Some("The check fails, but its output does not say that a test failed.".into())
         } else {
@@ -630,18 +660,7 @@ impl Game {
     }
 
     fn get_pytest(&self, python: &str) -> String {
-        let list = touchdown_brain::pytest_list(&self.root).map(|f| crate::text::join_words(&[f]));
-        let what = list.map_or("pytest".into(), |f| format!("-r {f}"));
-        let how = match python.contains('/') {
-            true => format!("{python} -m pip install {what}"),
-            // Many systems let pip install nothing outside such a folder, and the check looks there first.
-            false => {
-                format!("{python} -m venv .venv && .venv/bin/python -m pip install {what}")
-            }
-        };
-        format!(
-            "No tests ran. This project uses pytest, and `{python}` does not have it. Install it, with all that your tests need: {how}"
-        )
+        install::pytest(&self.root, &self.line, python)
     }
 
     /// Runs the check on clean copies: first of the files as they are, to see whether a copy can be
@@ -669,7 +688,11 @@ impl Game {
                     let dir = self.fresh(place, &state, true)?;
                     self.in_copy(place, &dir, &line).map(Some)
                 };
-                Some(self.settle(place, &line, now, &same, took, again).ok_or(DIFFERS)?)
+                let known = self.settle(place, &line, now, &same, took, again);
+                Some(known.ok_or_else(|| {
+                    let env = std::env::var_os("VIRTUAL_ENV").map(PathBuf::from);
+                    install::far_environment(&self.root, env).unwrap_or(DIFFERS.into())
+                })?)
             }
         };
         let first = now.counts.extras.clone();
@@ -1923,16 +1946,16 @@ fn signs(text: &str) -> Vec<String> {
 /// The Python that was asked for pytest alone and does not have it, so that no test ran.
 pub(crate) fn no_pytest<'a>(line: &'a str, text: &str) -> Option<&'a str> {
     static LINE: OnceLock<Regex> = OnceLock::new();
-    let asked = LINE
-        .get_or_init(|| Regex::new(r"^(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern"));
+    let asked = LINE.get_or_init(|| {
+        Regex::new(r"^(?:cd \S+ && )?(\S*python[\d.]*) -m pytest( [^;&|]*)?$").expect("built-in pattern")
+    });
     let python = asked.captures(line)?.get(1)?.as_str();
     text.lines().any(|l| l.trim_end().ends_with(": No module named pytest")).then_some(python)
 }
 
-/// Something that has to be installed. The code can also be at fault, for example with a wrong import.
-fn lacks(text: &str) -> Option<String> {
+/// The package or module that was not found.
+fn absent(text: &str) -> Option<&str> {
     static PACKAGE: OnceLock<Regex> = OnceLock::new();
-    static PROGRAM: OnceLock<Regex> = OnceLock::new();
     let package = PACKAGE.get_or_init(|| {
         Regex::new(concat!(
             r#"No module named '?([\w.-]+)|Cannot find (?:module|package) ['"]([^./'"][^'"]*)['"]"#,
@@ -1943,8 +1966,13 @@ fn lacks(text: &str) -> Option<String> {
         ))
         .expect("built-in pattern")
     });
-    if let Some(c) = package.captures(text) {
-        let name = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+    package.captures(text)?.iter().skip(1).flatten().next().map(|m| m.as_str())
+}
+
+/// Something that has to be installed. The code can also be at fault, for example with a wrong import.
+fn lacks(text: &str) -> Option<String> {
+    static PROGRAM: OnceLock<Regex> = OnceLock::new();
+    if let Some(name) = absent(text) {
         return Some(format!(
             "The package or module `{}` was not found. It may not be installed",
             crate::text::one_line(name, 80)
@@ -1965,7 +1993,7 @@ const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
 
 /// Common words, so these are packages only next to the file that asks for them.
 const PACKAGES_OF: &[(&str, &str)] =
-    &[("vendor", "composer.json"), ("deps", "mix.exs"), ("lib", "shard.yml")];
+    &[("vendor", "composer.json"), ("deps", "mix.exs"), ("lib", "shard.yml"), ("env", "env/pyvenv.cfg")];
 
 /// What the test command builds again from the code, and the project files that say so. `dist` is not one of
 /// them: tests in JavaScript can need it, and nothing builds it for them.

@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use touchdown_brain::{Brain, build_command, check_command, pytest_list};
+use touchdown_brain::{Brain, build_command, check_command, is_loose, is_project, pytest_list};
 
 /// A folder that is gone after the test, also when the test fails.
 struct Gone(PathBuf);
@@ -890,4 +890,21 @@ fn starts_wrappers_that_are_not_executable_with_sh() {
             assert_eq!(check_command(&p).as_deref(), Some(want.as_str()), "{wrapper} {mode:o}");
         }
     }
+}
+
+#[test]
+fn tells_projects_from_folders_that_hold_them() {
+    let t = temp("holds");
+    let p = t.join("p");
+    fs::create_dir_all(p.join("apps/api/tests/unit")).unwrap();
+    fs::write(p.join("apps/api/tests/unit/test_a.py"), "def test_a():\n    pass\n").unwrap();
+    // One plain project, and pytest runs all of it from the top.
+    let deep = |d: &str| (is_loose(&p.join(d)), is_project(&p.join(d)));
+    assert_eq!((deep(""), deep("apps"), deep("apps/api")), ((true, false), (true, false), (true, false)));
+    fs::write(p.join("apps/api/requirements.txt"), "pytest\n").unwrap();
+    assert_eq!((deep(""), deep("apps"), deep("apps/api")), ((true, false), (true, false), (false, true)));
+    // A folder of tests inside of a project is none itself.
+    assert_eq!(deep("apps/api/tests/unit"), (false, false));
+    fs::write(p.join("pyproject.toml"), "[project]\nname = \"a\"\n").unwrap();
+    assert_eq!(deep(""), (false, true));
 }
