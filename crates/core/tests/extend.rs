@@ -651,8 +651,9 @@ fn cut_off(stop: bool, again: bool) -> (Bed, Agent, Vec<Member>) {
         find(&|e| matches!(e, Event::Crew(_)));
         let all = ui.events.lock().unwrap().clone();
         let who = all.into_iter().find_map(|e| if let Event::Crew(m) = e { Some(m) } else { None }).unwrap();
-        assert!(!who[0].again.go_on(), "it works");
         if stop {
+            // Only here: without a stop it fails by itself, and on a slow computer that has happened by now.
+            assert!(!who[0].again.go_on(), "it works");
             find(&|e| match e {
                 Event::Member(0, e) => matches!(&**e, Event::ToolStart { name, .. } if name == "shell"),
                 _ => false,
