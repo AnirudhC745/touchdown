@@ -4,6 +4,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-31
+
+- `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
+- When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
+- A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
 - Failed tests of test-unit, the Ruby test tool, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Pending tests and omissions count as skipped. Thanks to @jay23606
 - Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
 - `touchdown ref` works for Crystal projects that use shards: it takes `lib` along, so a break is `NO GOOD` and no longer `NO CALL`. It also sees that code does not compile when a spec failed before, `--last` names the commit that broke something, and a shard that is in shard.yml but not in `lib` is `NO CALL` with what to do
@@ -29,7 +34,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - A slip after `/mode`, such as `/mode aks`, changes nothing and names the choices. Before, any unknown word switched to the next mode, so in Plan mode a slip let the agent work alone
 - Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found tests keeps its check. If it found only a build, the build stays, except in a Python project: there the tests are run instead
-- A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
 - `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
 - A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
 - `--limit`, `spend_limit_usd`, `check_minutes` and the prices of a provider take only real numbers, 0 or more. Before, `--limit inf` meant that there was no limit at all
@@ -38,8 +42,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
 - `touchdown parallel` runs the check that you set with `touchdown check`, or give with `--check`. Before, it ignored both and ran only what it found by itself
 - `touchdown doctor | head -4` and similar lines end quietly. Before, they ended with a crash message
-- `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
-- When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
 - `touchdown run "..." | head` stops the work when nobody reads any more, as `Ctrl+C` does: no more requests to the model, and `touchdown undo` takes back what was done. Before, it ended with a crash message, and with `--json` it went on to its end and spent money on work that nobody saw
 
 ## 0.14.0 - 2026-12-31
