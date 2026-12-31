@@ -493,6 +493,74 @@ fn parallel_agents_run_the_check_that_you_set() {
     assert!(good && s.contains("Check make test"), "{s}");
 }
 
+#[test]
+fn parallel_agents_do_not_start_without_leave() {
+    let b = Bed::new("parallel-mode", (0..4).map(|_| edit()).collect());
+    let head = || fs::read(b.0.join("app/.git/logs/HEAD")).unwrap();
+    let start = head();
+    let two = ["parallel", "one", "two"];
+    for (mode, says) in [("plan", "Plan mode only reads"), ("ask", "Ask mode needs somebody at a terminal")] {
+        let _ = fs::remove_file(b.0.join("home/config.toml"));
+        let (good, option) = said(&mut b.start(&[&["--mode", mode], &two[..]].concat()));
+        assert!(!good && option.contains(says) && option.contains("--mode auto"), "{option}");
+        fs::create_dir_all(b.0.join("home")).unwrap();
+        fs::write(b.0.join("home/config.toml"), format!("mode = '{mode}'\n")).unwrap();
+        let (good, config) = said(&mut b.start(&two));
+        assert!(!good && config == option, "{config}");
+    }
+    assert!(b.1.chats().is_empty());
+    assert!(b.text() == "x" && head() == start);
+    // The option counts more than the settings.
+    if !no_sandbox() {
+        let (_, s) = said(&mut b.start(&[&["--mode", "auto"], &two[..]].concat()));
+        assert!(b.text() == "y" && head() != start, "{s}");
+    }
+}
+
+/// Two agents ask one person, who answers only what is on the screen, or ends it all.
+#[test]
+fn parallel_agents_ask_the_person_at_the_terminal() {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    for answer in ["y\n", "n\n", "stop"] {
+        let answers = [edit(), edit()].into_iter().chain((0..9).map(|_| Answer::text("done")));
+        let b = Bed::new(&format!("parallel-ask-{}", answer.trim()), answers.collect());
+        let (mut person, mut terminal) = (0, 0);
+        let none = std::ptr::null_mut();
+        // The two last parts are a different type of pointer on each system.
+        assert_eq!(unsafe { libc::openpty(&mut person, &mut terminal, none, none as _, none as _) }, 0);
+        let (mut person, terminal) =
+            unsafe { (fs::File::from_raw_fd(person), fs::File::from_raw_fd(terminal)) };
+        // Typed before there is a question, so it answers none.
+        person.write_all(b"y\ny\ny\n").unwrap();
+        let mut c = b.start(&["--mode", "ask", "parallel", "one", "two"]);
+        c.stdin(terminal.try_clone().unwrap()).stderr(terminal).stdout(Stdio::null());
+        let mut child = c.spawn().unwrap();
+        // Its copies of the terminal go, so that reading ends with the program.
+        drop(c);
+        let (mut seen, mut asked, mut some) = (String::new(), 0, [0; 4096]);
+        while let Ok(n @ 1..) = person.read(&mut some) {
+            seen += &String::from_utf8_lossy(&some[..n]);
+            while seen.matches("Allow? [y/N]").count() > asked {
+                assert_eq!(b.text(), "x", "{seen}");
+                asked += 1;
+                match answer {
+                    "stop" => unsafe { assert_eq!(libc::kill(child.id() as i32, libc::SIGTERM), 0) },
+                    _ => person.write_all(answer.as_bytes()).unwrap(),
+                }
+            }
+        }
+        child.wait().unwrap();
+        if answer == "stop" {
+            assert!(asked == 1 && b.text() == "x" && b.1.chats().len() == 2, "{seen}");
+            continue;
+        }
+        assert_eq!(asked, 2, "{seen}");
+        assert!(seen.contains("[1] Edit a.txt?") && seen.contains("[2] Edit a.txt?"), "{seen}");
+        assert_eq!(b.text(), if answer == "y\n" { "y" } else { "x" }, "{seen}");
+    }
+}
+
 /// As with `touchdown doctor | head -4`, but whoever reads is gone before the first line.
 #[test]
 fn it_ends_quietly_when_nobody_reads_on() {

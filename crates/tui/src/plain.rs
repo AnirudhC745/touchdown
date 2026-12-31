@@ -6,19 +6,46 @@ use crate::style::{accent, clean, dim, red};
 use std::io::{IsTerminal, Write};
 use std::sync::Mutex;
 use touchdown_core::{Answer, Event, Question, Ui};
+use touchdown_models::Cancel;
 
 /// The answer goes to stdout and everything else to stderr, so results can be piped.
 #[derive(Default)]
 pub struct Plain {
     quiet: bool,
+    /// Stops the work.
+    stop: Cancel,
     open: Mutex<bool>,
     /// The names of the helpers.
     crew: Mutex<Vec<String>>,
 }
 
+/// Whether questions can be answered at all.
+pub fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// One line from the terminal, or nothing once the work is stopped.
+fn typed(stop: &Cancel) -> Option<String> {
+    let mut line = vec![];
+    let mut wait = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    while !stop.is_stopped() {
+        if unsafe { libc::poll(&mut wait, 1, 100) } < 1 {
+            continue;
+        }
+        // Without a buffer, so that nothing is left in one while `poll` waits for more.
+        let mut b = 0u8;
+        match unsafe { libc::read(0, (&raw mut b).cast(), 1) } {
+            1 if b != b'\n' => line.push(b),
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return Some(String::from_utf8_lossy(&line).into_owned()),
+        }
+    }
+    None
+}
+
 impl Plain {
-    pub fn new(quiet: bool) -> Self {
-        Plain { quiet, ..Default::default() }
+    pub fn new(quiet: bool, stop: Cancel) -> Self {
+        Plain { quiet, stop, ..Default::default() }
     }
 
     fn log(&self, s: &str) {
@@ -81,13 +108,24 @@ impl Ui for Plain {
     }
 
     fn ask(&self, q: &Question) -> Answer {
-        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        if !can_ask() {
             return Answer::No(Some("nobody is here to approve this".into()));
         }
+        // Several agents may have a question at the same time, and an answer belongs to one of them.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stop.is_stopped() {
+            return Answer::No(None);
+        }
+        // What was typed before the question is on the screen does not answer it.
+        unsafe { libc::tcflush(0, libc::TCIFLUSH) };
         eprintln!("\n{}\n{}\n{}", clean(&q.title), clean(&q.detail), dim(&clean(&q.reason)));
         eprint!("Allow? [y/N] ");
-        let mut s = String::new();
-        let _ = std::io::stdin().read_line(&mut s);
-        if matches!(s.trim().to_lowercase().as_str(), "y" | "yes") { Answer::Yes } else { Answer::No(None) }
+        let said = typed(&self.stop).unwrap_or_default();
+        if matches!(said.trim().to_lowercase().as_str(), "y" | "yes") {
+            Answer::Yes
+        } else {
+            Answer::No(None)
+        }
     }
 }

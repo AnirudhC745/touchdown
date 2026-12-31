@@ -1223,8 +1223,15 @@ fn a_projects_git_settings_start_nothing() {
     let ui = b.ui.clone();
     let make = move |_: usize| -> std::sync::Arc<dyn touchdown_core::Ui> { ui.clone() };
     let goals = ["one".to_string(), "two".to_string()];
-    let e =
-        touchdown_core::parallel::run(b.router.clone(), &make, &Cancel::default(), &b.project, &goals, None);
+    let e = touchdown_core::parallel::run(
+        b.router.clone(),
+        &make,
+        &Cancel::default(),
+        &b.project,
+        &goals,
+        None,
+        Mode::Auto,
+    );
     assert!(e.unwrap_err().contains("filter.x.clean"));
 }
 

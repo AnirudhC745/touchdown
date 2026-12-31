@@ -9,6 +9,7 @@ use touchdown_core::referee::season::Record;
 use touchdown_core::referee::{Call, Verdict};
 use touchdown_core::ui::{Member, Status};
 use touchdown_core::{Answer, Event, Outcome, Question, Ui};
+use touchdown_models::Cancel;
 use touchdown_tui::plain::Plain;
 
 pub fn line(v: &Value) {
@@ -26,9 +27,13 @@ struct State {
 }
 
 #[derive(Default)]
-pub struct Json(Mutex<State>);
+pub struct Json(Mutex<State>, Cancel);
 
 impl Json {
+    pub fn new(stop: Cancel) -> Json {
+        Json(Default::default(), stop)
+    }
+
     /// The last thing the agent said.
     pub fn answer(&self) -> String {
         self.0.lock().unwrap().last.clone()
@@ -76,7 +81,7 @@ impl Ui for Json {
     }
 
     fn ask(&self, q: &Question) -> Answer {
-        Plain::default().ask(q)
+        Plain::new(false, self.1.clone()).ask(q)
     }
 }
 

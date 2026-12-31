@@ -9,7 +9,7 @@ use crate::router::Router;
 use crate::text::one_line;
 use crate::tools::Tools;
 use crate::ui::{Answer, Change, Event, Inbox, Member, Question, Ui};
-use crate::{Result, config};
+use crate::{Mode, Result, config};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -606,6 +606,9 @@ impl Ui for Silent {
     }
 }
 
+/// Said instead of starting anything in Plan mode.
+pub const PLAN_ONLY_READS: &str = "Plan mode only reads, and `touchdown parallel` changes files and commits them, so nothing was started. To run it anyway, add `--mode auto`, or `--mode ask` to approve each change.";
+
 /// Separate tasks from the command line. The result becomes new commits on the user's branch. `check` is the
 /// user's choice for this run; without one, what they set for the project counts, and else what is found.
 pub fn run(
@@ -615,7 +618,11 @@ pub fn run(
     dir: &Path,
     goals: &[String],
     check: Option<String>,
+    mode: Mode,
 ) -> Result<Report> {
+    if mode == Mode::Plan {
+        return Err(PLAN_ONLY_READS.into());
+    }
     let root = config::project_root(dir)?;
     // The copies that the agents work in do not have it.
     let set = touchdown_brain::settings_dir(&root, &router.home().0).join("check");
@@ -637,6 +644,7 @@ pub fn run(
         seats: Seats::new(goals.len(), None),
         options: &|_, dir| Options {
             save: false,
+            mode,
             check: check.clone(),
             base: Some(root.clone()),
             ..Options::new(dir)
@@ -674,6 +682,9 @@ pub struct Crew<'a> {
 }
 
 pub fn crew(c: Crew) -> Result<Report> {
+    let mode = c.lead.mode.clone();
+    let mode = || *mode.read().unwrap();
+    let alone = mode() == Mode::Auto;
     git::check_settings(c.root)?;
     let mut place = Place::new(c.root, &c.router.home().0)?;
     let start = place.snapshot()?;
@@ -756,6 +767,10 @@ pub fn crew(c: Crew) -> Result<Report> {
         format!("the check fails on it{more}")
     } else if let Some(f) = files.iter().find(|f| !(c.may_change)(f)) {
         format!("it changes {f}, which is protected")
+    } else if mode() == Mode::Plan {
+        "Plan mode was turned on while they worked, so nothing may be changed there".into()
+    } else if alone && mode() == Mode::Ask && !files.is_empty() && !put_it_in(c.ui, &files) {
+        "Ask mode was turned on while they worked, and the user did not agree to it".into()
     } else if let Err(e) = put(&place, &start, &commit) {
         format!("it does not fit files that changed meanwhile ({})", one_line(&e, 200))
     } else {
@@ -776,6 +791,18 @@ pub fn crew(c: Crew) -> Result<Report> {
     c.ui.event(Event::Kept(branch.clone()));
     report.branch = Some(branch);
     Ok(report)
+}
+
+/// The agents began without questions, and now the user wants to be asked.
+fn put_it_in(ui: &Arc<dyn Ui>, files: &[String]) -> bool {
+    let answer = ui.ask(&Question {
+        title: "Put the combined work of the agents into the project?".into(),
+        detail: files.join("\n"),
+        reason: "you turned on Ask mode while they worked".into(),
+        can_always: false,
+        from: None,
+    });
+    !matches!(answer, Answer::No(_))
 }
 
 /// Brings the difference between two commits into the project folder: all of it or nothing.

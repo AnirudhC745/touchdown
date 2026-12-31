@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
 - `touchdown parallel` runs the check that you set with `touchdown check`, or give with `--check`. Before, it ignored both and ran only what it found by itself
 - `touchdown doctor | head -4` and similar lines end quietly. Before, they ended with a crash message
+- `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
+- When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
 
 ## 0.14.0 - 2026-12-31
 
