@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - Failed tests of test-unit, the Ruby test tool, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Pending tests and omissions count as skipped. Thanks to @jay23606
 - Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
+- `touchdown ref` works for Crystal projects that use shards: it takes `lib` along, so a break is `NO GOOD` and no longer `NO CALL`. It also sees that code does not compile when a spec failed before, `--last` names the commit that broke something, and a shard that is in shard.yml but not in `lib` is `NO CALL` with what to do
 - `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
 - `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
 - The same goes for a check such as `npm test && cargo test` when only the second part cannot get its packages. The first part has to pass, or it stays `NO GOOD`

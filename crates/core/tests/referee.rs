@@ -261,11 +261,12 @@ fn installed_packages_come_along() {
 }
 
 #[test]
-fn packages_of_php_and_elixir_come_along() {
+fn packages_of_php_elixir_and_crystal_come_along() {
     needs!("python3");
     for (folder, file, lock, made) in [
         ("vendor", "composer.json", "composer.lock", ".phpunit.result.cache"),
         ("deps", "mix.exs", "mix.lock", "_build/test/a"),
+        ("lib", "shard.yml", "shard.lock", "coverage/a"),
     ] {
         let check =
             format!("test -f {folder}/dep/code && test -f app/{folder}/dep/code && test -f {lock} && {PY}");
@@ -302,6 +303,63 @@ fn packages_of_php_and_elixir_come_along() {
         let v = judge(&b, PY);
         assert_eq!(v.call, Call::NoCall, "{v:?}");
         assert!(v.reason.contains(&format!("the tests may need `{folder}/`")), "{}", v.reason);
+    }
+}
+
+/// Stands for `crystal spec`: 1.22.3 says it like this.
+const CRYSTAL: &str = r#"
+gone() { printf 'In src/cart.cr:1:1\n\n 1 | x\n     ^\nError: %s\n' "$1"; exit 1; }
+if grep -q 'require "tax"' src/cart.cr && [ ! -e lib/tax ]; then gone "can't find file 'tax'"; fi
+grep -q broken src/cart.cr && gone "undefined method 'broken' for Cart"
+if grep -q bad src/cart.cr; then
+  printf '\n2 examples, 1 failures, 0 errors, 0 pending\n\nFailed examples:\n\ncrystal spec spec/cart_spec.cr:4 # Cart #total adds them up\n'
+  exit 1
+fi
+printf '\n2 examples, 0 failures, 0 errors, 0 pending\n'
+"#;
+
+fn crystal() -> Bed {
+    bed(&[
+        ("run.sh", CRYSTAL),
+        (".gitignore", "/lib/\n/bin/\n/shard.lock\n"),
+        ("shard.yml", "name: cart\nversion: 0.1.0\ndependencies:\n  tax:\n    github: a/tax\n"),
+        ("src/cart.cr", "require \"tax\"\ngood\n"),
+        ("spec/cart_spec.cr", "it \"adds them up\" do\nend\n"),
+    ])
+}
+
+#[test]
+fn a_break_in_crystal_is_seen_next_to_its_shards() {
+    let b = crystal();
+    put(&b, "lib/tax/src/tax.cr", "1");
+    put(&b, "shard.lock", "1");
+    put(&b, "src/cart.cr", "require \"tax\"\nbad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!(v.failed, ["Cart #total adds them up"]);
+    // Code that does not compile hides the test that failed before, and is worse.
+    git(&b.project, &["commit", "-qam", "bad"]);
+    put(&b, "src/cart.cr", "require \"tax\"\nbroken\n");
+    let v = judge(&b, "sh run.sh");
+    assert!(v.call == Call::NoGood && v.reason.contains("cannot be read or built"), "{v:?}");
+}
+
+#[test]
+fn a_shard_that_is_not_there_is_no_break_but_a_wrong_name_is() {
+    let b = crystal();
+    put(&b, "shard.yml", "name: cart\n");
+    put(&b, "src/cart.cr", "good\n");
+    git(&b.project, &["commit", "-qam", "no shards"]);
+    put(&b, "src/cart.cr", "require \"tax\"\ngood\n");
+    // Nobody asked for it, so the name is wrong.
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoGood);
+    for version in ["", "    version: ~> 1.0\n"] {
+        put(&b, "shard.yml", &format!("name: cart\ndependencies:\n  tax:\n    github: a/tax\n{version}"));
+        let ran = checks(&b);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, checks(&b) - ran), (Call::NoCall, 1), "{v:?}");
+        assert!(v.reason.contains("The shard `tax` is in shard.yml, but not in `lib`"), "{v:?}");
+        assert!(v.reason.contains("`shards install`"), "{v:?}");
     }
 }
 

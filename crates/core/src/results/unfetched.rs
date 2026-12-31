@@ -20,6 +20,7 @@ enum Tool {
     Bun,
     Pnpm,
     Go,
+    Shards,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +53,7 @@ impl Unfetched {
             Tool::Bun => "Bun",
             Tool::Pnpm => "pnpm",
             Tool::Go => "Go",
+            Tool::Shards => "shards",
         };
         let what = self.package.as_ref().map_or("packages".into(), |p| format!("packages such as `{p}`"));
         format!("{tool} could not get {what}, because the sandbox has no internet.")
@@ -68,6 +70,7 @@ impl Unfetched {
             Tool::Bun => "Run `bun install` once yourself, then try again.",
             Tool::Pnpm => "Run `pnpm install` once yourself, then try again.",
             Tool::Go => "Run `go mod download` once yourself, then try again.",
+            Tool::Shards => "Run `shards install` once yourself, then try again.",
         }
     }
 
@@ -92,6 +95,7 @@ impl Unfetched {
                 matches!(name, "package.json" | "pnpm-lock.yaml" | "pnpm-workspace.yaml" | ".npmrc")
             }
             Tool::Go => matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum"),
+            Tool::Shards => matches!(name, "shard.yml" | "shard.lock" | "shard.override.yml"),
             Tool::Uv | Tool::Pip => {
                 matches!(name, "pyproject.toml" | "uv.lock" | "uv.toml" | "setup.py" | "setup.cfg")
                     || name.contains("requirements") && (name.ends_with(".txt") || name.ends_with(".in"))
@@ -105,6 +109,7 @@ impl Unfetched {
             Tool::Cargo => "Cargo.toml",
             Tool::Npm | Tool::Yarn | Tool::Bun | Tool::Pnpm => "package.json",
             Tool::Go => "go.mod",
+            Tool::Shards => "shard.yml",
             Tool::Uv => "pyproject.toml",
             Tool::Pip => "the list of packages",
         }
@@ -170,7 +175,7 @@ fn last_word(code: Option<i32>, text: &str) -> Option<Unfetched> {
         1 => match npm(&lines).or_else(|| pip(&lines)) {
             Some(u) => (u, None),
             None => {
-                let (u, start) = [yarn, berry, bun, pnpm, go].iter().find_map(|tool| tool(&lines))?;
+                let (u, start) = [yarn, berry, bun, pnpm, go, shards].iter().find_map(|tool| tool(&lines))?;
                 (u, Some(lines[..start].join("\n")))
             }
         },
@@ -423,6 +428,20 @@ fn go(lines: &[&str]) -> Option<(Unfetched, usize)> {
     whole.then(|| message(Tool::Go, first.get(1).map(|m| m.as_str()), lines, start, fits(&OTHER, other)))?
 }
 
+/// The package tool of Crystal, seen with 0.20.0. The name is that of the repository.
+fn shards(lines: &[&str]) -> Option<(Unfetched, usize)> {
+    static CLONE: OnceLock<Regex> = OnceLock::new();
+    static NET: OnceLock<Regex> = OnceLock::new();
+    static OTHER: OnceLock<Regex> = OnceLock::new();
+    let clone = r"^E: Failed to clone (https?://\S*?([^\s/]+?)(?:\.git)?/?): Failed git clone ";
+    let net = r"^fatal: unable to access '.*': Could not resolve host: \S+$";
+    let (last, rest) = lines.split_last()?;
+    let what = fits(&CLONE, clone).captures(rest.last()?)?;
+    let far = fits(&NET, net).is_match(last) && !here(&what[1]);
+    let start = rest.len() - 1;
+    far.then(|| message(Tool::Shards, Some(&what[2]), lines, start, fits(&OTHER, "^E: ")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +469,8 @@ mod tests {
     const GO_CHAIN: &str = "# example.com/k/log\nlog/log.go:20:2: golang.org/x/text@v0.45.0 requires\n\tgolang.org/x/mod@v0.43.0: Get \"https://proxy.golang.org/golang.org/x/mod/@v/v0.43.0.mod\": dial tcp: lookup proxy.golang.org on [::1]:53: read udp [::1]:1->[::1]:53: read: connection refused\nFAIL\texample.com/k/log [setup failed]\nFAIL\n";
     const GO_ITSELF: &str = "go: downloading go1.26.12 (linux/amd64)\ngo: download go1.26.12: golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64: Get \"https://proxy.golang.org/golang.org/toolchain/@v/v0.0.1-go1.26.12.linux-amd64.zip\": dial tcp: lookup proxy.golang.org on 10.0.0.2:53: server misbehaving\n";
 
+    const SHARDS: &str = "I: Resolving dependencies\nI: Fetching https://github.com/example/far.git\nE: Failed to clone https://github.com/example/far.git: Failed git clone -c core.askPass=true -c init.templateDir= --mirror --quiet -- https://github.com/example/far.git /h/.cache/shards/github.com/example/far.git.\nfatal: unable to access 'https://github.com/example/far.git/': Could not resolve host: github.com\n\n";
+
     #[test]
     fn yarn_bun_pnpm_and_go_say_it_too() {
         let yarn =
@@ -474,6 +495,7 @@ mod tests {
             ((GO.into(), Tool::Go), Some("github.com/gin-gonic/gin")),
             ((GO_CHAIN.into(), Tool::Go), Some("golang.org/x/mod")),
             ((GO_ITSELF.into(), Tool::Go), Some("golang.org/toolchain")),
+            ((SHARDS.into(), Tool::Shards), Some("far")),
         ] {
             let want = Some(Unfetched { tool, package: package.map(Into::into), after: false });
             assert_eq!(read(Some(1), &text), want, "{text}");
@@ -493,7 +515,7 @@ mod tests {
             ] {
                 assert_eq!(read(Some(1), &format!("{before}{text}")), None, "{before}{text}");
             }
-            let near = ["registry.yarnpkg.com", "registry.npmjs.org", "proxy.golang.org"];
+            let near = ["registry.yarnpkg.com", "registry.npmjs.org", "proxy.golang.org", "github.com"];
             let near = near.iter().fold(text.clone(), |t, h| t.replace(h, "localhost"));
             if tool != Tool::Bun {
                 assert_eq!(read(Some(1), &near), None, "{near}");
@@ -533,6 +555,9 @@ mod tests {
             GO.replace("FAIL\n", "ok  \texample.com/k/a\t0.012s\nFAIL\n"),
             GO.replace("FAIL\n", "FAIL\texample.com/k/a [build failed]\nFAIL\n"),
             GO.replace("dial tcp: lookup proxy.golang.org: no such host", "404 Not Found"),
+            SHARDS.replace("Could not resolve host: github.com", "The requested URL returned error: 403"),
+            "I: Fetching https://github.com/example/far.git\nE: Unable to satisfy the following requirements:\n\n- `far (~> 9.0)` required by `shard.yml`\nE: Failed to resolve dependencies\n".into(),
+            format!("E: Failed no such path: /w/nowhere\n{SHARDS}"),
             GO_CHAIN.replace("requires\n\tgolang.org/x/mod@v0.43.0: Get", "requires\n\tgolang.org/x/mod@v0.43.0: parsing go.mod: Get"),
         ] {
             assert_eq!(read(Some(1), &text), None, "{text}");
