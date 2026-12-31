@@ -46,7 +46,7 @@ pub struct Said {
 
 /// Reads `hooks.json`. `boxed` for hooks that came with a project.
 pub fn read(path: &Path, boxed: bool) -> crate::Result<Vec<Hook>> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(vec![]) };
+    let Some(text) = crate::config::settings(path)? else { return Ok(vec![]) };
     let wrong = |m: String| format!("{} has a mistake: {m}", path.display());
     let v: Value = serde_json::from_str(&text).map_err(|e| wrong(e.to_string()))?;
     let folder = path.parent().unwrap_or(Path::new("/"));

@@ -381,7 +381,8 @@ impl Agent {
         let rules = router.config.read().unwrap().rules.clone();
         let rules = match &o.from {
             Some(l) => l.rules.clone(),
-            None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
+            // Those of the user's own folder also count for work in a copy.
+            None => rules.and(Rules::of_project(&base, &home.0)?),
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
         let asked = session.words(brain.dir());

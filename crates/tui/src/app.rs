@@ -5163,6 +5163,36 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn a_choice_never_replaces_settings_that_cannot_be_read() {
+        let mut b = Bed::new("keep-settings", vec![], Mode::Auto);
+        let at = b.dir.join("home/config.toml");
+        for text in [&b"mode = 'plan'\n# caf\xe9\n"[..], b"mode = 'plan'\nmodle = 1\n"] {
+            std::fs::write(&at, text).unwrap();
+            let hide = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+            b.app.handle(Msg::Term(Term::Key(hide)));
+            b.app.draw();
+            assert!(b.see().contains("has a mistake"), "{}", b.see());
+            assert_eq!(std::fs::read(&at).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn broken_rules_end_the_start_with_the_reason() {
+        let first = Bed::new("broken-rules", vec![], Mode::Auto);
+        let (dir, router) = (first.dir.join("app"), first.app.router.clone());
+        std::fs::write(dir.join(".brain/rules.toml"), b"block = ['x']\n# caf\xe9\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut a = App::new(Shared::default(), (100, 30), router, Options::new(dir), tx);
+        a.start(None);
+        while !a.quit {
+            a.handle(rx.recv_timeout(Duration::from_secs(60)).unwrap());
+        }
+        let why = a.failed.unwrap();
+        assert!(why.contains(".brain/rules.toml has a mistake") && why.contains("line 2"), "{why}");
+        assert!(a.ready.is_none());
+    }
+
+    #[test]
     fn the_last_line_says_how_to_go_on() {
         let last = "Continue later with: touchdown resume";
         let mut b = Bed::new("last-line", vec![Reply::text("hello")], Mode::Auto);

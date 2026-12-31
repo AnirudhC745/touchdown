@@ -386,13 +386,26 @@ impl Default for Config {
     }
 }
 
+/// The text of a file with settings, or `None` if there is none. One that is there and cannot be read is an
+/// error: as an empty one it would drop rules in silence, and the next save would replace it.
+pub(crate) fn settings(path: &Path) -> Result<Option<String>> {
+    match fs::read(path) {
+        Ok(b) => String::from_utf8(b).map(Some).map_err(|e| {
+            let good = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+            let line = good.iter().filter(|b| **b == b'\n').count() + 1;
+            format!("{} has a mistake: line {line} is not plain text (UTF-8).", path.display())
+        }),
+        // A link that leads nowhere is not the same as no file.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => Ok(None),
+        Err(e) => Err(format!("{} cannot be read: {e}. Correct it or move it away.", path.display())),
+    }
+}
+
 impl Config {
     pub fn load(home: &Home) -> Result<Config> {
-        match fs::read_to_string(home.path("config.toml")) {
-            Ok(t) => toml::from_str(&t)
-                .map_err(|e| format!("{} has a mistake: {e}", home.path("config.toml").display())),
-            Err(_) => Ok(Config::default()),
-        }
+        let path = home.path("config.toml");
+        let Some(t) = settings(&path)? else { return Ok(Config::default()) };
+        toml::from_str(&t).map_err(|e| format!("{} has a mistake: {e}", path.display()))
     }
 
     pub fn save(&self, home: &Home) -> Result<()> {
