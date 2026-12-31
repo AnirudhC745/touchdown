@@ -45,6 +45,16 @@ pub(crate) const SECRET_FOLDERS: &[&str] = &[
     ".pypirc",
     ".git-credentials",
     ".password-store",
+    // Sign-ins for packages and code. Only files that no normal install has to read.
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".gem/credentials",
+    ".local/share/gem/credentials",
+    ".m2/settings-security.xml",
+    ".terraform.d/credentials.tfrc.json",
+    ".config/hub",
+    ".config/glab-cli",
+    "Library/Application Support/glab-cli",
     "Library/Keychains",
     "Library/Cookies",
     "Library/Application Support/Google",
@@ -161,7 +171,7 @@ pub(crate) fn secret_folders(home: &Path) -> Vec<PathBuf> {
         let browser = ["Library/", ".mozilla", ".config/google-chrome"].iter().any(|b| f.starts_with(b));
         linked_files(&all[i].clone(), if browser { 1 } else { 3 }, &mut all);
     }
-    all.extend(crate::caches::sign_in().iter().map(|p| real(p)));
+    all.extend(crate::caches::sign_in().iter().chain(&crate::cargo::sign_in()).map(|p| real(p)));
     // A link to the home folder or above would close everything.
     all.retain(|p| !home.starts_with(p));
     all

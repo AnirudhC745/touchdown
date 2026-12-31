@@ -30,6 +30,11 @@ fn users() -> PathBuf {
         .unwrap_or_else(|| home.join(".cargo"))
 }
 
+/// The user's sign-in to registries, which can publish.
+pub(crate) fn sign_in() -> Vec<PathBuf> {
+    ["credentials", "credentials.toml"].iter().map(|f| users().join(f)).collect()
+}
+
 /// The user's packages, if they lie where commands may write, such as in the project.
 pub(crate) fn inside(write: &[PathBuf]) -> Vec<PathBuf> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
@@ -171,7 +176,7 @@ fn time(p: &Path) -> Option<SystemTime> {
 const FILL: &str = r#"u=$1; at=$2; cp=$3; config=$4; shift 4
 mkdir -p "$at/registry/index" "$at/git/db" && cd "$at" || exit
 touch .linking
-for f in bin credentials credentials.toml $config; do [ ! -e "$u/$f" ] || ln -s "$u/$f" . ; done
+for f in bin $config; do [ ! -e "$u/$f" ] || ln -s "$u/$f" . ; done
 for k in registry/cache registry/src git/checkouts; do
   for d in "$u/$k"/*/; do
     [ -d "$d" ] || continue
@@ -541,7 +546,8 @@ impl Package {
                 .find(|d| name(d).len() > 6 && commit.starts_with(&name(d)) && d.join(".cargo-ok").exists());
         }
         // The folder of crates.io can have the name of a mirror.
-        let host = url.split("://").nth(1)?.split('/').next()?;
+        let host = url.split("://").nth(1)?.split('/').next()?.rsplit('@').next()?;
+        let host = host.rsplit_once(':').map_or(host, |h| h.0);
         let any = url == "https://github.com/rust-lang/crates.io-index";
         let ours = |d: &PathBuf| any || name(d).starts_with(&format!("{host}-"));
         let package = format!("{}-{}", self.name, self.version);

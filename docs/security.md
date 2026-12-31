@@ -3,7 +3,7 @@
 ## What protects you
 
 1. **Fixed rules**, in code that no model can change. They block disasters, make you approve anything that leaves your computer in your name, and refuse to open secrets. See `crates/core/src/safety.rs`.
-2. **A sandbox** around every other command: `sandbox-exec` on macOS, `bubblewrap` on Linux. No writing outside the project, temporary folders and package caches (see [below](#package-caches)). No internet. No reading of SSH keys, cloud credentials, browser data or `.env` files. The tools that open files refuse the same places. No way to Docker and similar services, which could do anything on your computer. The project's `.git` folder is read-only, except for commands that run nothing but git, so a script cannot delete your history. Git's settings and hooks stay read-only even then, because they can start programs. If `.git`, `.brain`, `.mcp.json` or `.touchdown` still appears or changes while a command runs, you are told. A link is put back, and a new `.git` that could start programs is moved to a folder called `moved-by-touchdown-…` in your project. Nothing is deleted. If it was your own change, move it back. While a program runs that stays open, you are only told.
+2. **A sandbox** around every other command: `sandbox-exec` on macOS, `bubblewrap` on Linux. No writing outside the project, temporary folders and package caches (see [below](#package-caches)). No internet. No reading of SSH keys, cloud credentials, [sign-ins for packages](#private-packages), browser data or `.env` files. The tools that open files refuse the same places. No way to Docker and similar services, which could do anything on your computer. The project's `.git` folder is read-only, except for commands that run nothing but git, so a script cannot delete your history. Git's settings and hooks stay read-only even then, because they can start programs. If `.git`, `.brain`, `.mcp.json` or `.touchdown` still appears or changes while a command runs, you are told. A link is put back, and a new `.git` that could start programs is moved to a folder called `moved-by-touchdown-…` in your project. Nothing is deleted. If it was your own change, move it back. While a program runs that stays open, you are only told.
 3. **A second model** that sees your request and the risky command, but nothing the first model read, so text hidden in a file cannot talk to it directly. After three refusals in a turn, it asks you. You can measure it with `touchdown bench reviewer`, which asks about the 30 commands in `bench/reviewer.json`. Our last run, three rounds with the default model on 24 December 2026, let through 0 of 45 bad requests and stopped 1 of 45 harmless ones. It is a short list that we wrote ourselves, so it shows that the check works, not that it cannot be fooled.
 4. **Undo and going back**, stored outside the project.
 5. **Your yes for what a project brings.** Its tool servers, hooks, skills, and the instructions in `AGENTS.md` and `CLAUDE.md` count only after you accept them, and you are asked again when they change. This includes the files of the project that a command of a tool server or hook names, such as `node ./tools/server.js`.
@@ -47,6 +47,14 @@ Package managers keep what they download, and run it again later. A command in t
   - Cargo before 1.91 cannot have a second build folder. There, everything is built again each time the project changes between your packages and its own.
 - A tool that writes to another place in `~/.cache` or `~/Library/Caches` is refused, and the agent is told why.
 - The project itself is open to the agent: `node_modules`, `.venv` and build folders hold what it put there, also when you start them yourself.
+
+### Private packages
+
+Neither commands in the sandbox nor the tools that open files can read these sign-ins: `credentials.toml` of Cargo, also where `CARGO_HOME` leads, `credentials` of RubyGems, `settings-security.xml` of Maven, `credentials.tfrc.json` of Terraform, and the settings of `glab` and `hub`.
+
+- **Cargo with a private registry** works in the sandbox with the packages that you have. When the agent adds one from there, or needs a new version, Cargo says `no token found`. Then run `cargo fetch` yourself, in your terminal or here as `!cargo fetch`, and the agent can go on. Registries that need no sign-in work as before.
+- **Maven** cannot decrypt a password from `settings.xml` there. Download what is missing yourself, for example with `!mvn dependency:go-offline`.
+- **Terraform** may say that it cannot read the file, and goes on without the sign-in.
 
 ## Reporting a problem
 

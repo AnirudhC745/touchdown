@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- The agent can no longer read your sign-ins of Cargo, RubyGems, Terraform, `glab` and `hub`, nor Maven's `settings-security.xml`. If you use a private registry with Cargo, get new packages from there yourself with `cargo fetch`. See [Private packages](docs/security.md#private-packages)
 - Commands in the sandbox can read your Cargo packages, but no longer change them. A project that needs packages you do not have gets a folder of its own in `~/.cache/touchdown/cargo`, with a build folder that can take several hundred megabytes. It is removed after 14 days without use. A project that you have built already works as before. See [Package caches](docs/security.md#package-caches)
 - When an agent was stopped, the screen counts only the agents that finished, names every tab where `F5` goes on, and says so when you press `F5` in the Main tab. When you leave, it names the branches that hold work of the agents
 - Failed tests of CTest, for C and C++ projects with CMake, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. What a test program prints about its own tests is not counted. Thanks to Uriel, an AI agent of @CalibratedGhosts

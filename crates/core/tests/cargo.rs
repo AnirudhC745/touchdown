@@ -47,6 +47,12 @@ fn home() -> &'static Path {
             "[source.crates-io]\nreplace-with = \"made\"\n[source.made]\nregistry = \"sparse+{url}/index/\"\n"
         );
         fs::write(h.join(".cargo/config.toml"), config).unwrap();
+        // The user is signed in somewhere. The sandbox closes that file, and Cargo has to work without it.
+        fs::write(
+            h.join(".cargo/credentials.toml"),
+            "[registry]\ntoken = \"made-up\"\n[registries.private]\ntoken = \"made-up\"\n",
+        )
+        .unwrap();
         h
     })
 }
@@ -57,6 +63,10 @@ fn registry(at: &Path) -> String {
     let url = format!("http://{}", l.local_addr().unwrap());
     fs::create_dir_all(at.join("index/de/mo")).unwrap();
     fs::write(at.join("index/config.json"), format!("{{\"dl\":\"{url}/{{crate}}\"}}")).unwrap();
+    // The same packages once more, only for those who are signed in.
+    fs::create_dir_all(at.join("closed/de/mo")).unwrap();
+    let closed = format!("{{\"dl\":\"{url}/closed/{{crate}}\",\"auth-required\":true}}");
+    fs::write(at.join("closed/config.json"), closed).unwrap();
     for name in ["demo_one", "demo_two", "demo_dev"] {
         let dir = at.join(format!("{name}-1.0.0"));
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -69,16 +79,22 @@ fn registry(at: &Path) -> String {
         let sum: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
         let line =
             json!({"name": name, "vers": "1.0.0", "deps": [], "cksum": sum, "features": {}, "yanked": false});
-        fs::write(at.join("index/de/mo").join(name), format!("{line}")).unwrap();
+        for list in ["index", "closed"] {
+            fs::write(at.join(list).join("de/mo").join(name), format!("{line}")).unwrap();
+        }
+        fs::copy(at.join(name), at.join("closed").join(name)).unwrap();
     }
     let at = at.to_path_buf();
     std::thread::spawn(move || {
         for mut s in l.incoming().flatten() {
-            let mut lines = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok);
-            let first = lines.next().unwrap_or_default();
-            lines.find(|l| l.is_empty());
-            let file = at.join(first.split(' ').nth(1).unwrap_or("/").trim_start_matches('/'));
-            let (status, body) = match fs::read(file) {
+            let lines = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok);
+            let head: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
+            let Some(path) = head.first().and_then(|l| l.split(" /").nth(1)?.split(' ').next()) else {
+                continue;
+            };
+            let signed = head.iter().any(|l| l.eq_ignore_ascii_case("authorization: made-up"));
+            let (status, body) = match fs::read(at.join(path)) {
+                _ if path.starts_with("closed/") && !signed => ("401 Unauthorized", vec![]),
                 Ok(b) => ("200 OK", b),
                 Err(_) => ("404 Not Found", vec![]),
             };
@@ -426,6 +442,56 @@ fn an_update_of_a_package_from_git_is_explained_too() {
     let update = "CARGO_NET_RETRY=0 cargo update && cargo run -q";
     let r = agent_runs(&dir, &[update, update]);
     assert!(r[0].contains("uses a separate folder") && r[1].contains("newer"), "{r:#?}");
+}
+
+/// A registry that asks for a sign-in. What the user has from there works, and only they can get more.
+#[test]
+fn a_private_registry_works_with_what_the_user_has() {
+    let (_one, home) = (alone(), home());
+    if !available() {
+        return;
+    }
+    // In a folder of its own, because the packages have the same names as the others.
+    let users = home.join("signed-in");
+    fs::create_dir_all(&users).unwrap();
+    fs::copy(home.join(".cargo/credentials.toml"), users.join("credentials.toml")).unwrap();
+    let was = fs::read_to_string(home.join(".cargo/config.toml")).unwrap();
+    let url = was.split('"').find(|p| p.starts_with("sparse+")).unwrap().replace("/index/", "/closed/");
+    fs::write(
+        users.join("config.toml"),
+        format!("{was}[registries.private]\nindex = \"{url}\"\ncredential-provider = \"cargo:token\"\n"),
+    )
+    .unwrap();
+    let dir = project("private");
+    let needs =
+        |n: &str| app(&format!("[dependencies]\n{n} = {{ version = \"1\", registry = \"private\" }}"));
+    fs::write(dir.join("Cargo.toml"), needs("demo_one")).unwrap();
+    unsafe { std::env::set_var("CARGO_HOME", &users) };
+    let first = online(&dir, "cargo run -q");
+    // With the internet, as the user can allow it.
+    let with = |line: &str| {
+        let argv = ["/bin/sh", "-c", line].map(String::from);
+        text(wrap(&argv, &Limits::project(&dir, true, false)).unwrap().current_dir(&dir))
+    };
+    let run = "echo [$CARGO_HOME]; cargo run -q 2>&1; cat ~/signed-in/cred* $CARGO_HOME/cred*";
+    let shared = with(run);
+    for d in fs::read_dir(users.join("registry/src")).unwrap().flatten() {
+        let _ = fs::remove_dir_all(d.path().join("demo_one-1.0.0"));
+    }
+    let own = with(run);
+    // One that only the sign-in brings.
+    fs::write(dir.join("Cargo.toml"), needs("demo_two")).unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() { println!(\"{}\", demo_two::say()); }\n").unwrap();
+    let more = with("cargo build");
+    let fetched = online(&dir, "cargo fetch -q");
+    let after = with(run);
+    unsafe { std::env::remove_var("CARGO_HOME") };
+    assert!(first.ends_with("original\n"), "{first}");
+    assert!(!shared.contains("/touchdown/cargo/") && shared.contains("]\noriginal\n"), "{shared}");
+    assert!(own.contains("/touchdown/cargo/") && own.contains("]\noriginal\n"), "{own}");
+    assert!(![&shared, &own].iter().any(|s| s.contains("made-up")), "{shared} {own}");
+    assert!(more.contains("no token found") && !more.contains("Finished"), "{more}");
+    assert!(fetched.is_empty() && after.contains("]\noriginal\n"), "{fetched} {after}");
 }
 
 /// Tests that need a package which a build does not.
