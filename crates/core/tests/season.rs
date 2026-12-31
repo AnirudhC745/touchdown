@@ -73,6 +73,7 @@ fn state(b: &Bed) -> Vec<String> {
 
 #[test]
 fn finds_the_break_and_its_repair_and_changes_nothing() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Faster adding", &[("calc.py", &bad())]);
     commit(&b, "Words", &[("README.md", "hello")]);
@@ -111,6 +112,7 @@ fn the_first_commit_has_nothing_to_compare_with() {
 
 #[test]
 fn a_merge_is_one_commit_and_counts_all_that_it_brought() {
+    needs!("python3");
     let b = calc();
     git(&b.project, &["checkout", "-qb", "side"]);
     commit(&b, "Break on the side", &[("calc.py", &bad())]);
@@ -154,6 +156,7 @@ fn nobody_is_named() {
 
 #[test]
 fn a_new_test_that_fails_is_no_break() {
+    needs!("python3");
     let b = calc();
     let more = format!("{TESTS}\n    def test_more(self):\n        self.assertEqual(calc.add(2, 2), 5)\n");
     commit(&b, "A test", &[("test_calc.py", &more)]);
@@ -174,6 +177,7 @@ fn a_new_test_that_fails_is_no_break() {
 
 #[test]
 fn code_that_cannot_be_read_is_a_break() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Oops", &[("calc.py", "def add(a, b:\n")]);
     let r = record_with(&b, 1, |_| {});
@@ -188,6 +192,7 @@ fn code_that_cannot_be_read_is_a_break() {
 
 #[test]
 fn other_packages_or_a_newer_program_are_no_call() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Needs", &[("requirements.txt", "six==1.0\n")]);
     commit(&b, "Other needs", &[("requirements.txt", "six==2.0\n"), ("calc.py", &bad())]);
@@ -208,6 +213,7 @@ fn other_packages_or_a_newer_program_are_no_call() {
 /// A release changes the version in these files, and nothing that is installed.
 #[test]
 fn a_new_version_of_the_project_is_no_other_package() {
+    needs!("python3");
     let b = calc();
     let of = |v: &str| {
         format!(
@@ -237,6 +243,7 @@ fn flaky_tests_are_no_call() {
 
 #[test]
 fn what_the_sandbox_forbids_is_not_called_flaky() {
+    needs!("python3");
     // The name of what fails is another one each time, and another test fails only because of it.
     let odd = "import unittest\nimport uuid\n\n\nclass T(unittest.TestCase):\n    def test_plain(self):\n        self.assertEqual(1, 2)\n\n\ndef no(self):\n    raise PermissionError(1, 'Operation not permitted', '.env')\n\n\nsetattr(T, 'test_' + uuid.uuid4().hex, no)\n";
     let b = Bed::script(&[("calc.py", GOOD), ("test_calc.py", odd)], vec![]);
@@ -250,6 +257,7 @@ fn what_the_sandbox_forbids_is_not_called_flaky() {
 
 #[test]
 fn no_tests_at_all_and_other_commands() {
+    needs!("python3");
     let b = Bed::script(&[("a.txt", "1")], vec![]);
     git(&b.project, &["add", "-A"]);
     git(&b.project, &["commit", "--allow-empty", "-qm", "first"]);
@@ -263,6 +271,7 @@ fn no_tests_at_all_and_other_commands() {
 
 #[test]
 fn a_shallow_clone_works() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Break", &[("calc.py", &bad())]);
     commit(&b, "More", &[("a.md", "1")]);
@@ -278,6 +287,7 @@ fn a_shallow_clone_works() {
 /// Two commits with the same files need one run. The check writes down each of its runs in a place outside.
 #[test]
 fn nothing_runs_twice_without_need() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Other", &[("calc.py", &format!("{GOOD}#\n"))]);
     commit(&b, "Back", &[("calc.py", GOOD)]);
@@ -317,6 +327,7 @@ fn a_stopped_record_leaves_nothing() {
 /// that made it, and not to the one that shows it.
 #[test]
 fn a_break_that_was_hidden_is_not_blamed_on_the_wrong_commit() {
+    needs!("python3");
     let b = calc();
     let half = |code: &str| format!("{code}\nx = (\n");
     commit(&b, "Say it", &[("pyproject.toml", "[project]\nname = \"x\"\nrequires-python = \">=3.6\"\n")]);
@@ -335,6 +346,7 @@ fn a_break_that_was_hidden_is_not_blamed_on_the_wrong_commit() {
 /// A setup that fails hides its tests, and there can be just as many failures after it.
 #[test]
 fn a_setup_that_failed_hides_its_tests() {
+    needs!("python3");
     let b = calc();
     let tests = "import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        calc.start()\n\n    def test_add(self):\n        self.assertEqual(calc.add(1, 2), 3)\n";
     let code =
@@ -349,6 +361,7 @@ fn a_setup_that_failed_hides_its_tests() {
 /// A test that is only run since this commit can have failed for years.
 #[test]
 fn a_test_that_did_not_run_before_is_no_break() {
+    needs!("python3");
     let b = calc();
     let old = "import unittest\n\n\nclass Old(unittest.TestCase):\n    def test_old_thing(self):\n        self.assertEqual(1, 2)\n";
     let run = |more: &str| format!("import unittest\nfrom test_calc import *\n{more}\nunittest.main()\n");
@@ -361,6 +374,7 @@ fn a_test_that_did_not_run_before_is_no_break() {
 
 #[test]
 fn a_deleted_test_is_no_repair() {
+    needs!("python3");
     let b = calc();
     commit(&b, "Break", &[("calc.py", &bad())]);
     let less = TESTS.replace("    def test_add(self):\n        self.assertEqual(calc.add(1, 2), 3)\n\n", "");
@@ -373,6 +387,7 @@ fn a_deleted_test_is_no_repair() {
 /// They fail in every commit, but only here. Nobody may read that as a project with broken tests.
 #[test]
 fn what_the_sandbox_stops_is_no_old_failure() {
+    needs!("python3");
     let b = calc();
     let more = "\n    def test_one(self):\n        raise PermissionError(1, 'Operation not permitted')\n\n    def test_two(self):\n        self.assertEqual(calc.add(1, 1), 3)\n";
     commit(&b, "Two more", &[("test_calc.py", &format!("{TESTS}{more}"))]);

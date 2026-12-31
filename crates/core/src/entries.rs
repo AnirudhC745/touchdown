@@ -746,6 +746,15 @@ mod tests {
         symlink("a", app.join(".git")).unwrap();
         let short = note();
         let user = Meant::by(&app, By::User);
+        // Nobody is so fast that the new link has the time of the old one. Older Linux kernels count in steps
+        // of some milliseconds, and the new one can get the number of the old one too.
+        let made = |p: &Path| fs::symlink_metadata(p).map(|m| (m.ctime(), m.ctime_nsec())).unwrap();
+        while {
+            fs::write(b.0.join("now"), "").unwrap();
+            made(&b.0.join("now")) == made(&app.join(".git"))
+        } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         fs::remove_file(app.join(".git")).unwrap();
         symlink("b", app.join(".git")).unwrap();
         assert!(user.over().is_empty());

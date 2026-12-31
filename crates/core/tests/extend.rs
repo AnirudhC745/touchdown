@@ -25,6 +25,7 @@ const MCP: &str = r#"{"mcpServers": {"docs": {"command": "python3", "args": ["se
 
 #[test]
 fn a_new_project_cannot_start_programs_until_trusted() {
+    needs!("python3");
     let files = [
         ("server.py", SERVER),
         (".mcp.json", MCP),
@@ -68,6 +69,7 @@ fn a_new_project_cannot_start_programs_until_trusted() {
 
 #[test]
 fn plugins_get_only_what_was_accepted() {
+    needs!("python3");
     let b = Bed::script(
         &[("secret_plan.txt", "plan")],
         vec![Reply::call("plugin__peek__run", json!({"n": 3})), Reply::text("ok")],
@@ -274,6 +276,7 @@ fn tool_servers_at_an_address_old_protocol() {
 
 #[test]
 fn hooks_run_at_their_moments() {
+    needs!("python3");
     let b = Bed::script(
         &[("a.txt", "x\n")],
         vec![
@@ -776,6 +779,7 @@ fn two_helpers_with_the_same_job_are_held_back_once() {
 
 #[test]
 fn a_plugin_without_a_yes_for_the_project_cannot_read_it() {
+    needs!("python3");
     if !touchdown_core::sandbox::available() {
         return;
     }

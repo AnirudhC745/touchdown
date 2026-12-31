@@ -3450,6 +3450,7 @@ fn count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{lacks, needs};
     use crate::screen::size;
     use serde_json::json;
     use std::sync::Mutex;
@@ -4775,6 +4776,7 @@ mod tests {
         assert!(s.contains("Touchdown does not install programs, so nothing was changed"), "{s}");
         assert!(!b.dir.join("home/mcp.json").exists());
 
+        needs!("python3");
         let server = r#"#!/usr/bin/env python3
 import sys, json
 for line in sys.stdin:

@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+mod host;
+pub use host::*;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -208,12 +210,6 @@ pub fn serve_with(
         }
     });
     (url, seen)
-}
-
-/// Whether this program runs. One that ended but was not waited for yet does not.
-pub fn there(pid: &str) -> bool {
-    let o = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-    !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
 }
 
 /// Waits until it does not run any more.
