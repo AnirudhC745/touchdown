@@ -854,20 +854,34 @@ pub(super) fn is_jests_own(heading: &str) -> bool {
 }
 
 /// Jest writes a test outside every `describe` like its own headings, such as `● Console`. `None` when
-/// this is not Jest's output, and no names when they do not add up to what it counts.
+/// this is not Jest's output, and no names when they do not add up to what it counts. Two tests in one file
+/// can share a name, and then it stands here twice.
 pub(super) fn jest(text: &str) -> Option<Vec<String>> {
     let sum = re!(r"^Tests: +(?:(\d+) failed, )?(?:\d+ \w+, )*\d+ total$");
     // Only that `● ` with two spaces before it is a heading. Hints use another sign.
     let head = re!(r"^  ● (\S.*?) *$");
     let file = re!(r"^ ?FAIL +(\S.*?)(?: \([\d.]+ ?m?s[^()]*\))?$");
     let (mut out, mut here, mut at) = (vec![], Vec::<String>::new(), None);
-    let (mut seen, mut whole) = (false, true);
+    let (mut seen, mut whole, mut again) = (false, true, false);
     for l in text.lines() {
         if let Some([n]) = numbers::<1>(sum, l) {
             seen = true;
+            let mut one_each: Vec<String> = vec![];
+            for name in &here {
+                if !one_each.contains(name) {
+                    one_each.push(name.clone());
+                }
+            }
+            // One test with two errors has two headings, so different names that add up are enough.
+            if one_each.len() == n as usize {
+                here = one_each;
+            }
             whole &= here.len() == n as usize;
             out.append(&mut here);
-            at = None;
+            (at, again) = (None, false);
+        } else if l == "Summary of all failing tests" {
+            // With many files it lists all failures again at the end.
+            again = true;
         } else if let Some(c) = file.captures(l) {
             at = Some(c[1].to_string());
         } else if let Some(c) = head.captures(l) {
@@ -875,8 +889,7 @@ pub(super) fn jest(text: &str) -> Option<Vec<String>> {
                 continue;
             }
             let name = at.as_ref().map_or(c[1].to_string(), |f| format!("{f} › {}", &c[1]));
-            // With many files it lists all failures again at the end.
-            if !here.contains(&name) {
+            if !again || !here.contains(&name) {
                 here.push(name);
             }
         }
@@ -1402,6 +1415,44 @@ FAIL test/utils.test.js
         assert_eq!((c.passed, c.broken), (Some(792), Some(2)));
         // One that is not there could be the new one.
         assert!(read(false, &text.replace("  ● PrettyUnit\n", "")).failed.is_empty());
+    }
+
+    #[test]
+    fn jest_with_two_tests_of_one_name() {
+        let file = |names: &[&str]| {
+            let heads: String = names.iter().map(|n| format!("  ● {n}\n\n    expect(x)\n\n")).collect();
+            format!("FAIL ./shop.test.js\n{heads}")
+        };
+        let said = |first: &[&str], n: u32| {
+            let (list, again) = (file(first), file(first));
+            read(
+                false,
+                &format!("{list}Summary of all failing tests\n{again}\nTests:       {n} failed, 9 total\n"),
+            )
+        };
+        let full = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| format!("./shop.test.js › {n}")).collect()
+        };
+        for names in [["adds", "adds", "other"], ["cart › adds", "cart › adds", "other"]] {
+            let c = said(&names, 3);
+            assert_eq!((c.failed, c.each), (full(&names[1..]), Some(full(&names))));
+            // Which of them failed, the output does not say.
+            assert!(c.which[&full(&names)[0]].is_empty());
+        }
+        // One test with two errors.
+        let c = said(&["adds", "adds", "other"], 2);
+        assert_eq!((c.failed, c.each), (full(&["adds", "other"]), Some(full(&["adds", "other"]))));
+        // Something is missing, so no name is given.
+        let c = said(&["adds", "adds", "other"], 4);
+        assert_eq!((c.failed.len(), c.each), (0, None));
+        // Vitest, Mocha and Node with two tests of one name.
+        let c = read(
+            false,
+            " FAIL  a.test.js > adds\n FAIL  a.test.js > adds\nError: x\n\n      Tests  2 failed | 1 passed (3)\n",
+        );
+        assert_eq!((c.failed.len(), c.each.map(|e| e.len())), (1, Some(2)));
+        let c = read(false, "  1 passing (2ms)\n  2 failing\n\n  1) adds:\n     x\n\n  2) adds:\n     x\n");
+        assert_eq!((c.failed.len(), c.each.map(|e| e.len())), (2, Some(2)));
     }
 
     #[test]

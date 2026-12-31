@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- `touchdown ref` and the check of the agent name the failed tests of Jest also when two tests in one file have the same name. Before, no test was named at all
+
 ## 0.16.0 - 2026-12-31
 
 - The folders of Edge, Arc, Vivaldi, Opera, Chromium and Safari are closed to the agent, like those of Chrome, Brave and Firefox, on Linux also when they come from Flatpak or Snap

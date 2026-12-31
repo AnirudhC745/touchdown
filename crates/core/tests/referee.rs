@@ -1421,6 +1421,41 @@ fn two_tests_of_one_name_are_two_failures() {
 }
 
 #[test]
+fn two_tests_of_jest_with_one_name_are_named_and_counted() {
+    // `adds` of the file is there three times.
+    let jest = |n: usize, more: &str| {
+        let bad = n + usize::from(!more.is_empty());
+        let head = |name: &str| format!("  \u{25cf} {name}\n\n    expect(received).toBe(expected)\n\n");
+        let more = if more.is_empty() { String::new() } else { head(more) };
+        let sum = if bad == 0 { String::new() } else { format!("{bad} failed, ") };
+        format!(
+            "FAIL ./shop.test.js\n{}{more}Tests:       {sum}{} passed, 5 total\n",
+            head("adds").repeat(n),
+            5 - bad
+        )
+    };
+    let adds = "./shop.test.js \u{203a} adds".to_string();
+    let run = "cat said\n! grep -q ' failed' said\n";
+    let case = |then: String, now: String| {
+        let b = bed(&[("run.sh", run), ("said", &then), ("readme", "")]);
+        put(&b, "said", &now);
+        put(&b, "readme", "more");
+        judge(&b, "sh run.sh")
+    };
+    let v = case(jest(0, ""), jest(2, ""));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec![adds.clone()]), "{}", v.reason);
+    // One more of the same name is a new break.
+    let v = case(jest(2, ""), jest(3, ""));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec![adds.clone()]), "{}", v.reason);
+    let v = case(jest(2, ""), jest(2, "sends"));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec!["./shop.test.js \u{203a} sends".into()]));
+    // The same number can be others of that name.
+    let v = case(jest(2, ""), jest(2, ""));
+    assert_eq!((v.call, v.failed), (Call::NoCall, vec![adds]), "{}", v.reason);
+    assert!(v.reason.contains("more than one test is called"), "{}", v.reason);
+}
+
+#[test]
 fn a_harmless_change_is_never_no_good_in_a_project_that_failed_before() {
     for fails in [
         // No names, no number, not every name, the network, a broken build.

@@ -342,7 +342,12 @@ fn failed(text: &str, node: Option<&runs::Node>) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     // Jest's own reader knows its headings from its tests, and which file a test is in.
     let jest = runs::jest(text);
-    let mut out = jest.clone().unwrap_or_default();
+    let mut out: Vec<String> = vec![];
+    for name in jest.iter().flatten() {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
     // So does the one of Node, and in which groups.
     out.extend(node.iter().flat_map(|n| n.names.iter().cloned()));
     // Pytest names a file that it could not load only in its last part. Before that, it can be a log line.
@@ -543,6 +548,14 @@ fn each(text: &str, broken: Option<u32>, names: &[String], node: Option<&runs::N
         // It has counted already. Another tool in the same output can have failures of its own.
         return (node.whole && broken == Some(node.count) && names == node.names && !names.is_empty())
             .then(|| names.to_vec());
+    }
+    // Several tests of Jest can share a name.
+    if let Some(all) = runs::jest(text)
+        && broken == Some(all.len() as u32)
+        && !all.is_empty()
+        && all.iter().collect::<BTreeSet<_>>() == names.iter().collect()
+    {
+        return Some(all);
     }
     // Node lists the failures again at the end.
     let once = text.split("\u{2716} failing tests:").next().unwrap_or(text);
