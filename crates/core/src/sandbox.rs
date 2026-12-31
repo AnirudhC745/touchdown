@@ -118,6 +118,7 @@ impl Limits {
         // Programs in there run outside the sandbox. The settings folder can be in a place that is writable.
         protect.push(own.path(crate::apps::FOLDER));
         protect.extend(crate::caches::no_sign_in());
+        protect.extend(crate::cargo::inside(&write));
         Limits { write, protect, hide, read_only_these: None, open: opened(&own), network }
     }
 }
@@ -271,6 +272,11 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
 /// `secret` are the private folders. What `limits` opens in them is readable, but not what it hides.
 fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Command> {
     crate::caches::prepare(&limits.write);
+    let boxed = limits.write.first().filter(|_| limits.write.contains(&crate::caches::own()));
+    let cargo = boxed.and_then(|root| crate::cargo::own(argv, root));
+    let mut limits = limits.clone();
+    limits.write.extend(cargo.clone());
+    let limits = &limits;
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p").arg(mac_profile(limits, secret)).args(argv);
@@ -284,6 +290,9 @@ fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Com
     };
     crate::caches::point(&mut c, &limits.write);
     crate::config::pass_made_up_home(&mut c);
+    if let Some(own) = cargo {
+        crate::cargo::point(&mut c, &own);
+    }
     Some(c)
 }
 

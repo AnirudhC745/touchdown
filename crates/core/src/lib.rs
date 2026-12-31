@@ -5,6 +5,7 @@ pub mod agent;
 pub mod apps;
 pub mod bench;
 mod caches;
+mod cargo;
 pub mod checkpoint;
 pub mod config;
 pub mod connect;

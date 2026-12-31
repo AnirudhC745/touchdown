@@ -994,6 +994,20 @@ impl Agent {
                     self.tools.unchecked.store(true, Ordering::Relaxed);
                     continue;
                 }
+                if check.closed {
+                    self.notice(format!("Not tested. {}", crate::cargo::CLOSED));
+                    if late {
+                        return Ok(Outcome::Finished);
+                    }
+                    late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` did not start. {} This says nothing about your change, so change nothing because of it. The check runs again when you are done.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        crate::cargo::CLOSED,
+                    )));
+                    self.tools.unchecked.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 if check.timed_out {
                     let minutes = self.tools.router.config.read().unwrap().check_minutes;
                     self.notice(format!(

@@ -8,8 +8,6 @@ use std::process::Command;
 /// The user's folders that stay writable. They hold packages or build results, but no settings, no programs
 /// in `PATH` and nothing that a tool runs at every start.
 const SHARED: &[&str] = &[
-    ".cargo/registry",
-    ".cargo/git",
     "go/pkg",
     ".cache/go-build",
     "Library/Caches/go-build",
@@ -64,7 +62,7 @@ const SETTINGS: &str = "hyperframes-settings";
 const SIGN_IN: &[&str] = &["credentials", "dev/credentials"];
 
 /// The sandbox's own folder. Nothing outside the sandbox looks for programs here.
-fn own() -> PathBuf {
+pub(crate) fn own() -> PathBuf {
     user_home().join(".cache/touchdown/box")
 }
 

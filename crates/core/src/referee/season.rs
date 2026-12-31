@@ -438,6 +438,9 @@ impl Season<'_> {
         if r.check.missing {
             return Some("A program that the tests need is not installed.".into());
         }
+        if r.check.closed {
+            return Some(format!("No tests ran. {}", crate::cargo::CLOSED));
+        }
         if no_tests(&r.check.text, r.counts.passed) {
             return Some("No tests ran.".into());
         }
@@ -790,6 +793,7 @@ fn copy_of(r: &Run) -> Run {
         ok: c.ok,
         timed_out: c.timed_out,
         missing: c.missing,
+        closed: c.closed,
         text: c.text.clone(),
         hint: c.hint.clone(),
         failed: c.failed.clone(),
