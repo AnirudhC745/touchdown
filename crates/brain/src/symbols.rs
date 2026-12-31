@@ -80,7 +80,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Shell",
         extensions: &["sh", "bash", "zsh"],
-        pattern: r"^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)",
+        pattern: r"^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)|^\s*function\s+([A-Za-z_][\w-]*)(?:\s*$|\s+[#{])",
     },
     Rules {
         name: "Lua",
@@ -462,6 +462,32 @@ func main() {
 ";
         let want = ["First", "Second", "A", "B", "table", "plain", "Pair", "ID", "main"];
         assert_eq!(names("a.go", text), want);
+    }
+
+    #[test]
+    fn shell() {
+        let text = r#"
+function deploy {
+    echo "function quoted {"
+}
+function build-all
+{
+    make
+}
+function cleanup # on exit
+{
+    :
+}
+function old() { :; }
+plain() { :; }
+# function comment {
+echo function example
+function not a declaration
+ordinary {
+"#;
+        for file in ["run.sh", "run.bash", "run.zsh"] {
+            assert_eq!(names(file, text), ["deploy", "build-all", "cleanup", "old", "plain"]);
+        }
     }
 
     #[test]

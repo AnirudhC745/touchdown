@@ -1498,9 +1498,7 @@ fn effort_goes_up_after_a_failure() {
 
 #[test]
 fn a_project_without_tests_is_built_but_never_called_tested() {
-    if std::process::Command::new("make").arg("--version").output().is_err() {
-        return;
-    }
+    needs!("make");
     let files =
         [("Makefile", "build:\n\t@grep -q good a.cfg || (echo a.cfg is bad; exit 1)\n"), ("a.cfg", "good\n")];
     let b = Bed::script(
@@ -2038,6 +2036,7 @@ fn shell(line: &str) -> Reply {
 #[test]
 fn only_a_real_run_counts_as_the_check() {
     needs!("python3");
+    needs!("make");
     // `make -v` prints its version and tests nothing.
     let (b, mut a) = wants_two(vec![edit("a.cfg", "1", "3"), shell("make test -v"), Reply::text("Passes.")]);
     b.router.config.write().unwrap().max_fix_rounds = 0;
@@ -2047,6 +2046,7 @@ fn only_a_real_run_counts_as_the_check() {
 #[test]
 fn the_last_run_of_the_check_decides() {
     needs!("python3");
+    needs!("make");
     let script = vec![
         edit("a.cfg", "1", "2"),
         shell("make test"),
