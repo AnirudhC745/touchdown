@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- When an agent was stopped, the screen counts only the agents that finished, names every tab where `F5` goes on, and says so when you press `F5` in the Main tab. When you leave, it names the branches that hold work of the agents
+
 ## 0.13.0 - 2026-12-31
 
 - `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)

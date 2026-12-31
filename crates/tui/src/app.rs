@@ -318,6 +318,10 @@ pub struct App<W: Write> {
     pasting: Option<Cancel>,
     spent_before: f64,
     failed: Option<String>,
+    /// Where work of these helpers is that did not get into the project.
+    branches: Vec<String>,
+    /// The last line, while the helpers still put their work on branches.
+    last: Option<String>,
     /// What the user asked for before any model was connected.
     kept: Option<String>,
     /// The last sign-in, to try again. A key that was typed stays in memory only until it is clear.
@@ -381,6 +385,8 @@ impl<W: Write> App<W> {
             pasting: None,
             spent_before: 0.0,
             failed: None,
+            branches: vec![],
+            last: None,
             kept: None,
             tried: None,
             listed: None,
@@ -468,12 +474,21 @@ impl<W: Write> App<W> {
         !self.crew.is_empty() && self.view(0).running.iter().any(|r| r.name == "start_agents")
     }
 
+    /// How many helpers did their work. One that was stopped or failed did not.
     fn finished(&self) -> usize {
-        self.crew.iter().filter(|t| t.end.is_some()).count()
+        self.crew.iter().filter(|t| matches!(t.end, Some((true, ..)))).count()
     }
 
     /// Goes on with the helper on the screen if it was stopped or failed. False if it was not.
     fn go_on_with_helper(&mut self) -> bool {
+        if self.now == 0 {
+            // Which one goes on is never a guess: the user opens its tab and sees it.
+            let tabs = self.waiting_tabs();
+            if !tabs.is_empty() {
+                self.say(&dim(&format!("To go on with an agent, open tab {tabs} and press F5 there.")));
+            }
+            return !tabs.is_empty();
+        }
         let Some(t) = self.now.checked_sub(1).map(|i| &mut self.crew[i]) else { return false };
         if !matches!(t.end, Some((false, ..))) {
             return false;
@@ -496,25 +511,55 @@ impl<W: Write> App<W> {
         self.crew.iter().enumerate().filter_map(|(i, t)| Some((i, t.who.again.waits()?))).collect()
     }
 
-    /// What F5 does here, while there is time for it.
-    fn helper_hint(&self) -> Option<String> {
+    /// The tabs of those helpers, such as "2, 3 or 4".
+    fn waiting_tabs(&self) -> String {
+        let mut tabs: Vec<String> = self.waiting_helpers().iter().map(|(i, _)| (i + 1).to_string()).collect();
+        match tabs.pop() {
+            Some(last) if !tabs.is_empty() => format!("{} or {last}", tabs.join(", ")),
+            last => last.unwrap_or_default(),
+        }
+    }
+
+    /// What F5 does here, while there is time for it. In a small window it says less, but nothing wrong.
+    fn helper_hint(&self, room: usize) -> Option<String> {
         let waits = self.waiting_helpers();
         let here = self.now.checked_sub(1);
-        let (i, left) = *waits.iter().find(|(i, _)| here.is_none_or(|h| h == *i))?;
-        let who = match here {
-            Some(_) => "F5 goes on with this agent".to_string(),
-            None => format!("F5 in tab {} goes on with it", i + 1),
+        let (_, left) = *waits.iter().find(|(i, _)| here.is_none_or(|h| h == *i))?;
+        let tabs = self.waiting_tabs();
+        let who = match (here, waits.len()) {
+            (Some(_), _) => {
+                ["F5 goes on with this agent".to_string(), "F5 goes on".into(), "F5 goes on".into()]
+            }
+            (_, 1) => [
+                format!("F5 in tab {tabs} goes on with it"),
+                format!("F5 in tab {tabs} goes on"),
+                "F5 in its tab".into(),
+            ],
+            _ => [
+                format!("F5 in tab {tabs} goes on with that agent"),
+                format!("F5 in tab {tabs} goes on"),
+                "F5 in their tabs".into(),
+            ],
         };
-        Some(match left {
-            Some(t) => format!("{who} · combining in {}s", t.as_secs() + 1),
-            None => format!("{who}, until the others are done"),
-        })
+        let [long, short, least] = who;
+        let all = match left.map(|t| t.as_secs() + 1) {
+            Some(s) => [
+                format!("{long} · combining in {s}s"),
+                format!("{short} · {s}s"),
+                format!("{least} · {s}s"),
+                least,
+            ],
+            None => [format!("{long}, until the others are done"), long, short, least],
+        };
+        let at = all.iter().position(|h| width(h) <= room).unwrap_or(all.len() - 1);
+        Some(all[at].clone())
     }
 
     fn drop_crew(&mut self) {
         self.go(0);
         self.crew.clear();
         self.tabs.clear();
+        self.branches.clear();
     }
 
     fn mark(&self, i: usize) -> String {
@@ -710,8 +755,29 @@ impl<W: Write> App<W> {
             if spent > 0.0 { format!("Used {} this session. ", dollars(spent)) } else { String::new() };
         let last = talked.then(|| dim(&format!("{used}Continue later with: touchdown resume")));
         let code = self.sign.end(self.failed.is_some());
-        self.screen.finish(self.failed.take().map(|e| red(&e)).or(last));
+        self.last = self.failed.take().map(|e| red(&e)).or(last);
+        // The terminal is free at once. What helpers did is on branches only a moment later.
+        self.screen.finish(None);
+        if !self.crew_works() {
+            self.last_words();
+        }
         self.screen.send(&code.unwrap_or_default());
+    }
+
+    /// Where the work of the helpers is, and how to go on. Each name is on a line of its own, never cut.
+    fn last_words(&mut self) {
+        let root = self.view(0).root.clone();
+        let mut there = std::mem::take(&mut self.branches);
+        there.retain(|b| {
+            git::run(&root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).is_ok()
+        });
+        let on = if there.len() == 1 { "this branch" } else { "these branches" };
+        let names: String = there.iter().map(|b| format!("\r\n  {b}")).collect();
+        let kept = (!there.is_empty()).then(|| format!("Work of the agents is kept on {on}:{names}"));
+        let lines: Vec<String> = kept.into_iter().chain(self.last.take()).collect();
+        if !lines.is_empty() {
+            self.screen.finish(Some(lines.join("\r\n")));
+        }
     }
 
     /// Waits a moment until the agent has stopped what it started and noted what can be undone.
@@ -730,10 +796,12 @@ impl<W: Write> App<W> {
                     | Msg::Tested(..)
                     | Msg::Undone(_),
                 ) => break,
+                Ok(Msg::Agent(Event::Kept(branch))) => self.branches.push(branch),
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
+        self.last_words();
         self.programs.close();
         if let Some(u) = self.ready.as_ref().and_then(|r| r.tools.undo.as_ref()) {
             u.settle();
@@ -1611,6 +1679,7 @@ impl<W: Write> App<W> {
                 self.v.playing = true;
             }
             Event::Member(..) | Event::MemberEnd(..) => {}
+            Event::Kept(branch) => self.branches.push(branch),
             Event::Steered(t) => {
                 self.v.queued.retain(|q| !t.contains(q.as_str()));
                 self.show_user(&t);
@@ -2911,14 +2980,17 @@ impl<W: Write> App<W> {
         if self.now == 0 && self.crew_works() {
             f.extend(self.overview(cols - 4));
         }
-        let hint = self.helper_hint();
+        let hint = self.helper_hint(cols.saturating_sub(4));
         if let Some(h) = &hint {
             f.push(format!("  {}", fit(&accent(h), cols - 4)));
         }
         let crew = !self.crew.is_empty();
         for r in self.v.running.iter().filter(|r| Some(r.id) != shown).take(8) {
             // The helpers have lines of their own until their work is combined.
-            if r.name == "start_agents" && crew && (self.finished() < self.crew.len() || hint.is_some()) {
+            if r.name == "start_agents"
+                && crew
+                && (self.crew.iter().any(|t| t.end.is_none()) || hint.is_some())
+            {
                 continue;
             }
             let t = r.since.elapsed().as_secs();
@@ -3132,7 +3204,7 @@ impl<W: Write> App<W> {
             return "Tell this agent something";
         }
         if self.now > 0 && self.crew[self.now - 1].who.again.waits().is_some() {
-            return "This agent has stopped. Type to go on in Main";
+            return "F5 goes on here. Text goes to Main";
         }
         if self.now > 0 {
             return "This agent is done. Type to go on in Main";
@@ -4354,15 +4426,32 @@ mod tests {
         b.key(KeyCode::F(5));
         assert!(b.app.now == 2 && !b.see().contains("/continue"));
         b.key(KeyCode::Esc);
-        b.until(|a| a.finished() == 2);
+        b.until(|a| a.crew.iter().all(|t| t.end.is_some()));
         assert_eq!(b.app.now, 2);
         let s = b.see();
         assert!(s.contains("Stopped") && s.contains("F5 goes on with this agent · combining in"), "{s}");
         b.app.go(0);
         b.app.draw();
         let s = b.see();
-        assert!(s.contains("F5 in tab 2 goes on with it"), "{s}");
+        assert!(s.contains("F5 in tab 2 goes on with it · combining in"), "{s}");
+        // Only one did its work, and the panel says the same as the list.
+        assert!(s.contains("1 of 2 finished") && !s.contains("2 of 2"), "{s}");
+        // Here the keys start nothing, but say where they do.
+        b.key(KeyCode::F(5));
+        let s = b.see();
+        assert!(s.contains("To go on with an agent, open tab 2 and press F5 there."), "{s}");
+        assert!(b.app.now == 0 && b.app.crew[1].end.is_some(), "{s}");
+        // Without the panel the line above the text box counts the same way.
+        b.app.handle(Msg::Term(Term::Resize(60, 30)));
+        b.app.draw();
+        let s = b.see();
+        assert!(s.contains("1 of 2 finished") && !s.contains("2 of 2"), "{s}");
         b.app.go(2);
+        b.app.draw();
+        let s = b.see();
+        // The two lines about F5 agree.
+        assert!(s.contains("F5 goes on here. Text goes to Main"), "{s}");
+        assert!(!s.contains("This agent has stopped"), "{s}");
         // What is typed stays.
         b.write("next");
         go.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4375,6 +4464,121 @@ mod tests {
         let s = b.see();
         assert!(s.contains("/continue") && s.contains("The right part is ready."), "{s}");
         assert_eq!(std::fs::read_to_string(b.dir.join("app/a.txt")).unwrap(), "left\n");
+    }
+
+    /// Two helpers were stopped after a change. With `third`, another one works on and never ends by itself,
+    /// so nothing is combined while a test looks, however slow the computer is.
+    fn two_stopped(name: &str, third: bool) -> Bed {
+        let dir = Bed::folder(name);
+        git::run(&dir.join("app"), &["init", "-q"]).unwrap();
+        let (n, mut started) = (2 + third as usize, false);
+        let fake = Fake::with(move |req| {
+            let text = req["messages"].to_string();
+            let job = |n: &str| json!({"name": n, "task": format!("{n} job")});
+            if text.contains("(You are one of ") {
+                // Changes something and then never comes to an end by itself.
+                std::thread::sleep(Duration::from_millis(30));
+                let did = req["messages"].as_array().unwrap().last().unwrap()["role"] == "tool";
+                let who = ["left", "right", "third"]
+                    .into_iter()
+                    .find(|n| text.contains(&format!("{n} job\\n\\n(You")));
+                let new = format!("{}.txt", who.unwrap());
+                return match did {
+                    false => Reply::call("write_file", json!({"path": new, "content": "x\n"})),
+                    true => Reply::call("list_files", json!({})),
+                };
+            }
+            let jobs: Vec<_> = ["left", "right", "third"][..n].iter().map(|n| job(n)).collect();
+            match std::mem::replace(&mut started, true) {
+                false => Reply::call("start_agents", json!({"agents": jobs})),
+                true => Reply::text("Nothing is in."),
+            }
+        });
+        let mut b = Bed::open(dir, fake, Mode::Auto, None, (100, 30));
+        b.write("do both");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.crew.len() == n && a.crew.iter().all(|t| !t.view.files.0.is_empty()));
+        for tab in [1, 2] {
+            b.app.go(tab);
+            b.key(KeyCode::Esc);
+        }
+        b.until(|a| a.crew[..2].iter().all(|t| t.end.is_some()));
+        b.app.go(0);
+        b.app.draw();
+        b
+    }
+
+    #[test]
+    fn several_stopped_helpers_are_all_named() {
+        let mut b = two_stopped("crewmany", true);
+        let s = b.see();
+        assert!(s.contains("F5 in tab 1 or 2 goes on with that agent"), "{s}");
+        assert!(s.contains("0 of 3 finished"), "{s}");
+        // In less room it says less, but it never names only some of them.
+        for (room, hint) in [
+            (80, "F5 in tab 1 or 2 goes on with that agent, until the others are done"),
+            (40, "F5 in tab 1 or 2 goes on with that agent"),
+            (30, "F5 in tab 1 or 2 goes on"),
+            (16, "F5 in their tabs"),
+        ] {
+            assert_eq!(b.app.helper_hint(room).as_deref(), Some(hint));
+        }
+        b.key(KeyCode::F(5));
+        let s = b.see();
+        assert!(s.contains("To go on with an agent, open tab 1 or 2 and press F5 there."), "{s}");
+        assert!(b.app.crew[..2].iter().all(|t| t.end.is_some()));
+        // Neither the hint nor the box is cut or lost where there is hardly any room.
+        for tab in [0, 1] {
+            b.app.go(tab);
+            for cols in 20..=100 {
+                let h = b.app.helper_hint(cols - 4).unwrap();
+                assert!(width(&h) <= cols - 4, "{cols}: {h}");
+            }
+            fits_every_window(&mut b, "a stopped helper");
+        }
+    }
+
+    #[test]
+    fn leaving_names_the_branches_of_the_helpers() {
+        let last = "Continue later with: touchdown resume";
+        let names = |b: &Bed| {
+            let all = git::run(
+                &b.dir.join("app"),
+                &["for-each-ref", "--format=%(refname:short)", "refs/heads/touchdown"],
+            );
+            all.unwrap().lines().map(String::from).collect::<Vec<_>>()
+        };
+        // During the wait: the branches come only after the terminal is free.
+        let mut b = two_stopped("crewquit", true);
+        b.app.leave();
+        assert!(!b.see().contains(last), "{}", b.see());
+        b.app.wait_for_the_end(&b.rx);
+        let (s, all) = (b.see(), names(&b));
+        assert_eq!(all.len(), 3, "{all:?}");
+        let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("missing {t:?} in\n{s}"));
+        assert!(at("Work of the agents is kept on these branches:") < at(&all[0]), "{s}");
+        assert!(at(&all[0]) < at(&all[1]) && at(&all[1]) < at(&all[2]) && at(&all[2]) < at(last), "{s}");
+        // After it was combined: only those that are still there.
+        let mut b = two_stopped("crewquit2", false);
+        b.until(|a| a.view(0).busy.is_none());
+        let all = names(&b);
+        git::run(&b.dir.join("app"), &["branch", "-D", &all[0]]).unwrap();
+        b.app.leave();
+        b.app.wait_for_the_end(&b.rx);
+        let s = b.see();
+        assert!(s.contains("kept on this branch:") && s.contains(&all[1]) && s.contains(last), "{s}");
+        assert!(!s.contains(&format!("  {}", all[0])), "{s}");
+        assert_eq!(s.matches(last).count(), 1, "{s}");
+        // Everything got into the project, so there is nothing to name.
+        let (mut b, go) = crew_bed("crewquit3", (100, 30));
+        go.store(true, std::sync::atomic::Ordering::SeqCst);
+        b.write("do both");
+        b.key(KeyCode::Enter);
+        b.until(|a| a.view(0).busy.is_none() && !a.crew.is_empty());
+        b.app.leave();
+        b.app.wait_for_the_end(&b.rx);
+        let s = b.see();
+        assert!(s.contains(last) && !s.contains("kept on"), "{s}");
     }
 
     #[test]

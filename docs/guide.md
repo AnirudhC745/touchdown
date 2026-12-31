@@ -149,7 +149,7 @@ Each agent works in its own copy of the project and gets a tab at the top.
 | `Esc` | stop only this agent. In the Main tab, `Esc` stops them all |
 | `F5` or `/continue` | go on with this agent after a stop or an error, for example when you pressed `Esc` by accident |
 
-An agent that goes on keeps its conversation and its changes. It never does so by itself. You have time while other agents still work. When no other one works, Touchdown waits 10 seconds for you and shows how many are left. Then it combines what is ready and keeps the rest on a branch, and the agent cannot go on any more: tell the main agent what is still missing. `touchdown run`, editors and `touchdown parallel` do not wait, because nobody can press a key there.
+An agent that goes on keeps its conversation and its changes. It never does so by itself. You have time while other agents still work. When no other one works, Touchdown waits 10 seconds for you and shows how many are left. Then it combines what is ready and keeps the rest on a branch, and the agent cannot go on any more: tell the main agent what is still missing. If you leave Touchdown then, it names these branches. `touchdown run`, editors and `touchdown parallel` do not wait, because nobody can press a key there.
 
 When all are done, the work is combined and your tests run on the result. Then it appears in your folder as normal changes that are not committed yet, and `/undo` takes them all back. If the combined work fails its tests, or no longer fits because you changed the same lines, your folder stays as it is and the work is kept on a branch.
 
