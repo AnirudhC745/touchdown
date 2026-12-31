@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet
 - "Review my changes" now counts each file inside a new folder instead of counting the whole folder as 1 file. Thanks to @surya57596
 - `image`, `video`, `speak` and `music` check that the folder given with `-o` exists before you pay for a file that cannot be saved. Thanks to @sahinlokman
+- In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
 
 ## 0.14.0 - 2026-12-31
 
