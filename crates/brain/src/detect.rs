@@ -516,9 +516,12 @@ fn python_tests(root: &Path) -> Option<(&'static str, &'static str, Pytest)> {
     Some((python_of(root), dir, uses))
 }
 
+/// The Python of the project's own environment, or else the first one on the path.
 fn python_of(root: &Path) -> &'static str {
     let own = [".venv/bin/python", "venv/bin/python"].into_iter().find(|p| root.join(p).exists());
-    own.unwrap_or("python3")
+    // This name can also be a folder of the project itself.
+    let env = || (root.join("env/pyvenv.cfg").is_file()).then_some("env/bin/python");
+    own.or_else(env).unwrap_or("python3")
 }
 
 /// Whether the settings of the project name pytest.

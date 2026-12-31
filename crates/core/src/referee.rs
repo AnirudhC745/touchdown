@@ -1992,7 +1992,7 @@ const PACKAGES: &[&str] = &["node_modules", ".venv", "venv"];
 
 /// Common words, so these are packages only next to the file that asks for them.
 const PACKAGES_OF: &[(&str, &str)] =
-    &[("vendor", "composer.json"), ("deps", "mix.exs"), ("lib", "shard.yml")];
+    &[("vendor", "composer.json"), ("deps", "mix.exs"), ("lib", "shard.yml"), ("env", "env/pyvenv.cfg")];
 
 /// What the test command builds again from the code, and the project files that say so. `dist` is not one of
 /// them: tests in JavaScript can need it, and nothing builds it for them.

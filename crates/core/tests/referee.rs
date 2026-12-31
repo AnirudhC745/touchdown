@@ -871,6 +871,22 @@ exit 1
     assert!(v.failed.iter().any(|t| t.contains("test_b")), "{v:?}");
 }
 
+/// Many people call it `env`. The copy of the last commit needs it as much as the project does.
+#[cfg(unix)]
+#[test]
+fn an_environment_called_env_is_used_and_comes_along() {
+    use std::os::unix::fs::PermissionsExt;
+    let python = "#!/bin/sh\ngrep -q good a.txt && { echo '1 passed in 0.01s'; exit 0; }\necho 'FAILED test_a.py::test_a - assert 0'\necho '1 failed in 0.01s'\nexit 1\n";
+    let b = bed(&[("test_a.py", "def test_a(): pass\n"), ("a.txt", "good"), (".gitignore", "env\n")]);
+    put(&b, "env/pyvenv.cfg", "home = /x\n");
+    put(&b, "env/bin/python", python);
+    fs::set_permissions(b.project.join("env/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    put(&b, "a.txt", "bad");
+    let v = judge_with(&b, |_| {});
+    assert_eq!(v.check.as_deref(), Some("env/bin/python -m pytest -q"), "{v:?}");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+}
+
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {
