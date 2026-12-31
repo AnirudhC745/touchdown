@@ -4,6 +4,7 @@
 use crate::agent::{Agent, Lead, Options, Outcome, can_go_on};
 use crate::git::{self, run as git};
 use crate::redact::is_secret_file;
+use crate::results::Check;
 use crate::router::Router;
 use crate::text::one_line;
 use crate::ui::{Answer, Change, Event, Inbox, Member, Question, Ui};
@@ -57,6 +58,8 @@ pub struct Report {
     pub check: Option<bool>,
     /// The check already failed before the agents started, and nothing new fails.
     pub old_failure: bool,
+    /// The check fails, and it could not be tested whether it did so before the agents started.
+    pub start_unknown: bool,
     /// Why the work was not placed.
     pub why: String,
 }
@@ -460,37 +463,51 @@ impl Work<'_> {
         } else {
             let mut a = self.agent(n, self.cancel, &total)?;
             if let Some(check) = a.tools.run_check() {
-                let (unknown, mut ok, output) = (check.unknown(), check.ok, check.text);
-                let mut old = None;
+                let (unknown, mut ok) = (check.unknown(), check.ok);
+                let mut old = Start::Passed;
                 if unknown {
                     a.tools.ui.event(Event::Notice(
                         "The check did not run to its end, so the combined work is not tested.".into(),
                     ));
                 } else if !ok {
                     old = self.failed_before(place, start)?;
-                    report.old_failure = nothing_new(&old, &output);
+                    report.old_failure = nothing_new(&old, &check);
+                    report.start_unknown = matches!(old, Start::Unknown);
                 }
                 if !ok && !unknown && !report.old_failure {
-                    a.tools.ui.event(Event::Notice("The combined work fails its check. Fixing it.".into()));
+                    let more = match report.start_unknown {
+                        true => {
+                            " The project as it was could not be tested, so nobody knows whether it failed before."
+                        }
+                        false => "",
+                    };
+                    a.tools
+                        .ui
+                        .event(Event::Notice(format!("The combined work fails its check.{more} Fixing it.")));
                     let goals: Vec<&str> = self.tasks.iter().map(|t| t.0.as_str()).collect();
                     let leave = match &old {
-                        Some(old) if !old.is_empty() => {
+                        Start::Failed(old) if !old.is_empty() => {
                             format!(
                                 "\n\nThese failed before the changes, so leave them alone: {}",
                                 old.join(", ")
                             )
                         }
+                        Start::Unknown => "\n\nThe project could not be tested before the changes, so nobody knows whether they did this. If it is an older problem, leave it alone and say so.".into(),
                         _ => String::new(),
                     };
                     let ask = format!(
-                        "Several changes were just merged and the check now fails:\n{output}{leave}\n\nFix it while keeping what every change was meant to do:\n- {}",
+                        "Several changes were just merged and the check now fails:\n{}{leave}\n\nFix it while keeping what every change was meant to do:\n- {}",
+                        check.text,
                         goals.join("\n- ")
                     );
                     let done = a.turn(&ask);
                     commit_all(place, &total, "Fix problems after merging")?;
                     ok = matches!(done, Ok(Outcome::Passed | Outcome::Builds));
-                    if !ok && old.is_some() && matches!(done, Ok(Outcome::Failing | Outcome::Finished)) {
-                        report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c.text));
+                    if !ok
+                        && matches!(old, Start::Failed(_))
+                        && matches!(done, Ok(Outcome::Failing | Outcome::Finished))
+                    {
+                        report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c));
                     }
                 }
                 report.check = (!report.old_failure && !unknown).then_some(ok);
@@ -500,8 +517,8 @@ impl Work<'_> {
         Ok((report, Some(commit), total))
     }
 
-    /// Runs the check on the project as it was. The names of what failed, or `None` if it passed.
-    fn failed_before(&self, place: &mut Place, start: &str) -> Result<Option<Vec<String>>> {
+    /// Runs the check on the project as it was.
+    fn failed_before(&self, place: &mut Place, start: &str) -> Result<Start> {
         let dir = place.add("before", start)?;
         let a = Agent::new(
             self.router.clone(),
@@ -509,8 +526,11 @@ impl Work<'_> {
             self.cancel.clone(),
             (self.options)(usize::MAX, &dir),
         )?;
-        let old = a.tools.run_check().filter(|c| !c.ok && !c.unknown());
-        Ok(old.map(|c| c.failed))
+        Ok(match a.tools.run_check() {
+            Some(c) if c.ok => Start::Passed,
+            Some(c) if !c.unknown() && !c.killed => Start::Failed(c.failed),
+            _ => Start::Unknown,
+        })
     }
 
     /// Merges one piece. If it conflicts, an agent resolves it; if that fails, nothing is merged.
@@ -549,11 +569,23 @@ impl Work<'_> {
     }
 }
 
+/// What the check says about the project as it was before the agents started.
+enum Start {
+    Passed,
+    /// The names of what failed, as far as they can be read.
+    Failed(Vec<String>),
+    /// It did not run to its end, so nobody knows.
+    Unknown,
+}
+
 /// Whether everything that fails now also failed before. If the names cannot be read, a check that
 /// failed before says nothing about the new work, so it is not held against it.
-fn nothing_new(old: &Option<Vec<String>>, output: &str) -> bool {
-    let Some(old) = old else { return false };
-    let now = crate::results::read(false, output).failed;
+fn nothing_new(old: &Start, check: &Check) -> bool {
+    let Start::Failed(old) = old else { return false };
+    if check.ok || check.unknown() || check.killed {
+        return false;
+    }
+    let now = crate::results::read(false, &check.text).failed;
     if old.is_empty() || now.is_empty() {
         old.is_empty() == now.is_empty()
     } else {
@@ -701,7 +733,13 @@ pub fn crew(c: Crew) -> Result<Report> {
     let files: Vec<String> =
         String::from_utf8_lossy(&list).split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
     report.why = if report.check == Some(false) {
-        "the check fails on it".into()
+        let more = match report.start_unknown {
+            true => {
+                ", and nobody knows whether it failed before, because the project as it was could not be tested"
+            }
+            false => "",
+        };
+        format!("the check fails on it{more}")
     } else if let Some(f) = files.iter().find(|f| !(c.may_change)(f)) {
         format!("it changes {f}, which is protected")
     } else if let Err(e) = put(&place, &start, &commit) {
