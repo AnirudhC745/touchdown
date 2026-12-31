@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
 - In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
 - A slip after `/mode`, such as `/mode aks`, changes nothing and names the choices. Before, any unknown word switched to the next mode, so in Plan mode a slip let the agent work alone
+- Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found a check, or a build, keeps it
 
 ## 0.14.0 - 2026-12-31
 
