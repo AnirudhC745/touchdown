@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
 - The code map finds types, values, functions, exceptions and modules in OCaml files, and `val` and `external` declarations in `.mli` files. Thanks to @atharvmantri
 - The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
+- One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
 
 ## 0.16.1 - 2027-01-01
 
