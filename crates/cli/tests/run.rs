@@ -404,6 +404,8 @@ fn image_keeps_dots_in_output_names_that_are_not_media_extensions() {
         ("logo-1.5.jpg", "logo-1.5.png"),
         ("v1.5/logo", "v1.5/logo.png"),
         ("v1.5/logo-1.4", "v1.5/logo-1.4.png"),
+        ("new/", "new.png"),
+        ("v1.5/", "v1.5.png"),
     ] {
         let out = b.start(&["image", "a red fox", "-o", given]).output().unwrap();
         assert!(out.status.success(), "{given}: {}", String::from_utf8_lossy(&out.stderr));

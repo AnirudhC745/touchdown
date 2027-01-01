@@ -921,10 +921,13 @@ fn media_path(base: &Path, extension: &str) -> PathBuf {
     if replace {
         return base.with_extension(extension);
     }
-    let mut name = base.as_os_str().to_os_string();
+    let Some(file_name) = base.file_name() else {
+        return base.with_extension(extension);
+    };
+    let mut name = file_name.to_os_string();
     name.push(".");
     name.push(extension);
-    PathBuf::from(name)
+    base.with_file_name(name)
 }
 
 fn add_skills(home: &Home, words: &[String]) -> Res {
