@@ -145,6 +145,14 @@ const RULES: &[Rules] = &[
         // `let open M in` names nothing.
         pattern: r"^(?:type|and)\s+(?:nonrec\s+)?(?:(?:[-+!]?(?:'[a-z_]\w*|_)|\([^)]*\))\s+)?([a-z_][\w']*)|^let\s+(?:rec\s+)?(?:open\s|([a-z_][\w']*))|^(?:val|external)\s+([a-z_][\w']*)|^exception\s+([A-Z][\w']*)|^module\s+(?:type\s+)?(?:rec\s+)?([A-Z][\w']*)",
     },
+    Rules {
+        name: "Makefile",
+        extensions: &["mk"],
+        // A target at the start of a line, with one or two colons, as in `build:` or `deep-clean::`. A
+        // colon that goes with `=` makes a variable (`CC := gcc`, `X ::= 1`). Lines that begin with a tab
+        // are commands, and `.PHONY`, patterns such as `%.o` and names with `$(...)` give nothing.
+        pattern: r"^([A-Za-z_][\w.-]*)[ \t]*::?(?:[^=:]|$)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -216,6 +224,10 @@ pub(crate) fn short(name: &str) -> &str {
 }
 
 fn rule_for(path: &Path) -> Option<usize> {
+    // A Makefile has no ending, so it is known by its name. `Makefile.txt` is not one.
+    if matches!(path.file_name()?.to_str()?, "Makefile" | "makefile" | "GNUmakefile") {
+        return RULES.iter().position(|r| r.name == "Makefile");
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     RULES.iter().position(|r| r.extensions.contains(&ext.as_str()))
 }
@@ -1057,6 +1069,43 @@ $gap: 4px;
             ["@color", "@link", "@gap"]
         );
         assert_eq!(names("style.css", "@gap: 4px;\n.x { color: red }"), ["@gap", ".x"]);
+    }
+
+    #[test]
+    fn makefile() {
+        let text = "\
+.PHONY: all test
+# old: x
+CC := gcc
+FLAGS = -O2
+X ::= 1
+
+all: build test
+
+build: main.o
+\t$(CC) -o app main.o
+\techo a: b
+
+test:
+\t./run
+
+%.o: %.c
+\t$(CC) -c $<
+
+$(OUT): build
+deep-clean:: test
+";
+        let found = ["all", "build", "test", "deep-clean"];
+        assert_eq!(names("Makefile", text), found);
+        assert_eq!(names("rules.mk", text), found);
+        assert_eq!(names("makefile", text), found);
+        assert_eq!(names("src/GNUmakefile", text), found);
+        assert_eq!(language(Path::new("Makefile")), Some("Makefile"));
+        assert_eq!(language(Path::new("GNUmakefile")), Some("Makefile"));
+        assert_eq!(language(Path::new("rules.mk")), Some("Makefile"));
+        assert_eq!(language(Path::new("Makefile.txt")), None);
+        assert_eq!(language(Path::new("MAKEFILE")), None);
+        assert!(names("Makefile.txt", text).is_empty());
     }
 
     #[test]
