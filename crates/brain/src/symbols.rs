@@ -115,6 +115,13 @@ const RULES: &[Rules] = &[
         // `constructor`, `receive` and `fallback` have no name, and constants and variables are left out.
         pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
     },
+    Rules {
+        name: "PowerShell",
+        extensions: &["ps1", "psm1"],
+        // The hyphen belongs to a name; `script:` and `global:` in front of it do not. Methods in a class
+        // start with a type, not a keyword, so they are left out.
+        pattern: r"(?i)^\s*(?:function|filter|class|enum)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -716,6 +723,34 @@ function half(uint256 n) pure returns (uint256) { return n / 2; }
             ]
         );
         assert_eq!(language(Path::new("Cart.sol")), Some("Solidity"));
+    }
+
+    #[test]
+    fn powershell() {
+        let text = r#"# function Old-Name is gone
+function Get-Total {
+    param([int[]]$Prices)
+    function Add-Tax($n) { $n * 1.2 }
+}
+
+function script:Write-Receipt([string]$Path) { }
+filter Select-Paid { if ($_.Paid) { $_ } }
+
+class Cart {
+    [string]$Name
+    [int] Count() { return 1 }
+}
+
+enum Size { Small; Large }
+$functionName = "x"
+FUNCTION Global:Loud-Name { }
+"#;
+        assert_eq!(
+            names("Cart.ps1", text),
+            ["Get-Total", "Add-Tax", "Write-Receipt", "Select-Paid", "Cart", "Size", "Loud-Name"]
+        );
+        assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
+        assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
     }
 
     #[test]
