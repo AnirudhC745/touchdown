@@ -109,6 +109,12 @@ const RULES: &[Rules] = &[
         // follow on the same line. `\(x)` is short for `function(x)`.
         pattern: r"^([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()",
     },
+    Rules {
+        name: "Solidity",
+        extensions: &["sol"],
+        // `constructor`, `receive` and `fallback` have no name, and constants and variables are left out.
+        pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -670,6 +676,46 @@ sapply(1:3, function(i) i)
         assert_eq!(names("cart.R", text), ["add", ".hidden", "price.total"]);
         assert_eq!(names("cart.r", "go = function() 1\n"), ["go"]);
         assert_eq!(language(Path::new("cart.R")), Some("R"));
+    }
+
+    #[test]
+    fn solidity() {
+        let text = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+interface IPrices {
+    function price(uint256 id) external view returns (uint256);
+}
+
+abstract contract Owned { }
+
+contract Cart is Owned {
+    struct Item { uint256 id; }
+    enum State { Open, Paid }
+    event Paid(address indexed by);
+    error TooMany(uint256 count);
+    uint256 public constant MAX_ITEMS = 99;
+
+    modifier onlyOpen() { _; }
+    constructor() { }
+    receive() external payable { }
+    function total(uint256 tax) public view returns (uint256) { }
+    function $fast() internal { }
+}
+
+library Sums { }
+function half(uint256 n) pure returns (uint256) { return n / 2; }
+/* The contract of a caller:
+ * contract with nobody */
+"#;
+        assert_eq!(
+            names("Cart.sol", text),
+            [
+                "IPrices", "price", "Owned", "Cart", "Item", "State", "Paid", "TooMany", "onlyOpen", "total",
+                "$fast", "Sums", "half"
+            ]
+        );
+        assert_eq!(language(Path::new("Cart.sol")), Some("Solidity"));
     }
 
     #[test]
