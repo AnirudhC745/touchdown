@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 - `touchdown check` finds the `test` task of a Deno project even when an object task comes before it in `deno.json` or `deno.jsonc`, handles comments, trailing commas, and strings containing braces or `//`, and no longer mistakes commented-out tasks or `"dependencies": ["test"]` for a `test` task. Thanks to @nirvagold
 - The code map finds type aliases in Kotlin files, and an extension property such as `val String.big` under its own name instead of the type it extends. Thanks to @atharvmantri
+- Touchdown recognises the tests of Scala projects with `build.sbt` and runs `sbt test`. Thanks to @atharvmantri
+- `touchdown brain forget` says when nothing was deleted and ends with an error then, also in a script, where nobody can answer. A wrong word after `touchdown brain` is an error too. Thanks to @atharvmantri
+- `touchdown check` says when you turned the check off for a project, instead of "No check command found". Thanks to @atharvmantri
+- `/undo`, `/rewind` and `touchdown undo` name ten files at most and then how many more there are. Thanks to @atharvmantri
+- In the list of `touchdown login`, Ctrl+U clears the search, and other keys with Ctrl no longer type a letter. Thanks to @atharvmantri
 
 ## 0.16.1 - 2027-01-01
 
