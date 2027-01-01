@@ -159,7 +159,7 @@ const RULES: &[Rules] = &[
         // A target or function or macro, with the command in any case and a space allowed before the bracket.
         // The name has to follow the bracket on the same line and end before a space or `)`, so `shop::core`,
         // `${NAME}_extra` and a commented line give nothing. `CMakeLists.txt` is known by its name.
-        pattern: r"(?i)^\s*(?:add_library|add_executable|add_custom_target|function|macro)\s*\(\s*([A-Za-z_][\w-]*)(?:[ \t)]|$)",
+        pattern: r"(?i)^\s*(?:add_library|add_executable|add_custom_target|function|macro)\s*\(\s*([A-Za-z_][\w.+-]*)(?:[ \t)]|$)",
     },
     Rules {
         name: "Groovy/Gradle",
@@ -1208,6 +1208,7 @@ project(shop LANGUAGES CXX)
 set(SOURCES cart.cpp store.cpp)
 add_library(shop-core STATIC ${SOURCES})
 add_library(shop::core ALIAS shop-core)
+add_library(c++shop.core shop.cpp)
 ADD_EXECUTABLE(shop main.cpp)
 add_library(${NAME}_extra extra.cpp)
 target_link_libraries(shop PRIVATE shop-core)
@@ -1220,7 +1221,7 @@ endfunction()
 macro (print_all)
 endmacro()
 ";
-        let found = ["shop-core", "shop", "docs", "add_shop_test", "print_all"];
+        let found = ["shop-core", "c++shop.core", "shop", "docs", "add_shop_test", "print_all"];
         assert_eq!(names("CMakeLists.txt", text), found);
         assert_eq!(names("shop.cmake", text), found);
         assert!(names("notes.txt", text).is_empty());
