@@ -102,6 +102,12 @@ const RULES: &[Rules] = &[
         extensions: &["jl"],
         pattern: r"^\s*(?:bare)?module\s+([A-Za-z_]\w*)|^\s*abstract\s+type\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*(?:mutable\s+)?struct\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*function\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*!?)(?:[\s({]|$)|^\s*macro\s+([A-Za-z_]\w*!?)",
     },
+    Rules {
+        name: "Solidity",
+        extensions: &["sol"],
+        // `constructor`, `receive` and `fallback` have no name, and constants and variables are left out.
+        pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -641,6 +647,46 @@ end
 
         let text = "function Base.:+(a, b)\nfunction Base.:(==)(a, b)\n@kwdef struct Opt\nBase.@kwdef mutable struct Config\n@inline function fast(x)\n";
         assert_eq!(names("a.jl", text), ["Opt", "Config", "fast"]);
+    }
+
+    #[test]
+    fn solidity() {
+        let text = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+interface IPrices {
+    function price(uint256 id) external view returns (uint256);
+}
+
+abstract contract Owned { }
+
+contract Cart is Owned {
+    struct Item { uint256 id; }
+    enum State { Open, Paid }
+    event Paid(address indexed by);
+    error TooMany(uint256 count);
+    uint256 public constant MAX_ITEMS = 99;
+
+    modifier onlyOpen() { _; }
+    constructor() { }
+    receive() external payable { }
+    function total(uint256 tax) public view returns (uint256) { }
+    function $fast() internal { }
+}
+
+library Sums { }
+function half(uint256 n) pure returns (uint256) { return n / 2; }
+/* The contract of a caller:
+ * contract with nobody */
+"#;
+        assert_eq!(
+            names("Cart.sol", text),
+            [
+                "IPrices", "price", "Owned", "Cart", "Item", "State", "Paid", "TooMany", "onlyOpen", "total",
+                "$fast", "Sums", "half"
+            ]
+        );
+        assert_eq!(language(Path::new("Cart.sol")), Some("Solidity"));
     }
 
     #[test]
