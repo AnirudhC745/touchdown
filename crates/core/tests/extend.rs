@@ -764,6 +764,45 @@ fn the_agent_adds_a_skill_after_asking_and_uses_it_at_once() {
     assert_eq!(last.matches("- tea: By hand").count(), 1);
 }
 
+/// Nothing answers at this address, so a download fails at once.
+const NOWHERE: &str = "https://127.0.0.1:1/needle/skills";
+
+fn add_from_nowhere(mode: Mode, turns: &[&str], between: &[&str]) -> Bed {
+    let mut answers = vec![];
+    for i in 0..turns.len() {
+        answers.push(Reply::call("add_skill", json!({"source": NOWHERE})));
+        answers.extend(between.get(i).map(|t| Reply::text(t)));
+        answers.push(Reply::text("ok"));
+    }
+    let b = Bed::script(&[("a.txt", "x")], answers);
+    let mut a = b.agent_with(|o| o.mode = mode);
+    for t in turns {
+        a.turn(t).unwrap();
+    }
+    b
+}
+
+#[test]
+fn a_skill_is_not_downloaded_from_an_address_nobody_looked_at() {
+    let asked = |b: &Bed| b.ui.asked.lock().unwrap().iter().map(|q| q.title.clone()).collect::<Vec<_>>();
+    let no = r#"{"allow": false, "reason": "not asked for"}"#;
+    // Only a part of what the user typed is not enough.
+    for typed in ["tidy up", "add a skill from 127.0.0.1:1", "see https://127.0.0.1:1/needle/skills/other"] {
+        let b = add_from_nowhere(Mode::Auto, &[typed], &[no]);
+        assert!(b.tool_results()[0].contains("Blocked by the safety check: not asked for"), "{typed}");
+    }
+    let b = add_from_nowhere(Mode::Ask, &["tidy up"], &[]);
+    assert!(b.tool_results()[0].contains("said no"), "{:?}", b.tool_results());
+    assert_eq!(asked(&b), ["Download this skill?"]);
+
+    // The user typed it, and may pick from the list in a later message.
+    for mode in [Mode::Auto, Mode::Ask] {
+        let b = add_from_nowhere(mode, &[&format!("add the skill {NOWHERE}."), "the first one"], &[]);
+        assert_eq!((b.fake.chats().len(), asked(&b).len()), (4, 0));
+        assert!(b.tool_results().iter().all(|r| !r.contains("said no") && !r.contains("Blocked")));
+    }
+}
+
 #[test]
 fn new_skills_of_a_project_stay_off_until_accepted() {
     let skill = |n: &str| format!("---\nname: {n}\ndescription: d\n---\nx");

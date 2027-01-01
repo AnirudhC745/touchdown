@@ -39,7 +39,7 @@ A skill teaches the agent how to do something. To add one, paste what you found 
 npx skills add owner/repo
 ```
 
-Or give a link and say what it is: "add this skill: https://github.com/owner/repo/tree/main/skills/pdf". Touchdown shows you what is in it and asks once. You can use the skill straight away, in the same conversation.
+Or give a link and say what it is: "add this skill: https://github.com/owner/repo/tree/main/skills/pdf". Touchdown shows you what is in it and asks before it adds it. If the agent comes up with an address that you did not type, that address is checked before anything is downloaded: in Auto mode by the second model, in Ask mode by you. You can use the skill straight away, in the same conversation.
 
 | | |
 |---|---|
@@ -171,4 +171,4 @@ touchdown plugin add ./word-count
 touchdown plugin add github:owner/name
 ```
 
-You see what a plugin may do before it is installed. The system sandbox enforces it: a plugin that did not ask for the internet has none. If its files change later, it turns off until you accept it again. A plugin can bring skills in a `skills/` folder. See [examples/plugins](../examples/plugins).
+You see what a plugin may do before it is installed. The system sandbox enforces it: a plugin that did not ask for the internet has none. The agent decides when to call a plugin and what to give it. Only a plugin that may change files asks you, and only in Ask mode. So one that may use the internet can send on what the agent gives it, without a question each time. Install such a plugin only if you trust it with that. If its files change later, it turns off until you accept it again. A plugin can bring skills in a `skills/` folder. See [examples/plugins](../examples/plugins).

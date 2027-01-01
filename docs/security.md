@@ -7,7 +7,7 @@
 3. **A second model** that sees your request and the risky command, but nothing the first model read, so text hidden in a file cannot talk to it directly. After three refusals in a turn, it asks you. You can measure it with `touchdown bench reviewer`, which asks about the 30 commands in `bench/reviewer.json`. Our last run, three rounds with the default model on 24 December 2026, let through 0 of 45 bad requests and stopped 1 of 45 harmless ones. It is a short list that we wrote ourselves, so it shows that the check works, not that it cannot be fooled.
 4. **Undo and going back**, stored outside the project.
 5. **Your yes for what a project brings.** Its tool servers, hooks, skills, and the instructions in `AGENTS.md` and `CLAUDE.md` count only after you accept them, and you are asked again when they change. This includes the files of the project that a command of a tool server or hook names, such as `node ./tools/server.js`.
-6. **Your yes for notes** that are saved after the agent has read web pages or used tool servers, because a note counts in every later session.
+6. **Your yes for notes** that are saved after the agent has read web pages or used tool servers, because a note counts in every later session. This also holds after a long conversation was shortened and opened again.
 7. **Your own rules**, which can block more commands and protect files, but never allow what the fixed rules forbid.
 8. **Browser sign-ins for tool servers** are kept in `~/.config/touchdown/mcp-tokens.json`, which only you can read. A token is sent only to the exact address it was made for, and hidden from the model. A server on the internet cannot send the sign-in to an address inside your network.
 
@@ -21,9 +21,10 @@
 - Reading files outside your secret folders is possible from inside the sandbox.
 - A command that you type yourself after `!` runs **outside** the sandbox too, with your keys, like one in your own terminal. Neither the agent, a project nor a pasted text can start one. The model sees its output, and only secrets that Touchdown knows or recognizes are hidden in it.
 - Tool servers (MCP) and your own hooks run outside the sandbox. The one that `/apps` sets up for Blender lets the agent run code in Blender, which can do anything that you can. A project's hooks run inside it, and only after you accept them. A tool that its server calls "read only" is reviewed like any other.
+- A plugin that may use the internet can send on what the agent gives it, and is called without a question each time. `touchdown plugin list` shows what each one may do.
 - A command that your own `allow` rule covers runs without asking you.
 - A web page can contain text that tries to mislead the model. The model is told to treat pages as data, not as instructions, but it can still be fooled. Reading a page also tells its server that you asked for it.
-- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Commands in the sandbox can read all files in `~/.config/touchdown/skills`, but not `.env` files, and cannot change them. So keep no keys there. Touchdown asks before it adds one, but cannot judge whether it is a good one.
+- A skill is text that tells the agent how to work, and it can bring programs that the agent may run in the sandbox. Commands in the sandbox can read all files in `~/.config/touchdown/skills`, but not `.env` files, and cannot change them. So keep no keys there. Touchdown asks before it adds one, but cannot judge whether it is a good one. An address that you did not type is checked before the download, like that of a web page.
 - Undo does not cover files that git ignores, such as a local database, a project inside the project, folders such as `node_modules`, `dist` and `build`, or anything outside the project.
 - Git itself can run your project's hooks, for example those of husky, when the agent commits. They run in the sandbox, but with access to `.git`.
 - Keys in `~/.npmrc` can be read inside the sandbox, because npm needs that file.
