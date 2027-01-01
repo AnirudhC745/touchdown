@@ -111,7 +111,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "SQL",
         extensions: &["sql"],
-        pattern: r#"(?i)^\s*create\s+(?:unique\s+)?index\s+concurrently\s+on\b|^\s*create\s+(?:or\s+replace\s+)?(?:(?:temp(?:orary)?\s+)?table|(?:materialized\s+)?view|function|procedure|type|trigger)\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)|^\s*create\s+(?:unique\s+)?index(?:\s+concurrently)?\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)["`]?\s+on\b"#,
+        pattern: r#"(?i)^\s*create\s+(?:unique\s+)?index\s+(?:concurrently(?:\s+on\b|\s*$)|on\b)|^\s*create\s+(?:or\s+replace\s+)?(?:(?:temp(?:orary)?\s+)?table|(?:materialized\s+)?view|function|procedure|type|trigger)\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)|^\s*create\s+(?:unique\s+)?index(?:\s+concurrently)?\s+(?:if\s+not\s+exists\s+)?["`]?([A-Za-z_][\w.]*)["`]?(?:\s+on\b|\s*$)"#,
     },
     Rules { name: "HTML", extensions: &["html", "htm"], pattern: r#"\bid="([A-Za-z_][\w-]*)""# },
     Rules {
@@ -856,6 +856,8 @@ CREATE INDEX CONCURRENTLY by_day ON orders (day);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS by_week ON orders (week);
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS by_month ON orders (month);
 CREATE INDEX IF NOT EXISTS by_year ON orders (year);
+CREATE INDEX by_day
+    ON orders (day);
 CREATE INDEX ON orders (day);
 CREATE UNIQUE INDEX ON users (mail);
 CREATE INDEX CONCURRENTLY ON orders (day);
@@ -882,6 +884,7 @@ CREATE TYPE status AS ENUM ('open');
                 "by_week",
                 "by_month",
                 "by_year",
+                "by_day",
                 "on",
                 "on_call",
                 "lower_carts",
