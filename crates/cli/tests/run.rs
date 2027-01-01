@@ -574,8 +574,17 @@ fn parallel_agents_ask_the_person_at_the_terminal() {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     for answer in ["y\n", "n\n", "stop"] {
-        let answers = [edit(), edit()].into_iter().chain((0..9).map(|_| Answer::text("done")));
-        let b = Bed::new(&format!("parallel-ask-{}", answer.trim()), answers.collect());
+        let mut b = Bed::new(&format!("parallel-ask-{}", answer.trim()), vec![]);
+        // One edit for each agent, however slow the other one is.
+        let mut edits = 0;
+        b.1 = Fake::with(move |body| {
+            let tried = body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool");
+            if tried || edits == 2 {
+                return Answer::text("done");
+            }
+            edits += 1;
+            edit()
+        });
         let (mut person, mut terminal) = (0, 0);
         let none = std::ptr::null_mut();
         // The two last parts are a different type of pointer on each system.
