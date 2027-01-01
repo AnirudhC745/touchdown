@@ -137,6 +137,14 @@ const RULES: &[Rules] = &[
         // names of a `type` block are in `MEMBERS`. The `*` after a name exports it.
         pattern: r"^(?:proc|func|method|iterator|template|macro|converter|type)\s+([A-Za-z_]\w*)",
     },
+    Rules {
+        name: "OCaml",
+        extensions: &["ml", "mli"],
+        // Column one only, so that a helper inside a function or a member of a module is left out. A type's
+        // parameters (`'a`, `_`, `+'a`, `('k, 'v)`) and `rec` come before the name, and a name may end in `'`.
+        // `let open M in` names nothing.
+        pattern: r"^(?:type|and)\s+(?:nonrec\s+)?(?:(?:[-+!]?(?:'[a-z_]\w*|_)|\([^)]*\))\s+)?([a-z_][\w']*)|^let\s+(?:rec\s+)?(?:open\s|([a-z_][\w']*))|^(?:val|external)\s+([a-z_][\w']*)|^exception\s+([A-Z][\w']*)|^module\s+(?:type\s+)?(?:rec\s+)?([A-Z][\w']*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -839,6 +847,74 @@ when isMainModule:
         );
         assert_eq!(names("config.nims", "type Alias = int\nproc go() = discard\n"), ["Alias", "go"]);
         assert_eq!(language(Path::new("cart.nim")), Some("Nim"));
+    }
+
+    #[test]
+    fn ocaml() {
+        let text = r#"(* let old_total items = 0 *)
+open Printf
+
+type item = { name : string; price : float }
+type 'a tree =
+  | Leaf
+  | Node of 'a tree * 'a * 'a tree
+type ('k, 'v) table = ('k * 'v) list
+type _ expr =
+  | Int : int -> int expr
+type (_, _) eq = Refl : ('a, 'a) eq
+type +'a seq = 'a list
+type (+'a, -'b) fn = 'a -> 'b
+
+exception Empty_cart of string
+
+let max_items = 99
+let () = printf "hello"
+let open_file x = x
+let open List in 1
+
+let rec is_even n = n = 0 || is_odd (n - 1)
+and is_odd n = n <> 0 && is_even (n - 1)
+
+let total' items =
+  let add a b = a +. b.price in
+  List.fold_left add 0. items
+
+external now : unit -> float = "cart_now"
+
+module Labels = struct
+  let show item = item.name
+end
+
+module type STORE = sig
+  val save : item -> unit
+end
+"#;
+        assert_eq!(
+            names("cart.ml", text),
+            [
+                "item",
+                "tree",
+                "table",
+                "expr",
+                "eq",
+                "seq",
+                "fn",
+                "Empty_cart",
+                "max_items",
+                "open_file",
+                "is_even",
+                "is_odd",
+                "total'",
+                "now",
+                "Labels",
+                "STORE"
+            ]
+        );
+        assert_eq!(
+            names("cart.mli", "val total : item list -> float\ntype t\nlet _ = 1\nlet ( +! ) a b = a\n"),
+            ["total", "t"]
+        );
+        assert_eq!(language(Path::new("cart.ml")), Some("OCaml"));
     }
 
     #[test]
