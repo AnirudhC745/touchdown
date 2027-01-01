@@ -1,6 +1,6 @@
 //! The tools a model can call. The list is fixed for a whole session so it can be cached.
 
-use crate::agent::Lead;
+use crate::agent::{Lead, READ_OUTSIDE};
 use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
@@ -146,8 +146,9 @@ pub struct Tools {
     /// While the own check of a project runs: its last result. That is nothing for the next start.
     own_result: Mutex<Option<Checked>>,
     pub(crate) projects: Mutex<folders::Projects>,
-    /// The conversation contains text from web pages or tool servers.
-    pub outside: AtomicBool,
+    /// The conversation contains text from web pages or tool servers. Shared with helpers: a task can repeat it,
+    /// and what a helper read comes back with its answer.
+    pub outside: Arc<AtomicBool>,
     /// Where programs can stay after the command. `None` where nobody would see them.
     pub programs: Option<Arc<Programs>>,
     pub(crate) next_id: AtomicU64,
@@ -413,7 +414,7 @@ pub struct Setup {
     pub rules: Rules,
     pub base: PathBuf,
     pub boxed: bool,
-    pub outside: bool,
+    pub outside: Arc<AtomicBool>,
     pub programs: Option<Arc<Programs>>,
 }
 
@@ -495,7 +496,7 @@ impl Tools {
             open_check: Default::default(),
             own_result: Default::default(),
             projects: Default::default(),
-            outside: s.outside.into(),
+            outside: s.outside,
             programs: s.programs,
             next_id: AtomicU64::new(1),
         })
@@ -2071,6 +2072,7 @@ impl Tools {
             trusted: crate::trust::extras_of(&self.root, &self.base)
                 .is_none_or(|x| trust.has(&x.name, &x.print)),
             choice: self.choice.lock().unwrap().clone(),
+            outside: self.outside.clone(),
         }
     }
 
@@ -2145,6 +2147,10 @@ impl Tools {
             },
         })?;
         let mut text = String::new();
+        if self.outside.load(Ordering::Relaxed) {
+            // For a new start: the steps of the helpers are not in this conversation.
+            text += READ_OUTSIDE;
+        }
         for (g, p) in goals.iter().zip(&r.pieces) {
             text += &format!("## {}: {}\n{}\n\n", g.name, p.words().1, middle_cut(&p.said, 3000));
         }
