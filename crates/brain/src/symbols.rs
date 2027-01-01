@@ -122,6 +122,14 @@ const RULES: &[Rules] = &[
         // start with a type, not a keyword, so they are left out.
         pattern: r"(?i)^\s*(?:function|filter|class|enum)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)",
     },
+    Rules {
+        name: "Erlang",
+        extensions: &["erl", "hrl"],
+        // A function clause starts in column one with a small letter, so that a call such as
+        // `io:format` stands further in and gives nothing. A macro, record or type is named by its
+        // attribute; `-module`, `-export` and `-spec` name nothing.
+        pattern: r"^([a-z][\w@]*)\s*\(|^\s*-(?:define|record)\(\s*([A-Za-z_][\w@]*)|^\s*-(?:type|opaque)\s+([A-Za-z_][\w@]*)\s*\(",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -751,6 +759,35 @@ FUNCTION Global:Loud-Name { }
         );
         assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
         assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
+    }
+
+    #[test]
+    fn erlang() {
+        let text = r#"
+%% total(Old) -> Old.
+-module(cart).
+-export([total/1, empty/0]).
+
+-define(MAX_ITEMS, 99).
+-record(item, {name, price}).
+-type cart() :: [#item{}].
+
+-spec total(cart()) -> number().
+total([]) ->
+    0;
+total([Item | Rest]) ->
+    Item#item.price + total(Rest).
+
+empty() -> [].
+
+half(N) when N > 1 ->
+    Add = fun(A, B) -> A + B end,
+    io:format("half~n"),
+    Add(N, 0) / 2.
+"#;
+        assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
+        assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
+        assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
     }
 
     #[test]
