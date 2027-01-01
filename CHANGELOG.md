@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+## 0.16.1 - 2027-01-01
+
 - `touchdown ref` and the check of the agent name the failed tests of Jest also when two tests in one file have the same name. Before, no test was named at all
 - `touchdown ref` works in projects where git ignores a file of code that the tests need, such as a `_version.py` that the build writes. A break there is `NO GOOD` with its tests and no longer `NO CALL`. A test that fails at the commit too stays `NO CALL` there, because the file could be the reason, however old it is. Files that we recognise as secret are not taken along. When the copy for the comparison lacks something, the ref now names it
 - When a step before the tests fails, now and at the earlier commit, `touchdown ref` names the command that runs the tests alone, if it knows the test tool. It stays `NO CALL`
