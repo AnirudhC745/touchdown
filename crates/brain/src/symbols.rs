@@ -134,9 +134,10 @@ const RULES: &[Rules] = &[
         name: "F#",
         extensions: &["fs", "fsi", "fsx"],
         // Only the start of a line, so a nested `let` and a member give nothing. Words such as
-        // `rec`, `inline`, `mutable` and `private` can stand before the name. An active pattern
-        // starts with `(|` where a name would be, so it is left out.
-        pattern: r"^(?:module|namespace)\s+(?:(?:rec|internal|private|public)\s+)*([A-Za-z_][\w.']*)|^type\s+(?:(?:internal|private|public)\s+)*([A-Za-z_][\w']*)|^exception\s+([A-Za-z_][\w']*)|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)*([A-Za-z_][\w']*)",
+        // `rec`, `inline`, `mutable` and `private` can stand before the name. An operator or
+        // an active pattern starts with `(` where a name would be, so a part without a group in
+        // front takes those lines first and they give nothing.
+        pattern: r"^(?:module|namespace)\s+(?:(?:rec|internal|private|public)\s+)*([A-Za-z_][\w.']*)|^type\s+(?:(?:internal|private|public)\s+)*([A-Za-z_][\w']*)|^exception\s+([A-Za-z_][\w']*)|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)+\(|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)*([A-Za-z_][\w']*)",
     },
     Rules {
         name: "Nim",
@@ -861,6 +862,8 @@ let rec total items =
     | first :: rest -> add first.Price (total rest)
 
 let inline half (n: decimal) = n / 2m
+let inline (>>=) f x = f x
+let private (|Cheap|_|) p = None
 let mutable count = 0
 let (|Cheap|Dear|) price = if price < 10m then Cheap else Dear
 
