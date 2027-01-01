@@ -622,7 +622,10 @@ impl Agent {
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
         )));
-        Ok(format!("Undid \"{title}\": {list}. Files that git ignores are not covered."))
+        Ok(format!(
+            "Undid \"{title}\": {}. Files that git ignores are not covered.",
+            crate::text::some(&files)
+        ))
     }
 
     /// What was noted about these files is not true any more.

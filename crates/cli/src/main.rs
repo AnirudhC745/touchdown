@@ -304,7 +304,7 @@ fn start(raw: Vec<String>) -> Res {
                 ));
             }
             let (title, files) = c.undo()?;
-            println!("Undid \"{}\": {}", clean(&title), clean(&files.join(", ")));
+            println!("Undid \"{}\": {}", clean(&title), clean(&touchdown_core::text::some(&files)));
             println!("{}", dim("Files that git ignores are not covered."));
             ok()
         }

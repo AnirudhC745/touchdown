@@ -85,6 +85,34 @@ fn undo_never_overwrites_the_users_own_edits() {
 }
 
 #[test]
+fn undo_shortens_long_file_list() {
+    let files: Vec<String> = (1..=12).map(|i| format!("file_{i:02}.txt")).collect();
+    let calls =
+        files.iter().map(|name| ("write_file".into(), json!({"path": name, "content": "x"}))).collect();
+    let b = Bed::script(&[], vec![Reply::Calls(String::new(), calls), Reply::text("ok")]);
+    let mut a = b.agent();
+    assert_eq!(a.turn("many files").unwrap(), Outcome::Finished);
+    let msg = a.undo().unwrap();
+    assert!(msg.contains("and 2 more"), "got: {msg}");
+    assert!(!msg.contains("file_11.txt") && !msg.contains("file_12.txt"), "got: {msg}");
+    let note = a
+        .history()
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::User { text, .. } if text.starts_with("(The user undid the changes from") => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .expect("model note after undo");
+    for name in &files {
+        assert!(note.contains(name), "model note missing {name}: {note}");
+        assert!(!b.project.join(name).exists(), "{name} should be removed");
+    }
+}
+
+#[test]
 fn stops_when_the_check_never_passes_and_uses_a_stronger_model() {
     needs!("python3");
     let mut n = 0;

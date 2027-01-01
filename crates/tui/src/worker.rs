@@ -403,7 +403,7 @@ pub fn spawn(
                             (_, true) => "Went back. No files had changed since then.".into(),
                             _ => format!(
                                 "Went back. Restored: {}. /undo brings the changes back.",
-                                back.join(", ")
+                                touchdown_core::text::some(&back)
                             ),
                         };
                         Msg::Back(agent.history().to_vec(), note, !back.is_empty())
