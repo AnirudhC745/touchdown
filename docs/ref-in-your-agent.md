@@ -143,6 +143,14 @@ repos:
         args: [--check, npm test]            # may be left out
 ```
 
+With [Husky](https://typicode.github.io/husky/), save this as `.husky/pre-push`. Husky runs hooks with `sh -e`, so the `||` lets the script inspect the result before the shell exits:
+
+```sh
+unset $(git rev-parse --local-env-vars)
+# Only NO GOOD stops the push.
+npx -y @deepvariance/touchdown ref </dev/null || [ $? -ne 2 ]
+```
+
 ## On a pull request
 
 ```yaml
@@ -176,6 +184,7 @@ On 27 December 2026, on a Mac, with Touchdown 0.7.0:
 | Cursor, Gemini CLI | The folder is the one in their documentation | The programs themselves |
 | git | Real pushes to a local repository, also from a linked worktree | |
 | pre-commit | Real pushes with pre-commit 4.3.0 to a local repository, also from a linked worktree | Linux |
+| Husky | Real pushes with passing, failing and absent tests; Husky 9.1.7 and Node.js 24.24.0 in a Linux container | |
 | GitHub Action | Its own tests run with every change | |
 
 If one of them does not work for you, please [tell us](https://github.com/deepvariance/touchdown/issues).
