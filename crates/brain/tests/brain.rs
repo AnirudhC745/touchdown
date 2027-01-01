@@ -563,6 +563,31 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_sbt() {
+    let t = temp("sbt");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("build.sbt", ""), ("src/test/scala/AppSuite.scala", "")], Some("sbt test")),
+        (&[("build.sbt", ""), ("core/src/test/scala/CoreSuite.scala", "")], Some("sbt test")),
+        (&[("build.sbt", "")], None),
+        (&[("build.sbt", ""), ("src/main/scala/App.scala", "")], None),
+        (&[("src/test/scala/AppSuite.scala", "")], None),
+        (
+            &[("Makefile", "test:\n"), ("build.sbt", ""), ("src/test/scala/AppSuite.scala", "")],
+            Some("make test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_gleam() {
     let t = temp("gleam");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);

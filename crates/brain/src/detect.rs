@@ -120,6 +120,9 @@ fn near_check(root: &Path) -> Option<String> {
     if let Some(haskell) = haskell_tests(root) {
         return Some(haskell.into());
     }
+    if has("build.sbt") && has_jvm_tests(root) {
+        return Some("sbt test".into());
+    }
     if let Some(dart) = dart_tests(root) {
         return Some(dart.into());
     }
