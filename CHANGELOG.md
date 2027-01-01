@@ -27,6 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
 - The code map finds modules, submodules, programs, interfaces, types, subroutines and functions in Fortran files (`.f90`, `.f95`, `.f03`, `.f08`). Thanks to @CharoenwitKunna
 - The code map finds modules, types, exceptions and `let` bindings in F# files (`.fs`, `.fsi`, `.fsx`). Thanks to @SaltGardenia
+- Stopping a command stops its whole line at once. On macOS it could happen that in `sleep 3; echo done` the second part still ran after Ctrl+C, Esc or a time limit, and the same when a program in the background was stopped.
 
 ## 0.16.1 - 2027-01-01
 
