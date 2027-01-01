@@ -131,6 +131,15 @@ const RULES: &[Rules] = &[
         pattern: r"^([a-z][\w@]*)\s*\(|^\s*-(?:define|record)\(\s*([A-Za-z_][\w@]*)|^\s*-(?:type|opaque)\s+([A-Za-z_][\w@]*)\s*\(",
     },
     Rules {
+        name: "F#",
+        extensions: &["fs", "fsi", "fsx"],
+        // Only the start of a line, so a nested `let` and a member give nothing. Words such as
+        // `rec`, `inline`, `mutable` and `private` can stand before the name. An operator or
+        // an active pattern starts with `(` where a name would be, so a part without a group in
+        // front takes those lines first and they give nothing.
+        pattern: r"^(?:module|namespace)\s+(?:(?:rec|internal|private|public)\s+)*([A-Za-z_][\w.']*)|^type\s+(?:(?:internal|private|public)\s+)*([A-Za-z_][\w']*)|^exception\s+([A-Za-z_][\w']*)|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)+\(|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)*([A-Za-z_][\w']*)",
+    },
+    Rules {
         name: "Nim",
         extensions: &["nim", "nims"],
         // Routines and one-line types in column one, so that a helper inside a routine is left out. The
@@ -898,6 +907,67 @@ half(N) when N > 1 ->
         assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
         assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
         assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
+    }
+
+    #[test]
+    fn fsharp() {
+        let text = r#"
+// let oldTotal items = 0
+module Shop.Cart
+
+open System
+
+type Item = { Name: string; Price: decimal }
+
+[<Struct>]
+type Size =
+    | Small
+    | Large
+
+type Cart(items: Item list) =
+    member this.Count = items.Length
+
+exception EmptyCart of string
+
+[<Literal>]
+let MaxItems = 99
+
+let private tax = 1.2m
+
+let rec total items =
+    let add a b = a + b
+    match items with
+    | [] -> 0m
+    | first :: rest -> add first.Price (total rest)
+
+let inline half (n: decimal) = n / 2m
+let inline (>>=) f x = f x
+let private (|Cheap|_|) p = None
+let mutable count = 0
+let (|Cheap|Dear|) price = if price < 10m then Cheap else Dear
+
+module Labels =
+    let show item = item.Name
+"#;
+        assert_eq!(language(Path::new("Cart.fs")), Some("F#"));
+        assert_eq!(language(Path::new("Cart.fsi")), Some("F#"));
+        assert_eq!(language(Path::new("Cart.fsx")), Some("F#"));
+        assert_eq!(
+            names("Cart.fs", text),
+            [
+                "Shop.Cart",
+                "Item",
+                "Size",
+                "Cart",
+                "EmptyCart",
+                "MaxItems",
+                "tax",
+                "total",
+                "half",
+                "count",
+                "Labels"
+            ]
+        );
     }
 
     #[test]
