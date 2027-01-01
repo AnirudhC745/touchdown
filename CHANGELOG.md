@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Answers show words between single stars in italics, and `***both***` in bold italics, without the stars. Stars in `2 * 3 * 4` or `src/*.rs` stay as they are. Thanks to @atharvmantri
 - The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
 - The code map finds types, values, functions, exceptions and modules in OCaml files, and `val` and `external` declarations in `.mli` files. Thanks to @atharvmantri
+- The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
 
 ## 0.16.1 - 2027-01-01
 
