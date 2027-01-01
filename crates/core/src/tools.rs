@@ -874,6 +874,23 @@ impl Tools {
         if here.join("SKILL.md").is_file() || source.starts_with('.') {
             source = here.to_string_lossy().into_owned();
         }
+        // An address that the model made up can carry data out, so it is looked at before the download.
+        if fetch::address(&source)?.is_some() {
+            let key = format!("skill {source}");
+            if !has_whole(&self.request.lock().unwrap(), &source) {
+                match self.mode() {
+                    Mode::Ask => self.ask("Download this skill?", &source, "", Some(key.clone()))?,
+                    _ => self.judge(
+                        &format!("download the skill {source} to look at it"),
+                        "the address goes out to the internet",
+                        Some(key.clone()),
+                    )?,
+                }
+            }
+            // Once it was out, the same address again tells nobody more. The user often picks from the list in
+            // a later message.
+            self.always.lock().unwrap().insert(key);
+        }
         let found = fetch::fetch(home, &source, &names, &self.cancel)?;
         if !found.exact {
             let list: Vec<String> =
@@ -2397,6 +2414,18 @@ fn small_answer(router: &Router, cancel: &Cancel, system: &str, ask: String) -> 
     let reply = router.complete(&t, &req, cancel, &mut |_| {}).ok()?;
     let text = reply.text();
     serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()
+}
+
+/// Whether the text has this address as a whole, and not only as a part of a longer one.
+fn has_whole(text: &str, address: &str) -> bool {
+    let part = |c: &char| c.is_alphanumeric() || "/~._-\\".contains(*c);
+    text.match_indices(address).any(|(i, _)| {
+        let after = &text[i + address.len()..];
+        // The end of a sentence.
+        let after = after.strip_prefix('.').unwrap_or(after);
+        !text[..i].chars().next_back().is_some_and(|c| part(&c))
+            && !after.chars().next().is_some_and(|c| part(&c))
+    })
 }
 
 /// The user started this skill, with `/name` or in the words that stand for it.

@@ -30,7 +30,7 @@ impl Permissions {
             v.push("change this project's files");
         }
         if self.network {
-            v.push("use the internet");
+            v.push("use the internet, also with what the agent gives it");
         }
         if v.is_empty() {
             v.push("nothing beyond its own folder");

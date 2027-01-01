@@ -34,6 +34,11 @@ const PATIENCE: u64 = 300;
 /// Said when a conversation is opened that another window has open too.
 pub const SHARED: &str = "This conversation is also open in another window. Each window goes on by itself and does not see what the other one says. Nothing is lost: next time you find both here.";
 
+/// A shortened conversation begins with this.
+const SUMMARY: &str = "(Summary of the conversation so far.)";
+/// Among the facts of a shortened conversation, so that it is still known after a new start.
+const READ_OUTSIDE: &str = "Web pages or tool servers were used.\n";
+
 pub struct Options {
     pub dir: PathBuf,
     pub mode: Mode,
@@ -415,7 +420,12 @@ impl Agent {
         if session.is_shared() {
             ui.event(Event::Notice(SHARED.into()));
         }
-        let outside = history.iter().any(|m| matches!(m, Message::Tool { name, .. } if from_outside(name)));
+        let outside = history.iter().any(|m| match m {
+            Message::Tool { name, .. } => from_outside(name),
+            // The steps themselves are gone from a shortened conversation.
+            Message::User { text, .. } => text.starts_with(SUMMARY) && text.contains(READ_OUTSIDE),
+            _ => false,
+        });
         let tools = Tools::new(Setup {
             undo: undo.flatten(),
             base,
@@ -1702,7 +1712,7 @@ impl Agent {
             false => "The messages after this one are the newest, word for word. Continue from there.",
         };
         self.history = vec![Message::user(format!(
-            "(Summary of the conversation so far.)\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
+            "{SUMMARY}\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
             reply.text().trim(),
             self.facts(),
             self.requests((limit * 4 / 10).clamp(6_000, 32_000)),
@@ -1717,6 +1727,9 @@ impl Agent {
     fn facts(&self) -> String {
         let files: Vec<String> = self.tools.touched.lock().unwrap().iter().cloned().collect();
         let mut s = String::new();
+        if self.tools.outside.load(Ordering::Relaxed) {
+            s += READ_OUTSIDE;
+        }
         if !files.is_empty() {
             let more = files.len().saturating_sub(60);
             s += &format!("Files changed: {}", names(&files[..files.len() - more]));
