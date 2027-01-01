@@ -162,6 +162,14 @@ const RULES: &[Rules] = &[
         pattern: r"(?i)^\s*(?:(?:(?:pure|impure|elemental|recursive|non_recursive|module|integer|real|complex|logical|character|double\s+precision|type\s*\([^)]*\)|class\s*\([^)]*\))(?:\s*\([^)]*\))?\s+)*(?:function|subroutine)\s+([A-Za-z_]\w*)|module\s+(?:procedure\b|([A-Za-z_]\w*))|(?:submodule\s*\([^)]*\)|program|interface)\s+([A-Za-z_]\w*)|type(?:\s*,\s*(?:extends\s*\([^)]*\)|abstract|public|private|bind\s*\([^)]*\)))*\s*::\s*([A-Za-z_]\w*))",
     },
     Rules {
+        name: "CMake",
+        extensions: &["cmake"],
+        // A target or function or macro, with the command in any case and a space allowed before the bracket.
+        // The name has to follow the bracket on the same line and end before a space or `)`, so `shop::core`,
+        // `${NAME}_extra` and a commented line give nothing. `CMakeLists.txt` is known by its name.
+        pattern: r"(?i)^\s*(?:add_library|add_executable|add_custom_target|function|macro)\s*\(\s*([A-Za-z_][\w.+-]*)(?:[ \t)]|$)",
+    },
+    Rules {
         name: "Groovy/Gradle",
         extensions: &["groovy", "gradle"],
         pattern: r##"^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*(?:class|@?interface|enum|trait)\s+([A-Za-z_]\w*)|^\s*task\s+([A-Za-z_]\w*)\b|^\s*tasks\.register\(\s*['"]([^'"]+)['"]"##,
@@ -245,6 +253,10 @@ fn rule_for(path: &Path) -> Option<usize> {
     // A Makefile has no ending, so it is known by its name. `Makefile.txt` is not one.
     if matches!(path.file_name()?.to_str()?, "Makefile" | "makefile" | "GNUmakefile") {
         return RULES.iter().position(|r| r.name == "Makefile");
+    }
+    // `CMakeLists.txt` has the ending `.txt`, which other files use too, so it is known by its name.
+    if path.file_name()?.to_str()? == "CMakeLists.txt" {
+        return RULES.iter().position(|r| r.name == "CMake");
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     RULES.iter().position(|r| r.extensions.contains(&ext.as_str()))
@@ -1243,6 +1255,34 @@ deep-clean:: test
         assert_eq!(language(Path::new("Makefile.txt")), None);
         assert_eq!(language(Path::new("MAKEFILE")), None);
         assert!(names("Makefile.txt", text).is_empty());
+    }
+
+    #[test]
+    fn cmake() {
+        let text = "\
+cmake_minimum_required(VERSION 3.20)
+project(shop LANGUAGES CXX)
+# add_library(old old.cpp)
+set(SOURCES cart.cpp store.cpp)
+add_library(shop-core STATIC ${SOURCES})
+add_library(shop::core ALIAS shop-core)
+add_library(c++shop.core shop.cpp)
+ADD_EXECUTABLE(shop main.cpp)
+add_library(${NAME}_extra extra.cpp)
+target_link_libraries(shop PRIVATE shop-core)
+if(BUILD_DOCS)
+  add_custom_target(docs COMMAND doxygen)
+endif()
+function(add_shop_test name)
+  add_test(NAME ${name} COMMAND shop_tests)
+endfunction()
+macro (print_all)
+endmacro()
+";
+        let found = ["shop-core", "c++shop.core", "shop", "docs", "add_shop_test", "print_all"];
+        assert_eq!(names("CMakeLists.txt", text), found);
+        assert_eq!(names("shop.cmake", text), found);
+        assert!(names("notes.txt", text).is_empty());
     }
 
     #[test]
