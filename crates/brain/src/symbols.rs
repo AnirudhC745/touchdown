@@ -50,7 +50,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Java/Kotlin/C#",
         extensions: &["java", "kt", "kts", "cs", "scala"],
-        pattern: r"^\s*(?:[a-z-]+\s+)*(?:class|@?interface|enum|record|trait|struct|def)\s+([A-Za-z_]\w*)|^\s*(?:[a-z]+\s+)*object\s+([A-Za-z_]\w*)\s*(?:[{:(]|extends\b|with\b|$)|^\s*(?:[a-z]+\s+)*const\s+val\s+([A-Za-z_]\w*)|^(?:[a-z]+\s+)*va[lr]\s+([A-Za-z_]\w*)|^\s+(?:(?:public|private|protected)\s+)?(?:static\s+final|final\s+static)\s+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*=|^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*fun\s+(?:<.*?>\s+)?(?:[\w<>?, *.:]*\.)?([A-Za-z_]\w*)\s*\(|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual|abstract|synchronized)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
+        pattern: r"^\s*(?:[a-z-]+\s+)*(?:class|@?interface|enum|record|trait|struct|def|typealias)\s+([A-Za-z_]\w*)|^\s*(?:[a-z]+\s+)*object\s+([A-Za-z_]\w*)\s*(?:[{:(]|extends\b|with\b|$)|^\s*(?:[a-z]+\s+)*const\s+val\s+([A-Za-z_]\w*)|^(?:[a-z]+\s+)*va[lr]\s+(?:<.*?>\s+)?(?:(?:[A-Za-z_]\w*(?:<[^:=]*>)?\??\.)+)?([A-Za-z_]\w*)|^\s+(?:(?:public|private|protected)\s+)?(?:static\s+final|final\s+static)\s+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*=|^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+\s+)*fun\s+(?:<.*?>\s+)?(?:[\w<>?, *.:]*\.)?([A-Za-z_]\w*)\s*\(|^\s+(?:(?:public|private|protected|internal|static|final|override|async|virtual|abstract|synchronized)\s+)+[\w<>\[\],.? ]+\s+([A-Za-z_]\w*)\s*\(",
     },
     Rules {
         name: "C/C++",
@@ -810,6 +810,37 @@ end
         assert_eq!(
             names("cart.ex", text),
             ["Shop.Priced", "price", "price", "Shop.Cart", "is_amount", "is_small", "twice", "count",]
+        );
+    }
+
+    #[test]
+    fn kotlin_typealiases_and_extension_properties() {
+        let text = "\
+typealias Handler = (Int) -> Unit
+internal typealias Names<T> = List<T>
+val String.big: Boolean get() = length > 9
+val <T> List<T>.second: T get() = this[1]
+val List<Int>.sum2: Int get() = 1
+val <K, V : Any> Map<K, V>.firstVal: V? get() = values.firstOrNull()
+val String?.blank: Boolean get() = isNullOrBlank()
+var String.tag: String
+val table = 1
+val x: Foo.Bar = 1
+val y = foo.bar
+val z by delegates.value
+class Box {
+    val inside = 1
+}
+fun f() {
+    val local = 2
+}
+";
+        assert_eq!(
+            names("a.kt", text),
+            [
+                "Handler", "Names", "big", "second", "sum2", "firstVal", "blank", "tag", "table", "x", "y",
+                "z", "Box", "f",
+            ]
         );
     }
 }
