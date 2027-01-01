@@ -161,6 +161,11 @@ const RULES: &[Rules] = &[
         // `${NAME}_extra` and a commented line give nothing. `CMakeLists.txt` is known by its name.
         pattern: r"(?i)^\s*(?:add_library|add_executable|add_custom_target|function|macro)\s*\(\s*([A-Za-z_][\w-]*)(?:[ \t)]|$)",
     },
+    Rules {
+        name: "Groovy/Gradle",
+        extensions: &["groovy", "gradle"],
+        pattern: r##"^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*(?:class|@?interface|enum|trait)\s+([A-Za-z_]\w*)|^\s*task\s+([A-Za-z_]\w*)\b|^\s*tasks\.register\(\s*['"]([^'"]+)['"]"##,
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -193,6 +198,11 @@ const METHODS: &[(&str, &str, &str)] = &[
         "JavaScript/TypeScript",
         r"^\s+(?:(?:public|private|protected|static|async|get|set|override)\s+)*\*?(#?[A-Za-z_$][\w$]*)\s*(?:<[^(]*>)?\(",
         r"^\s*(?::[^=;]*)?\{",
+    ),
+    (
+        "Groovy/Gradle",
+        r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|static|final|abstract|synchronized|def)\s+)*(?:<[^(]*>\s*)?(?:def|void|boolean|byte|char|short|int|long|float|double|[A-Z][\w.]*(?:<[^()=]*>)?)(?:\[\])*\s+([A-Za-z_]\w*)\s*\(",
+        r"^\s*(?:throws\s[^;{]*)?\{",
     ),
     (
         "Java/Kotlin/C#",
@@ -802,6 +812,75 @@ FUNCTION Global:Loud-Name { }
         );
         assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
         assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
+    }
+
+    #[test]
+    fn groovy_gradle() {
+        let groovy = r#"// class Old {}
+package shop
+
+@CompileStatic
+class Cart {
+    static final int MAX = 99
+    private List<Item> items = []
+
+    Map<String, Integer> counts(List<Item> items) { [:] }
+    void fails() throws Exception { }
+    @Override String toString() { 'cart' }
+
+    BigDecimal total(List<Item> items) {
+        items.sum { it.price } as BigDecimal
+    }
+
+    def add(Item item) {
+        if (item) {
+            items.add(item)
+        }
+        return total(items)
+    }
+
+    static void main(String[] args) {
+        new Cart().add(null)
+    }
+}
+
+public class Shop {}
+abstract class Base<T> {}
+static class Inner {}
+interface Store { void save(Item item) }
+enum Size { SMALL, LARGE }
+trait Named { String name }
+
+def half(n) { n / 2 }
+def count = 3
+println half(4)
+"#;
+        assert_eq!(
+            names("Cart.groovy", groovy),
+            [
+                "Cart", "counts", "fails", "toString", "total", "add", "main", "Shop", "Base", "Inner",
+                "Store", "Size", "Named", "half"
+            ]
+        );
+
+        let gradle = r#"plugins { id 'java' }
+def version = '1.0'
+task hello {
+    doLast { println 'hi' }
+}
+tasks.register('report') {
+    dependsOn 'test'
+}
+tasks.register('zip', Zip) { }
+implementation project(':core') { }
+compileOnly files('a') { }
+assert check(x) { }
+new Thread(job) { }
+if (project.hasProperty('x')) { }
+"#;
+        assert_eq!(names("build.gradle", gradle), ["hello", "report", "zip"]);
+        assert_eq!(language(Path::new("Cart.groovy")), Some("Groovy/Gradle"));
+        assert_eq!(language(Path::new("build.gradle")), Some("Groovy/Gradle"));
     }
 
     #[test]
