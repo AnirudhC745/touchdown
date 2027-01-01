@@ -130,6 +130,13 @@ const RULES: &[Rules] = &[
         // attribute; `-module`, `-export` and `-spec` name nothing.
         pattern: r"^([a-z][\w@]*)\s*\(|^\s*-(?:define|record)\(\s*([A-Za-z_][\w@]*)|^\s*-(?:type|opaque)\s+([A-Za-z_][\w@]*)\s*\(",
     },
+    Rules {
+        name: "Nim",
+        extensions: &["nim", "nims"],
+        // Routines and one-line types in column one, so that a helper inside a routine is left out. The
+        // names of a `type` block are in `MEMBERS`. The `*` after a name exports it.
+        pattern: r"^(?:proc|func|method|iterator|template|macro|converter|type)\s+([A-Za-z_]\w*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -174,6 +181,7 @@ const MEMBERS: &[(&str, &str, &str)] = &[
         r"^[^/*]*\bclass\b",
         r"^\s+(?:(?:public|private|protected|static|override|readonly)\s+)*(#?[A-Za-z_$][\w$]*)[?!]?\s*(?::.*?)?=\s*(?:async\b\s*)?(?:<[^(]*>\s*)?(?:\(|[\w$]+\s*=>|function\b)",
     ),
+    ("Nim", r"^type\s*(?:#.*)?$", r"^\s+([A-Za-z_]\w*)\*?\s*(?:\[[^\]]*\])?\s*(?:\{[^}]*\}\s*)?="),
     (
         "Go",
         r"^(?:const|var|type)\s*\(\s*(?://.*)?$",
@@ -788,6 +796,49 @@ half(N) when N > 1 ->
         assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
         assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
         assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
+    }
+
+    #[test]
+    fn nim() {
+        let text = r#"# proc oldTotal() = discard
+import std/strutils
+
+type
+  Item* = object
+    name*: string
+    price: float
+  Size = enum
+    Small, Large
+  Node*[T] = ref object
+    next: Node[T]
+  Money = distinct int
+
+proc total*(items: seq[Item]): float =
+  proc add(a, b: float): float = a + b
+  for i in items:
+    result = add(result, i.price)
+
+func half(n: float): float = n / 2
+method show*(i: Item): string {.base.} = i.name
+iterator paid*(items: seq[Item]): Item =
+  for i in items: yield i
+template twice(body: untyped) =
+  body
+  body
+macro trace*(n: untyped): untyped = n
+converter toInt(m: Money): int = int(m)
+proc `+`*(a, b: Money): Money = Money(int(a) + int(b))
+
+when isMainModule:
+  let Cart = total(@[])
+  echo Cart
+"#;
+        assert_eq!(
+            names("cart.nim", text),
+            ["Item", "Size", "Node", "Money", "total", "half", "show", "paid", "twice", "trace", "toInt"]
+        );
+        assert_eq!(names("config.nims", "type Alias = int\nproc go() = discard\n"), ["Alias", "go"]);
+        assert_eq!(language(Path::new("cart.nim")), Some("Nim"));
     }
 
     #[test]

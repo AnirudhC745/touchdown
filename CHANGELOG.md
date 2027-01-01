@@ -18,6 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds functions, filters, classes and enums in PowerShell files, keeping the hyphen in a name and dropping `script:` or `global:`. Thanks to @atharvmantri
 - The code map finds macros, records, types and function clauses in Erlang files (`.erl`, `.hrl`). Thanks to @SaltGardenia
 - Answers show words between single stars in italics, and `***both***` in bold italics, without the stars. Stars in `2 * 3 * 4` or `src/*.rs` stay as they are. Thanks to @atharvmantri
+- The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
 
 ## 0.16.1 - 2027-01-01
 
