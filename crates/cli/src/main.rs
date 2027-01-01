@@ -438,17 +438,26 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "brain" => {
+            let forget = match a.words.first().map(String::as_str) {
+                None => false,
+                Some("forget") => true,
+                Some(word) => return Err(format!("`{word}` is not a command for brain: forget.")),
+            };
             let root = config::project_root(&dir)?;
             let mut b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
-            if a.words.first().is_some_and(|w| w == "forget") {
-                if setup::yes("Delete the notes, map and saved conversations for this project?", false) {
-                    let folder = b.dir().to_path_buf();
-                    Brain::forget(&root, &home.0);
-                    if folder.exists() {
-                        std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
-                    }
-                    println!("Forgotten.");
+            if forget {
+                if !setup::yes("Delete the notes, map and saved conversations for this project?", false) {
+                    return Err(match std::io::stdin().is_terminal() {
+                        true => "Nothing was deleted.".into(),
+                        false => "Nothing was deleted. It needs your yes in a terminal.".into(),
+                    });
                 }
+                let folder = b.dir().to_path_buf();
+                Brain::forget(&root, &home.0);
+                if folder.exists() {
+                    std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
+                }
+                println!("Forgotten.");
                 return ok();
             }
             let r = b.refresh().map_err(|e| e.to_string())?;

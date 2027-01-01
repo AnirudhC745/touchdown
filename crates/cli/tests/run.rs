@@ -637,3 +637,24 @@ fn it_ends_quietly_when_nobody_reads_on() {
         assert!(s.is_empty() && o.status.code() == code, "{args:?} {:?} {code:?}: {s}", o.status);
     }
 }
+
+#[test]
+fn brain_forget_needs_a_terminal_and_rejects_unknown_commands() {
+    let b = Bed::new("brain-forget", vec![]);
+    assert!(said(&mut b.start(&["brain"])).0);
+    let notes = b.0.join("app/.brain/notes.md");
+    fs::write(&notes, "keep me\n").unwrap();
+
+    let forget = b.start(&["brain", "forget"]).output().unwrap();
+    assert_eq!(forget.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&forget.stderr)
+            .contains("Nothing was deleted. It needs your yes in a terminal.")
+    );
+    assert!(notes.exists());
+
+    let typo = b.start(&["brain", "forgte"]).output().unwrap();
+    assert_eq!(typo.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("`forgte` is not a command for brain: forget."));
+    assert!(notes.exists());
+}
