@@ -5,6 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 ## Unreleased
 
 - `touchdown check` finds the `test` task of a Deno project even when an object task comes before it in `deno.json` or `deno.jsonc`, handles comments, trailing commas, and strings containing braces or `//`, and no longer mistakes commented-out tasks or `"dependencies": ["test"]` for a `test` task. Thanks to @nirvagold
+- The code map finds type aliases in Kotlin files, and an extension property such as `val String.big` under its own name instead of the type it extends. Thanks to @atharvmantri
 
 ## 0.16.1 - 2027-01-01
 
