@@ -892,7 +892,7 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         PathBuf::from(if name.is_empty() { "media".into() } else { name })
     });
     let named = output.is_some();
-    let mut path = base.with_extension(made.extension);
+    let mut path = media_path(&base, made.extension);
     let mut n = 2;
     // Without -o, never replace something that is already there.
     while !named && path.exists() {
@@ -907,6 +907,27 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
     println!("{}", path.display());
     eprintln!("{}", dim(&format!("{} · {}", m.id, dollars(made.cost))));
     ok()
+}
+
+/// Media endings that `-o` can carry and have replaced by the actual file type.
+const MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "wav", "gif", "mp4", "mp3", "flac", "ogg"];
+
+/// Adds `extension` to `base`, replacing an existing ending only when it is a media type.
+fn media_path(base: &Path, extension: &str) -> PathBuf {
+    let replace = base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MEDIA_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)));
+    if replace {
+        return base.with_extension(extension);
+    }
+    let Some(file_name) = base.file_name() else {
+        return base.with_extension(extension);
+    };
+    let mut name = file_name.to_os_string();
+    name.push(".");
+    name.push(extension);
+    base.with_file_name(name)
 }
 
 fn add_skills(home: &Home, words: &[String]) -> Res {

@@ -388,6 +388,37 @@ fn image_checks_the_output_folder_before_contacting_the_service() {
     }
 }
 
+#[test]
+fn image_keeps_dots_in_output_names_that_are_not_media_extensions() {
+    let b = Bed::new("image-dots", vec![]);
+    fs::create_dir(b.0.join("app/v1.5")).unwrap();
+
+    for (given, saved) in [
+        ("logo-1.4", "logo-1.4.png"),
+        ("logo-1.5", "logo-1.5.png"),
+        ("fox.png", "fox.png"),
+        ("fox.PNG", "fox.png"),
+        ("fox.jpg", "fox.png"),
+        ("fox.JPEG", "fox.png"),
+        ("fox", "fox.png"),
+        ("logo-1.5.jpg", "logo-1.5.png"),
+        ("v1.5/logo", "v1.5/logo.png"),
+        ("v1.5/logo-1.4", "v1.5/logo-1.4.png"),
+        ("new/", "new.png"),
+        ("v1.5/", "v1.5.png"),
+    ] {
+        let out = b.start(&["image", "a red fox", "-o", given]).output().unwrap();
+        assert!(out.status.success(), "{given}: {}", String::from_utf8_lossy(&out.stderr));
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(printed.trim(), saved, "given -o {given}");
+        assert!(b.0.join("app").join(saved).is_file(), "expected file {saved}");
+    }
+    // Both dotted names stay distinct instead of overwriting `logo-1.png`.
+    assert!(b.0.join("app/logo-1.4.png").is_file());
+    assert!(b.0.join("app/logo-1.5.png").is_file());
+    assert!(!b.0.join("app/logo-1.png").exists());
+}
+
 /// Files that are there and cannot be used. The last one has no line to name.
 const BROKEN: &[(&[u8], &str)] = &[
     (b"block = ['echo *']\nblok = 1\n", "line 2"),
