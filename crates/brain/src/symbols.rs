@@ -163,6 +163,14 @@ const RULES: &[Rules] = &[
         pattern: r"^([A-Za-z_][\w.-]*)[ \t]*::?(?:[^=:]|$)",
     },
     Rules {
+        name: "Fortran",
+        extensions: &["f90", "f95", "f03", "f08"],
+        // Case-insensitive; only known prefixes and type specs may stand before `function`/`subroutine`
+        // so `end function foo` never matches. `module procedure` names nothing. `type` needs `::`
+        // (with optional attributes) or the name alone, so variables like `type(item) :: first` give nothing.
+        pattern: r"(?i)^\s*(?:(?:(?:pure|impure|elemental|recursive|non_recursive|module|integer|real|complex|logical|character|double\s+precision|type\s*\([^)]*\)|class\s*\([^)]*\))(?:\s*\([^)]*\))?\s+)*(?:function|subroutine)\s+([A-Za-z_]\w*)|module\s+(?:procedure\b|([A-Za-z_]\w*))|interface\s+(?:operator|assignment)\s*\(|(?:submodule\s*\([^)]*\)|program|interface)\s+([A-Za-z_]\w*)|type\s+([A-Za-z_]\w*)\s*(?:!.*)?$|type(?:\s*,\s*(?:extends\s*\([^)]*\)|abstract|public|private|bind\s*\([^)]*\)))*\s*::\s*([A-Za-z_]\w*))",
+    },
+    Rules {
         name: "CMake",
         extensions: &["cmake"],
         // A target or function or macro, with the command in any case and a space allowed before the bracket.
@@ -1091,6 +1099,57 @@ end
             ["total", "t"]
         );
         assert_eq!(language(Path::new("cart.ml")), Some("OCaml"));
+    }
+
+    #[test]
+    fn fortran() {
+        let text = r#"! module old
+module cart_mod
+  implicit none
+  integer, parameter :: max_items = 99
+  type :: item
+    real :: price
+  end type item
+  type, extends(item) :: gift
+    character(len=20) :: note
+  end type gift
+  type(item) :: first
+  interface total
+    module procedure total_items
+  end interface total
+contains
+  pure real function total_items(items) result(t)
+    type(item), intent(in) :: items(:)
+    t = sum(items%price)
+  end function total_items
+  SUBROUTINE Add(x)
+    real, intent(in) :: x
+    call show(x)
+  END SUBROUTINE Add
+  real(kind=8) function half(n)
+    real(kind=8), intent(in) :: n
+    half = n / 2
+  end function half
+end module cart_mod
+
+program main
+  print *, "function of time"
+end program main
+"#;
+        assert_eq!(
+            names("cart.f90", text),
+            ["cart_mod", "item", "gift", "total", "total_items", "Add", "half", "main"]
+        );
+        assert_eq!(names("cart.f90", "type size ! short\ninterface operator(+)\ntype is (item)\n"), ["size"]);
+        for ext in ["f90", "f95", "f03", "f08"] {
+            assert_eq!(language(Path::new(&format!("cart.{ext}"))), Some("Fortran"));
+        }
+        assert_eq!(names("cart.f08", "module subroutine sync(x)\nend module subroutine sync\n"), ["sync"]);
+        assert_eq!(names("cart.f95", "type, abstract, public :: base\nend type base\n"), ["base"]);
+        assert_eq!(
+            names("cart.f03", "end module cart_mod\nend function half\nend subroutine Add\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
