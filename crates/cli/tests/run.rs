@@ -281,6 +281,57 @@ fn doctor_leaves_nothing_in_the_temporary_folder() {
 }
 
 #[test]
+fn check_says_when_it_is_turned_off() {
+    let b = Bed::new("check-off", vec![]);
+    // Without a check file and nothing detected, keep the existing message.
+    let none = b.start(&["check"]).output().unwrap();
+    assert!(none.status.success(), "{}", String::from_utf8_lossy(&none.stderr));
+    let none_out = String::from_utf8_lossy(&none.stdout);
+    assert!(none_out.contains("No check command found. Set one:"), "{none_out}");
+
+    // Even when a check command would be detected, turning it off says so in both places.
+    fs::write(b.0.join("app/package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let set_off = b.start(&["check", ""]).output().unwrap();
+    assert!(set_off.status.success(), "{}", String::from_utf8_lossy(&set_off.stderr));
+    let set_off_out = String::from_utf8_lossy(&set_off.stdout);
+    assert!(
+        set_off_out.contains("You turned the check off for this project. Turn it on:")
+            && set_off_out.contains("check \"npm test\""),
+        "{set_off_out}"
+    );
+
+    let show_off = b.start(&["check"]).output().unwrap();
+    assert!(show_off.status.success(), "{}", String::from_utf8_lossy(&show_off.stderr));
+    let show_off_out = String::from_utf8_lossy(&show_off.stdout);
+    assert!(
+        show_off_out.contains("You turned the check off for this project. Turn it on:")
+            && show_off_out.contains("check \"npm test\""),
+        "{show_off_out}"
+    );
+
+    // Spaces only count as turned off too.
+    let set_ws = b.start(&["check", "   "]).output().unwrap();
+    assert!(set_ws.status.success(), "{}", String::from_utf8_lossy(&set_ws.stderr));
+    let set_ws_out = String::from_utf8_lossy(&set_ws.stdout);
+    assert!(set_ws_out.contains("You turned the check off for this project. Turn it on:"), "{set_ws_out}");
+
+    let show_ws = b.start(&["check"]).output().unwrap();
+    assert!(show_ws.status.success(), "{}", String::from_utf8_lossy(&show_ws.stderr));
+    let show_ws_out = String::from_utf8_lossy(&show_ws.stdout);
+    assert!(show_ws_out.contains("You turned the check off for this project. Turn it on:"), "{show_ws_out}");
+
+    // Setting a check command still answers as before.
+    let set_on = b.start(&["check", "npm test"]).output().unwrap();
+    assert!(set_on.status.success(), "{}", String::from_utf8_lossy(&set_on.stderr));
+    let set_on_out = String::from_utf8_lossy(&set_on.stdout);
+    assert_eq!(set_on_out.trim(), "When it thinks it is done, Touchdown will run: npm test");
+
+    let show_on = b.start(&["check"]).output().unwrap();
+    assert!(show_on.status.success(), "{}", String::from_utf8_lossy(&show_on.stderr));
+    assert_eq!(String::from_utf8_lossy(&show_on.stdout).trim(), "npm test");
+}
+
+#[test]
 fn models_rejects_unknown_kind_and_lists_known_ones() {
     let b = Bed::new("models-kind", vec![]);
     for bad in ["images", "other"] {

@@ -470,17 +470,32 @@ fn start(raw: Vec<String>) -> Res {
             let root = config::project_root(&dir)?;
             let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
             let path = b.dir().join("check");
+            let off = || {
+                format!(
+                    "You turned the check off for this project. Turn it on: {} check \"npm test\"",
+                    touchdown_core::shell::own_command()
+                )
+            };
             if a.words.is_empty() {
-                println!(
-                    "{}",
-                    check_of(&b, &root).unwrap_or_else(|| format!(
-                        "No check command found. Set one: {} check \"npm test\"",
-                        touchdown_core::shell::own_command()
-                    ))
-                );
+                let line = check_of(&b, &root).unwrap_or_else(|| {
+                    if std::fs::read_to_string(&path).is_ok_and(|c| c.trim().is_empty()) {
+                        off()
+                    } else {
+                        format!(
+                            "No check command found. Set one: {} check \"npm test\"",
+                            touchdown_core::shell::own_command()
+                        )
+                    }
+                });
+                println!("{line}");
             } else {
-                std::fs::write(&path, a.words.join(" ")).map_err(|e| e.to_string())?;
-                println!("When it thinks it is done, Touchdown will run: {}", a.words.join(" "));
+                let cmd = a.words.join(" ");
+                std::fs::write(&path, &cmd).map_err(|e| e.to_string())?;
+                if cmd.trim().is_empty() {
+                    println!("{}", off());
+                } else {
+                    println!("When it thinks it is done, Touchdown will run: {cmd}");
+                }
             }
             ok()
         }
