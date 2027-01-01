@@ -17,6 +17,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds contracts, interfaces, libraries, structs, enums, events, errors, modifiers and functions in Solidity files. Thanks to @atharvmantri
 - The code map finds functions, filters, classes and enums in PowerShell files, keeping the hyphen in a name and dropping `script:` or `global:`. Thanks to @atharvmantri
 - The code map finds macros, records, types and function clauses in Erlang files (`.erl`, `.hrl`). Thanks to @SaltGardenia
+- Answers show words between single stars in italics, and `***both***` in bold italics, without the stars. Stars in `2 * 3 * 4` or `src/*.rs` stay as they are. Thanks to @atharvmantri
+- The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
+- The code map finds types, values, functions, exceptions and modules in OCaml files, and `val` and `external` declarations in `.mli` files. Thanks to @atharvmantri
+- The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
+- The code map finds the targets of a Makefile, in files named `Makefile`, `makefile` and `GNUmakefile` and in `.mk` files. Variables such as `CC := gcc`, commands, `.PHONY` and patterns such as `%.o` are not targets. Thanks to @MeHalogen
+- One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
 - The code map finds modules, types, exceptions and `let` bindings in F# files (`.fs`, `.fsi`, `.fsx`). Thanks to @SaltGardenia
 
 ## 0.16.1 - 2027-01-01

@@ -138,6 +138,29 @@ const RULES: &[Rules] = &[
         // starts with `(|` where a name would be, so it is left out.
         pattern: r"^(?:module|namespace)\s+(?:(?:rec|internal|private|public)\s+)*([A-Za-z_][\w.']*)|^type\s+(?:(?:internal|private|public)\s+)*([A-Za-z_][\w']*)|^exception\s+([A-Za-z_][\w']*)|^let\s+(?:(?:rec|inline|mutable|internal|private|public)\s+)*([A-Za-z_][\w']*)",
     },
+    Rules {
+        name: "Nim",
+        extensions: &["nim", "nims"],
+        // Routines and one-line types in column one, so that a helper inside a routine is left out. The
+        // names of a `type` block are in `MEMBERS`. The `*` after a name exports it.
+        pattern: r"^(?:proc|func|method|iterator|template|macro|converter|type)\s+([A-Za-z_]\w*)",
+    },
+    Rules {
+        name: "OCaml",
+        extensions: &["ml", "mli"],
+        // Column one only, so that a helper inside a function or a member of a module is left out. A type's
+        // parameters (`'a`, `_`, `+'a`, `('k, 'v)`) and `rec` come before the name, and a name may end in `'`.
+        // `let open M in` names nothing.
+        pattern: r"^(?:type|and)\s+(?:nonrec\s+)?(?:(?:[-+!]?(?:'[a-z_]\w*|_)|\([^)]*\))\s+)?([a-z_][\w']*)|^let\s+(?:rec\s+)?(?:open\s|([a-z_][\w']*))|^(?:val|external)\s+([a-z_][\w']*)|^exception\s+([A-Z][\w']*)|^module\s+(?:type\s+)?(?:rec\s+)?([A-Z][\w']*)",
+    },
+    Rules {
+        name: "Makefile",
+        extensions: &["mk"],
+        // A target at the start of a line, with one or two colons, as in `build:` or `deep-clean::`. A
+        // colon that goes with `=` makes a variable (`CC := gcc`, `X ::= 1`). Lines that begin with a tab
+        // are commands, and `.PHONY`, patterns such as `%.o` and names with `$(...)` give nothing.
+        pattern: r"^([A-Za-z_][\w.-]*)[ \t]*::?(?:[^=:]|$)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -153,9 +176,12 @@ const RULES: &[Rules] = &[
     Rules {
         name: "CSS",
         extensions: &["css", "scss", "less"],
-        // Classes and ids; then SCSS `$var` (only at the start of a line), custom properties `--var`,
-        // `@mixin` and `@function`, placeholders `%name`, and `@keyframes`. Using a name is no definition.
-        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^(\$[A-Za-z_][\w-]*)\s*:|^\s*(--[A-Za-z_][\w-]*)\s*:|^\s*@(?:mixin|function)\s+([A-Za-z_][\w-]*)|^\s*(%[A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^\s*@keyframes\s+([A-Za-z_][\w-]*)",
+        // Classes and ids; then SCSS `$var` and Less `@var` (only at the start of a line), custom
+        // properties `--var`, `@mixin` and `@function`, placeholders `%name`, and `@keyframes`. Using a
+        // name is no definition. A Less variable ends in `;` before any `{`, as in `@color:red;` or
+        // `@gap : 4px;`, which leaves out `@page:first {`. Or its colon is followed by no letter,
+        // as in `@card: {`.
+        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^(\$[A-Za-z_][\w-]*)\s*:|^\s*(--[A-Za-z_][\w-]*)\s*:|^\s*@(?:mixin|function)\s+([A-Za-z_][\w-]*)|^\s*(%[A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^\s*@keyframes\s+([A-Za-z_][\w-]*)|^(@[A-Za-z_][\w-]*)(?:\s*:[^{]*;|:(?:[^A-Za-z]|$))",
     },
     Rules { name: "Markdown", extensions: &["md", "mdx"], pattern: r"^#{1,2}\s+(.{2,50})" },
 ];
@@ -182,6 +208,7 @@ const MEMBERS: &[(&str, &str, &str)] = &[
         r"^[^/*]*\bclass\b",
         r"^\s+(?:(?:public|private|protected|static|override|readonly)\s+)*(#?[A-Za-z_$][\w$]*)[?!]?\s*(?::.*?)?=\s*(?:async\b\s*)?(?:<[^(]*>\s*)?(?:\(|[\w$]+\s*=>|function\b)",
     ),
+    ("Nim", r"^type\s*(?:#.*)?$", r"^\s+([A-Za-z_]\w*)\*?\s*(?:\[[^\]]*\])?\s*(?:\{[^}]*\}\s*)?="),
     (
         "Go",
         r"^(?:const|var|type)\s*\(\s*(?://.*)?$",
@@ -205,6 +232,10 @@ pub(crate) fn short(name: &str) -> &str {
 }
 
 fn rule_for(path: &Path) -> Option<usize> {
+    // A Makefile has no ending, so it is known by its name. `Makefile.txt` is not one.
+    if matches!(path.file_name()?.to_str()?, "Makefile" | "makefile" | "GNUmakefile") {
+        return RULES.iter().position(|r| r.name == "Makefile");
+    }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     RULES.iter().position(|r| r.extensions.contains(&ext.as_str()))
 }
@@ -858,6 +889,117 @@ module Labels =
     }
 
     #[test]
+    fn nim() {
+        let text = r#"# proc oldTotal() = discard
+import std/strutils
+
+type
+  Item* = object
+    name*: string
+    price: float
+  Size = enum
+    Small, Large
+  Node*[T] = ref object
+    next: Node[T]
+  Money = distinct int
+
+proc total*(items: seq[Item]): float =
+  proc add(a, b: float): float = a + b
+  for i in items:
+    result = add(result, i.price)
+
+func half(n: float): float = n / 2
+method show*(i: Item): string {.base.} = i.name
+iterator paid*(items: seq[Item]): Item =
+  for i in items: yield i
+template twice(body: untyped) =
+  body
+  body
+macro trace*(n: untyped): untyped = n
+converter toInt(m: Money): int = int(m)
+proc `+`*(a, b: Money): Money = Money(int(a) + int(b))
+
+when isMainModule:
+  let Cart = total(@[])
+  echo Cart
+"#;
+        assert_eq!(
+            names("cart.nim", text),
+            ["Item", "Size", "Node", "Money", "total", "half", "show", "paid", "twice", "trace", "toInt"]
+        );
+        assert_eq!(names("config.nims", "type Alias = int\nproc go() = discard\n"), ["Alias", "go"]);
+        assert_eq!(language(Path::new("cart.nim")), Some("Nim"));
+    }
+
+    #[test]
+    fn ocaml() {
+        let text = r#"(* let old_total items = 0 *)
+open Printf
+
+type item = { name : string; price : float }
+type 'a tree =
+  | Leaf
+  | Node of 'a tree * 'a * 'a tree
+type ('k, 'v) table = ('k * 'v) list
+type _ expr =
+  | Int : int -> int expr
+type (_, _) eq = Refl : ('a, 'a) eq
+type +'a seq = 'a list
+type (+'a, -'b) fn = 'a -> 'b
+
+exception Empty_cart of string
+
+let max_items = 99
+let () = printf "hello"
+let open_file x = x
+let open List in 1
+
+let rec is_even n = n = 0 || is_odd (n - 1)
+and is_odd n = n <> 0 && is_even (n - 1)
+
+let total' items =
+  let add a b = a +. b.price in
+  List.fold_left add 0. items
+
+external now : unit -> float = "cart_now"
+
+module Labels = struct
+  let show item = item.name
+end
+
+module type STORE = sig
+  val save : item -> unit
+end
+"#;
+        assert_eq!(
+            names("cart.ml", text),
+            [
+                "item",
+                "tree",
+                "table",
+                "expr",
+                "eq",
+                "seq",
+                "fn",
+                "Empty_cart",
+                "max_items",
+                "open_file",
+                "is_even",
+                "is_odd",
+                "total'",
+                "now",
+                "Labels",
+                "STORE"
+            ]
+        );
+        assert_eq!(
+            names("cart.mli", "val total : item list -> float\ntype t\nlet _ = 1\nlet ( +! ) a b = a\n"),
+            ["total", "t"]
+        );
+        assert_eq!(language(Path::new("cart.ml")), Some("OCaml"));
+    }
+
+    #[test]
     fn graphql() {
         let text = r#"
 # type Commented { id: ID! }
@@ -948,7 +1090,89 @@ $gap: 4px;
             names("style.scss", text),
             ["$gap", "--main-color", "card", "double", "%box", "fade", ".cart"]
         );
-        assert_eq!(names("style.less", "@gap: 4px;\n.x {\n  @v: 1px;\n}"), [".x"]);
+        assert_eq!(names("style.less", "@gap: 4px;\n.x {\n  @v: 1px;\n}"), ["@gap", ".x"]);
+    }
+
+    #[test]
+    fn less_variables() {
+        let text = r#"
+// @old: 1px;
+@import (reference) "base.less";
+@gap: 4px;
+@main-color: red;
+@card: {
+  border: 0;
+};
+
+@media (min-width: 40em) { }
+@page :first { margin: 0; }
+@page:first { margin: 0; }
+@plugin "plugin";
+@font-face {
+  font-family: x;
+}
+
+.round(@size) {
+  border-radius: @size;
+}
+
+@keyframes fade {
+  from { opacity: 0 }
+}
+
+.cart {
+  @inner: 2px;
+  color: @main-color;
+  .round(@gap);
+  @card();
+}
+"#;
+        assert_eq!(names("style.less", text), ["@gap", "@main-color", "@card", ".round", "fade", ".cart"]);
+        assert_eq!(
+            names(
+                "style.less",
+                "@color:red;\n@link:darken(@c, 10%);\n@gap : 4px;\n@page:first {\n  margin: 0;\n}"
+            ),
+            ["@color", "@link", "@gap"]
+        );
+        assert_eq!(names("style.css", "@gap: 4px;\n.x { color: red }"), ["@gap", ".x"]);
+    }
+
+    #[test]
+    fn makefile() {
+        let text = "\
+.PHONY: all test
+# old: x
+CC := gcc
+FLAGS = -O2
+X ::= 1
+
+all: build test
+
+build: main.o
+\t$(CC) -o app main.o
+\techo a: b
+
+test:
+\t./run
+
+%.o: %.c
+\t$(CC) -c $<
+
+$(OUT): build
+deep-clean:: test
+";
+        let found = ["all", "build", "test", "deep-clean"];
+        assert_eq!(names("Makefile", text), found);
+        assert_eq!(names("rules.mk", text), found);
+        assert_eq!(names("makefile", text), found);
+        assert_eq!(names("src/GNUmakefile", text), found);
+        assert_eq!(language(Path::new("Makefile")), Some("Makefile"));
+        assert_eq!(language(Path::new("GNUmakefile")), Some("Makefile"));
+        assert_eq!(language(Path::new("rules.mk")), Some("Makefile"));
+        assert_eq!(language(Path::new("Makefile.txt")), None);
+        assert_eq!(language(Path::new("MAKEFILE")), None);
+        assert!(names("Makefile.txt", text).is_empty());
     }
 
     #[test]
