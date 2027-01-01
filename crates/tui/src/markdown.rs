@@ -60,9 +60,11 @@ fn italic_span<'a>(before: &str, rest: &'a str) -> Option<(&'a str, &'a str)> {
         let closes =
             inner.chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '!' | '?'))
                 && !after.starts_with(|c: char| c.is_alphanumeric() || c == '*');
-        // A star inside of code is no closing star, and bold words inside keep their own style.
+        // A star inside of code is no closing star. Any other star in between belongs to bold words, which
+        // keep their own style, or to italics that start later, as in `*.rs and *only* those`.
         if closes && inner.matches('`').count() % 2 == 0 {
-            return (!inner.contains("**")).then_some((inner, after));
+            let has_star = inner.split('`').step_by(2).any(|words| words.contains('*'));
+            return (!has_star).then_some((inner, after));
         }
         from = i + 1;
     }
@@ -173,6 +175,10 @@ mod tests {
             assert!(!out.contains("\x1b[3m"), "{plain}: {out:?}");
             assert_eq!(seen(&out), plain.replace('`', ""), "{plain}");
         }
+        let later = m.line("Use *.rs and *only* those");
+        assert_eq!(seen(&later), "Use *.rs and only those");
+        assert!(later.contains("\x1b[3monly"), "{later:?}");
+        assert_eq!(seen(&m.line("*the `a*b` one*")), "the a*b one");
         let mixed = m.line("*a **b** c*");
         assert_eq!(seen(&mixed), "*a b c*");
         assert!(mixed.contains("\x1b[1mb"), "{mixed:?}");
