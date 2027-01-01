@@ -39,7 +39,7 @@ pub mod session;
 pub mod shell;
 pub mod signin;
 pub mod skills;
-mod text;
+pub mod text;
 pub mod tools;
 pub mod trust;
 pub mod ui;
