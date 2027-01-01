@@ -110,6 +110,19 @@ const RULES: &[Rules] = &[
         pattern: r"^([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()",
     },
     Rules {
+        name: "Solidity",
+        extensions: &["sol"],
+        // `constructor`, `receive` and `fallback` have no name, and constants and variables are left out.
+        pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
+    },
+    Rules {
+        name: "PowerShell",
+        extensions: &["ps1", "psm1"],
+        // The hyphen belongs to a name; `script:` and `global:` in front of it do not. Methods in a class
+        // start with a type, not a keyword, so they are left out.
+        pattern: r"(?i)^\s*(?:function|filter|class|enum)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)",
+    },
+    Rules {
         name: "Erlang",
         extensions: &["erl", "hrl"],
         // A function clause starts in column one with a small letter, so that a call such as
@@ -681,6 +694,103 @@ sapply(1:3, function(i) i)
     }
 
     #[test]
+    fn solidity() {
+        let text = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+interface IPrices {
+    function price(uint256 id) external view returns (uint256);
+}
+
+abstract contract Owned { }
+
+contract Cart is Owned {
+    struct Item { uint256 id; }
+    enum State { Open, Paid }
+    event Paid(address indexed by);
+    error TooMany(uint256 count);
+    uint256 public constant MAX_ITEMS = 99;
+
+    modifier onlyOpen() { _; }
+    constructor() { }
+    receive() external payable { }
+    function total(uint256 tax) public view returns (uint256) { }
+    function $fast() internal { }
+}
+
+library Sums { }
+function half(uint256 n) pure returns (uint256) { return n / 2; }
+/* The contract of a caller:
+ * contract with nobody */
+"#;
+        assert_eq!(
+            names("Cart.sol", text),
+            [
+                "IPrices", "price", "Owned", "Cart", "Item", "State", "Paid", "TooMany", "onlyOpen", "total",
+                "$fast", "Sums", "half"
+            ]
+        );
+        assert_eq!(language(Path::new("Cart.sol")), Some("Solidity"));
+    }
+
+    #[test]
+    fn powershell() {
+        let text = r#"# function Old-Name is gone
+function Get-Total {
+    param([int[]]$Prices)
+    function Add-Tax($n) { $n * 1.2 }
+}
+
+function script:Write-Receipt([string]$Path) { }
+filter Select-Paid { if ($_.Paid) { $_ } }
+
+class Cart {
+    [string]$Name
+    [int] Count() { return 1 }
+}
+
+enum Size { Small; Large }
+$functionName = "x"
+FUNCTION Global:Loud-Name { }
+"#;
+        assert_eq!(
+            names("Cart.ps1", text),
+            ["Get-Total", "Add-Tax", "Write-Receipt", "Select-Paid", "Cart", "Size", "Loud-Name"]
+        );
+        assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
+        assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
+    }
+
+    #[test]
+    fn erlang() {
+        let text = r#"
+%% total(Old) -> Old.
+-module(cart).
+-export([total/1, empty/0]).
+
+-define(MAX_ITEMS, 99).
+-record(item, {name, price}).
+-type cart() :: [#item{}].
+
+-spec total(cart()) -> number().
+total([]) ->
+    0;
+total([Item | Rest]) ->
+    Item#item.price + total(Rest).
+
+empty() -> [].
+
+half(N) when N > 1 ->
+    Add = fun(A, B) -> A + B end,
+    io:format("half~n"),
+    Add(N, 0) / 2.
+"#;
+        assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
+        assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
+        assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
+    }
+
+    #[test]
     fn graphql() {
         let text = r#"
 # type Commented { id: ID! }
@@ -848,35 +958,6 @@ end
             names("cart.ex", text),
             ["Shop.Priced", "price", "price", "Shop.Cart", "is_amount", "is_small", "twice", "count",]
         );
-    }
-
-    #[test]
-    fn erlang() {
-        let text = r#"
-%% total(Old) -> Old.
--module(cart).
--export([total/1, empty/0]).
-
--define(MAX_ITEMS, 99).
--record(item, {name, price}).
--type cart() :: [#item{}].
-
--spec total(cart()) -> number().
-total([]) ->
-    0;
-total([Item | Rest]) ->
-    Item#item.price + total(Rest).
-
-empty() -> [].
-
-half(N) when N > 1 ->
-    Add = fun(A, B) -> A + B end,
-    io:format("half~n"),
-    Add(N, 0) / 2.
-"#;
-        assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
-        assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
-        assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
     }
 
     #[test]
