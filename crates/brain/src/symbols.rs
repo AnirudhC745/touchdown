@@ -102,6 +102,13 @@ const RULES: &[Rules] = &[
         extensions: &["jl"],
         pattern: r"^\s*(?:bare)?module\s+([A-Za-z_]\w*)|^\s*abstract\s+type\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*(?:mutable\s+)?struct\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*function\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*!?)(?:[\s({]|$)|^\s*macro\s+([A-Za-z_]\w*!?)",
     },
+    Rules {
+        name: "R",
+        extensions: &["r"],
+        // Only a name in column one, so that a helper inside a function is left out; `function` must
+        // follow on the same line. `\(x)` is short for `function(x)`.
+        pattern: r"^([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -641,6 +648,28 @@ end
 
         let text = "function Base.:+(a, b)\nfunction Base.:(==)(a, b)\n@kwdef struct Opt\nBase.@kwdef mutable struct Config\n@inline function fast(x)\n";
         assert_eq!(names("a.jl", text), ["Opt", "Config", "fast"]);
+    }
+
+    #[test]
+    fn r_language() {
+        let text = r#"#' Add two prices.
+add <- function(a, b) {
+  round_up <- function(x) ceiling(x)
+  round_up(a + b)
+}
+
+.hidden = function(x) x
+price.total <- \(items) sum(items)
+half <-
+  function(n) n / 2
+
+"%+%" <- function(a, b) paste0(a, b)
+limit <- 99
+sapply(1:3, function(i) i)
+"#;
+        assert_eq!(names("cart.R", text), ["add", ".hidden", "price.total"]);
+        assert_eq!(names("cart.r", "go = function() 1\n"), ["go"]);
+        assert_eq!(language(Path::new("cart.R")), Some("R"));
     }
 
     #[test]
