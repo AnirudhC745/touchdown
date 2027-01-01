@@ -168,11 +168,10 @@ fn near_check(root: &Path) -> Option<String> {
         let stem = n.rsplit_once('.').filter(|x| ["ts", "tsx", "js", "jsx", "mjs", "mts"].contains(&x.1));
         stem.is_some_and(|(s, _)| s == "test" || s.ends_with("_test") || s.ends_with(".test"))
     };
-    let deno = read("deno.json") + &read("deno.jsonc");
-    if !deno.is_empty() {
+    let deno_files = [read("deno.json"), read("deno.jsonc")];
+    if deno_files.iter().any(|text| !text.is_empty()) {
         // The project's own task knows which permissions the tests need. The file may have comments.
-        let tasks = deno.split_once("\"tasks\"").and_then(|(_, t)| Some(t.split_once('}')?.0));
-        if tasks.is_some_and(|t| t.contains("\"test\"")) {
+        if deno_files.iter().any(|text| deno_has_test_task(text)) {
             return Some("deno task test".into());
         }
         if any_file(root, 8, |n, _| deno_test(n)) {
@@ -180,6 +179,84 @@ fn near_check(root: &Path) -> Option<String> {
         }
     }
     has("build/CTestTestfile.cmake").then(|| ctest.into())
+}
+
+/// Whether a `deno.json` or `deno.jsonc` defines a top-level `test` task under `tasks`.
+fn deno_has_test_task(text: &str) -> bool {
+    let cleaned = strip_jsonc(text.trim_start_matches('\u{feff}'));
+    serde_json::from_str::<serde_json::Value>(&cleaned)
+        .ok()
+        .and_then(|v| v.get("tasks")?.as_object().map(|t| t.contains_key("test")))
+        .unwrap_or(false)
+}
+
+/// Removes `//` and `/* */` comments and trailing commas outside JSON strings.
+fn strip_jsonc(text: &str) -> String {
+    let mut no_comments = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            no_comments.push(c);
+            if c == '\\' {
+                if let Some(escaped) = chars.next() {
+                    no_comments.push(escaped);
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            no_comments.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    no_comments.push('\n');
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            no_comments.push(' ');
+        } else {
+            no_comments.push(c);
+        }
+    }
+
+    let mut out = String::with_capacity(no_comments.len());
+    let mut iter = no_comments.char_indices();
+    in_string = false;
+    while let Some((idx, c)) = iter.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some((_, escaped)) = iter.next() {
+                    out.push(escaped);
+                }
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == ',' && no_comments[idx + 1..].trim_start().starts_with(['}', ']']) {
+            continue;
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether the project itself is one in Python, by the files in its root.
