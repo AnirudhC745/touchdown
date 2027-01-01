@@ -116,6 +116,21 @@ const RULES: &[Rules] = &[
         pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
     },
     Rules {
+        name: "PowerShell",
+        extensions: &["ps1", "psm1"],
+        // The hyphen belongs to a name; `script:` and `global:` in front of it do not. Methods in a class
+        // start with a type, not a keyword, so they are left out.
+        pattern: r"(?i)^\s*(?:function|filter|class|enum)\s+(?:(?:script|global|local|private):)?([A-Za-z_][\w-]*)",
+    },
+    Rules {
+        name: "Erlang",
+        extensions: &["erl", "hrl"],
+        // A function clause starts in column one with a small letter, so that a call such as
+        // `io:format` stands further in and gives nothing. A macro, record or type is named by its
+        // attribute; `-module`, `-export` and `-spec` name nothing.
+        pattern: r"^([a-z][\w@]*)\s*\(|^\s*-(?:define|record)\(\s*([A-Za-z_][\w@]*)|^\s*-(?:type|opaque)\s+([A-Za-z_][\w@]*)\s*\(",
+    },
+    Rules {
         name: "F#",
         extensions: &["fs", "fsi", "fsx"],
         // Only the start of a line, so a nested `let` and a member give nothing. Words such as
@@ -727,6 +742,122 @@ function half(uint256 n) pure returns (uint256) { return n / 2; }
     }
 
     #[test]
+    fn powershell() {
+        let text = r#"# function Old-Name is gone
+function Get-Total {
+    param([int[]]$Prices)
+    function Add-Tax($n) { $n * 1.2 }
+}
+
+function script:Write-Receipt([string]$Path) { }
+filter Select-Paid { if ($_.Paid) { $_ } }
+
+class Cart {
+    [string]$Name
+    [int] Count() { return 1 }
+}
+
+enum Size { Small; Large }
+$functionName = "x"
+FUNCTION Global:Loud-Name { }
+"#;
+        assert_eq!(
+            names("Cart.ps1", text),
+            ["Get-Total", "Add-Tax", "Write-Receipt", "Select-Paid", "Cart", "Size", "Loud-Name"]
+        );
+        assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
+        assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
+    }
+
+    #[test]
+    fn erlang() {
+        let text = r#"
+%% total(Old) -> Old.
+-module(cart).
+-export([total/1, empty/0]).
+
+-define(MAX_ITEMS, 99).
+-record(item, {name, price}).
+-type cart() :: [#item{}].
+
+-spec total(cart()) -> number().
+total([]) ->
+    0;
+total([Item | Rest]) ->
+    Item#item.price + total(Rest).
+
+empty() -> [].
+
+half(N) when N > 1 ->
+    Add = fun(A, B) -> A + B end,
+    io:format("half~n"),
+    Add(N, 0) / 2.
+"#;
+        assert_eq!(language(Path::new("cart.erl")), Some("Erlang"));
+        assert_eq!(language(Path::new("cart.hrl")), Some("Erlang"));
+        assert_eq!(names("cart.erl", text), ["MAX_ITEMS", "item", "cart", "total", "total", "empty", "half"]);
+    }
+
+    #[test]
+    fn fsharp() {
+        let text = r#"
+// let oldTotal items = 0
+module Shop.Cart
+
+open System
+
+type Item = { Name: string; Price: decimal }
+
+[<Struct>]
+type Size =
+    | Small
+    | Large
+
+type Cart(items: Item list) =
+    member this.Count = items.Length
+
+exception EmptyCart of string
+
+[<Literal>]
+let MaxItems = 99
+
+let private tax = 1.2m
+
+let rec total items =
+    let add a b = a + b
+    match items with
+    | [] -> 0m
+    | first :: rest -> add first.Price (total rest)
+
+let inline half (n: decimal) = n / 2m
+let mutable count = 0
+let (|Cheap|Dear|) price = if price < 10m then Cheap else Dear
+
+module Labels =
+    let show item = item.Name
+"#;
+        assert_eq!(language(Path::new("Cart.fs")), Some("F#"));
+        assert_eq!(language(Path::new("Cart.fsi")), Some("F#"));
+        assert_eq!(language(Path::new("Cart.fsx")), Some("F#"));
+        assert_eq!(
+            names("Cart.fs", text),
+            [
+                "Shop.Cart",
+                "Item",
+                "Size",
+                "Cart",
+                "EmptyCart",
+                "MaxItems",
+                "tax",
+                "total",
+                "half",
+                "count",
+                "Labels"
+            ]
+        );
+    }
+
+    #[test]
     fn graphql() {
         let text = r#"
 # type Commented { id: ID! }
@@ -893,65 +1024,6 @@ end
         assert_eq!(
             names("cart.ex", text),
             ["Shop.Priced", "price", "price", "Shop.Cart", "is_amount", "is_small", "twice", "count",]
-        );
-    }
-
-    #[test]
-    fn fsharp() {
-        let text = r#"
-// let oldTotal items = 0
-module Shop.Cart
-
-open System
-
-type Item = { Name: string; Price: decimal }
-
-[<Struct>]
-type Size =
-    | Small
-    | Large
-
-type Cart(items: Item list) =
-    member this.Count = items.Length
-
-exception EmptyCart of string
-
-[<Literal>]
-let MaxItems = 99
-
-let private tax = 1.2m
-
-let rec total items =
-    let add a b = a + b
-    match items with
-    | [] -> 0m
-    | first :: rest -> add first.Price (total rest)
-
-let inline half (n: decimal) = n / 2m
-let mutable count = 0
-let (|Cheap|Dear|) price = if price < 10m then Cheap else Dear
-
-module Labels =
-    let show item = item.Name
-"#;
-        assert_eq!(language(Path::new("Cart.fs")), Some("F#"));
-        assert_eq!(language(Path::new("Cart.fsi")), Some("F#"));
-        assert_eq!(language(Path::new("Cart.fsx")), Some("F#"));
-        assert_eq!(
-            names("Cart.fs", text),
-            [
-                "Shop.Cart",
-                "Item",
-                "Size",
-                "Cart",
-                "EmptyCart",
-                "MaxItems",
-                "tax",
-                "total",
-                "half",
-                "count",
-                "Labels"
-            ]
         );
     }
 
