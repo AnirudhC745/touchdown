@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
 - The code map finds the targets of a Makefile, in files named `Makefile`, `makefile` and `GNUmakefile` and in `.mk` files. Variables such as `CC := gcc`, commands, `.PHONY` and patterns such as `%.o` are not targets. Thanks to @MeHalogen
 - One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
+- The code map finds modules, submodules, programs, interfaces, types, subroutines and functions in Fortran files (`.f90`, `.f95`, `.f03`, `.f08`). Thanks to @CharoenwitKunna
 
 ## 0.16.1 - 2027-01-01
 
