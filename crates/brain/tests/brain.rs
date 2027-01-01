@@ -769,6 +769,90 @@ fn detects_more_test_tools() {
 }
 
 #[test]
+fn detects_deno_test_task_beside_object_tasks_and_comments() {
+    let t = temp("deno-tasks");
+    let check = |name: &str, file: &str, body: &str, with_test_file: bool| {
+        let p = t.join(name);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join(file), body).unwrap();
+        if with_test_file {
+            fs::write(p.join("a_test.ts"), "").unwrap();
+        }
+        check_command(&p)
+    };
+
+    // Object task before `test` must not hide it.
+    assert_eq!(
+        check(
+            "object-before",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x"}, "test": "deno test -A"}}"#,
+            true
+        )
+        .as_deref(),
+        Some("deno task test")
+    );
+    assert_eq!(
+        check(
+            "object-before-no-file",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x"}, "test": {"command": "deno test -A"}}}"#,
+            false,
+        )
+        .as_deref(),
+        Some("deno task test")
+    );
+
+    // `"test"` inside another task's dependencies is not a `test` task.
+    assert_eq!(
+        check(
+            "dep-named-test",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x", "dependencies": ["test"]}}}"#,
+            false,
+        ),
+        None
+    );
+    assert_eq!(
+        check(
+            "dep-named-test-fallback",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x", "dependencies": ["test"]}}}"#,
+            true,
+        )
+        .as_deref(),
+        Some("deno test")
+    );
+
+    // Comments, trailing commas, and strings holding braces or `//`.
+    let jsonc = r#"{
+        // top-level comment
+        "tasks": {
+            "build": {
+                "command": "echo ${X} && curl https://example.com /* keep */",
+                "description": "escaped \"quote\" and comma,}",
+            },
+            /* block comment */
+            "test": "deno test -A",
+        },
+    }"#;
+    assert_eq!(check("jsonc-complex", "deno.jsonc", jsonc, false).as_deref(), Some("deno task test"));
+
+    // Commented-out `"test"` task must not count.
+    let commented = r#"{
+        "tasks": {
+            // "test": "deno test -A",
+            /* "test": "deno test -A", */
+            "build": "deno check main.ts"
+        }
+    }"#;
+    assert_eq!(check("commented-out", "deno.jsonc", commented, false), None);
+
+    // `"test:unit"` is another task, not `"test"`.
+    assert_eq!(check("other-name", "deno.json", r#"{"tasks": {"test:unit": "deno test"}}"#, false), None);
+}
+
+#[test]
 fn falls_back_to_a_build() {
     let t = temp("build");
     let p = t.join("p");
