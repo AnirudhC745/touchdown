@@ -363,7 +363,7 @@ impl Game {
             // The answer to "without a sandbox?" belongs to the user's folder, also in a copy.
             base: self.root.clone(),
             boxed: self.boxed,
-            outside: false,
+            outside: Default::default(),
             programs: None,
         })
     }

@@ -20,7 +20,7 @@ use crate::{Result, folders, mcp, plugins, prompt, sandbox, skills};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
@@ -36,8 +36,9 @@ pub const SHARED: &str = "This conversation is also open in another window. Each
 
 /// A shortened conversation begins with this.
 const SUMMARY: &str = "(Summary of the conversation so far.)";
-/// Among the facts of a shortened conversation, so that it is still known after a new start.
-const READ_OUTSIDE: &str = "Web pages or tool servers were used.\n";
+/// Among the facts of a shortened conversation and in the answer of helpers, so that it is still known after a
+/// new start.
+pub(crate) const READ_OUTSIDE: &str = "Web pages or tool servers were used.\n";
 
 pub struct Options {
     pub dir: PathBuf,
@@ -77,6 +78,8 @@ pub struct Lead {
     pub trusted: bool,
     /// The model or preset.
     pub choice: String,
+    /// See `Tools::outside`.
+    pub outside: Arc<AtomicBool>,
 }
 
 impl Options {
@@ -420,12 +423,18 @@ impl Agent {
         if session.is_shared() {
             ui.event(Event::Notice(SHARED.into()));
         }
-        let outside = history.iter().any(|m| match m {
-            Message::Tool { name, .. } => from_outside(name),
+        let read = history.iter().any(|m| match m {
+            Message::Tool { name, text, .. } => {
+                from_outside(name) || name == "start_agents" && text.contains(READ_OUTSIDE)
+            }
             // The steps themselves are gone from a shortened conversation.
             Message::User { text, .. } => text.starts_with(SUMMARY) && text.contains(READ_OUTSIDE),
             _ => false,
         });
+        let outside = o.from.as_ref().map(|l| l.outside.clone()).unwrap_or_default();
+        if read {
+            outside.store(true, Ordering::Relaxed);
+        }
         let tools = Tools::new(Setup {
             undo: undo.flatten(),
             base,
