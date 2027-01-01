@@ -153,6 +153,11 @@ const RULES: &[Rules] = &[
         // are commands, and `.PHONY`, patterns such as `%.o` and names with `$(...)` give nothing.
         pattern: r"^([A-Za-z_][\w.-]*)[ \t]*::?(?:[^=:]|$)",
     },
+    Rules {
+        name: "Groovy/Gradle",
+        extensions: &["groovy", "gradle"],
+        pattern: r##"^\s*(?:class|interface|enum|trait)\s+([A-Za-z_]\w*)\b|^\s*(?:(?:public|protected|private|static|final|abstract|def)\s+)+(?:[\w$<>,?.\[\]]+\s+)?([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{|^\s*[\w$<>,?.\[\]]+\s+([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{|^\s*task\s+([A-Za-z_]\w*)\b|^\s*tasks\.register\(\s*['"]([^'"]+)['"]\s*\)"##,
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -790,6 +795,60 @@ FUNCTION Global:Loud-Name { }
         );
         assert_eq!(names("Cart.psm1", "function Go-Now {}\n"), ["Go-Now"]);
         assert_eq!(language(Path::new("Cart.ps1")), Some("PowerShell"));
+    }
+
+    #[test]
+    fn groovy_gradle() {
+        let groovy = r#"// class Old {}
+package shop
+
+@CompileStatic
+class Cart {
+    static final int MAX = 99
+    private List<Item> items = []
+
+    BigDecimal total(List<Item> items) {
+        items.sum { it.price } as BigDecimal
+    }
+
+    def add(Item item) {
+        if (item) {
+            items.add(item)
+        }
+        return total(items)
+    }
+
+    static void main(String[] args) {
+        new Cart().add(null)
+    }
+}
+
+interface Store { void save(Item item) }
+enum Size { SMALL, LARGE }
+trait Named { String name }
+
+def half(n) { n / 2 }
+def count = 3
+println half(4)
+"#;
+        assert_eq!(
+            names("Cart.groovy", groovy),
+            ["Cart", "total", "add", "main", "Store", "Size", "Named", "half"]
+        );
+
+        let gradle = r#"plugins { id 'java' }
+def version = '1.0'
+task hello {
+    doLast { println 'hi' }
+}
+tasks.register('report') {
+    dependsOn 'test'
+}
+if (project.hasProperty('x')) { }
+"#;
+        assert_eq!(names("build.gradle", gradle), ["hello", "report"]);
+        assert_eq!(language(Path::new("Cart.groovy")), Some("Groovy/Gradle"));
+        assert_eq!(language(Path::new("build.gradle")), Some("Groovy/Gradle"));
     }
 
     #[test]
