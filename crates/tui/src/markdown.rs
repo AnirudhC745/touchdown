@@ -60,8 +60,9 @@ fn italic_span<'a>(before: &str, rest: &'a str) -> Option<(&'a str, &'a str)> {
         let closes =
             inner.chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '!' | '?'))
                 && !after.starts_with(|c: char| c.is_alphanumeric() || c == '*');
-        if closes {
-            return Some((inner, after));
+        // A star inside of code is no closing star, and bold words inside keep their own style.
+        if closes && inner.matches('`').count() % 2 == 0 {
+            return (!inner.contains("**")).then_some((inner, after));
         }
         from = i + 1;
     }
@@ -157,12 +158,23 @@ mod tests {
         assert_eq!(seen(&m.line("- ***both***")), "- both");
         let both = m.line("***both***");
         assert!(both.contains("\x1b[3m") && both.contains("\x1b[1m"), "{both:?}");
-        for plain in
-            ["2 * 3 * 4", "2*3*4", "*.rs and *.toml", "src/*.rs, test/*.rs", "a * b", "*open", "`a * b * c`"]
-        {
+        for plain in [
+            "2 * 3 * 4",
+            "2*3*4",
+            "*.rs and *.toml",
+            "src/*.rs, test/*.rs",
+            "a * b",
+            "*open",
+            "`a * b * c`",
+            "Delete *.o and `build*` now",
+            "pass *args or `x*`",
+        ] {
             let out = m.line(plain);
             assert!(!out.contains("\x1b[3m"), "{plain}: {out:?}");
             assert_eq!(seen(&out), plain.replace('`', ""), "{plain}");
         }
+        let mixed = m.line("*a **b** c*");
+        assert_eq!(seen(&mixed), "*a b c*");
+        assert!(mixed.contains("\x1b[1mb"), "{mixed:?}");
     }
 }
