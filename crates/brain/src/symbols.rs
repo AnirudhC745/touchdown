@@ -162,9 +162,10 @@ const RULES: &[Rules] = &[
         extensions: &["css", "scss", "less"],
         // Classes and ids; then SCSS `$var` and Less `@var` (only at the start of a line), custom
         // properties `--var`, `@mixin` and `@function`, placeholders `%name`, and `@keyframes`. Using a
-        // name is no definition. A Less variable has its colon right after the name, and no letter
-        // follows it, which leaves out `@page:first`.
-        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^(\$[A-Za-z_][\w-]*)\s*:|^\s*(--[A-Za-z_][\w-]*)\s*:|^\s*@(?:mixin|function)\s+([A-Za-z_][\w-]*)|^\s*(%[A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^\s*@keyframes\s+([A-Za-z_][\w-]*)|^(@[A-Za-z_][\w-]*):(?:[^A-Za-z]|$)",
+        // name is no definition. A Less variable ends in `;` before any `{`, as in `@color:red;` or
+        // `@gap : 4px;`, which leaves out `@page:first {`. Or its colon is followed by no letter,
+        // as in `@card: {`.
+        pattern: r"^\s*([.#][A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^(\$[A-Za-z_][\w-]*)\s*:|^\s*(--[A-Za-z_][\w-]*)\s*:|^\s*@(?:mixin|function)\s+([A-Za-z_][\w-]*)|^\s*(%[A-Za-z_][\w-]*)(?:[^;]*\{|[^;{]*,\s*$)|^\s*@keyframes\s+([A-Za-z_][\w-]*)|^(@[A-Za-z_][\w-]*)(?:\s*:[^{]*;|:(?:[^A-Za-z]|$))",
     },
     Rules { name: "Markdown", extensions: &["md", "mdx"], pattern: r"^#{1,2}\s+(.{2,50})" },
 ];
@@ -1048,6 +1049,13 @@ $gap: 4px;
 }
 "#;
         assert_eq!(names("style.less", text), ["@gap", "@main-color", "@card", ".round", "fade", ".cart"]);
+        assert_eq!(
+            names(
+                "style.less",
+                "@color:red;\n@link:darken(@c, 10%);\n@gap : 4px;\n@page:first {\n  margin: 0;\n}"
+            ),
+            ["@color", "@link", "@gap"]
+        );
         assert_eq!(names("style.css", "@gap: 4px;\n.x { color: red }"), ["@gap", ".x"]);
     }
 
