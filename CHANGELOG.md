@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - When a test that fails is in a file that runs `git status` or `git diff`, `NO GOOD` of `touchdown ref` comes with a note that the test may look at uncommitted changes
 - When the agent wants to add a skill from an address that you did not type, the address is checked before the download: in Auto mode by the second model, in Ask mode by you. Before, you were only asked after the download. "Add this skill?" comes as before
 - The question before a note is saved also comes when the agent read web pages or used tool servers in a long conversation that was shortened and then opened again
+- That question also comes when a helper read web pages or used tool servers and reported back
 - Before you install a plugin that may use the internet, Touchdown says that this includes what the agent gives it. Plugins work as before
 
 ## 0.16.0 - 2026-12-31
