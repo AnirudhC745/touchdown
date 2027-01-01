@@ -166,9 +166,9 @@ const RULES: &[Rules] = &[
         name: "Fortran",
         extensions: &["f90", "f95", "f03", "f08"],
         // Case-insensitive; only known prefixes and type specs may stand before `function`/`subroutine`
-        // so `end function foo` never matches. `module procedure` names nothing. `type` requires `::`
-        // (with optional attributes) so variable declarations like `type(item) :: first` give nothing.
-        pattern: r"(?i)^\s*(?:(?:(?:pure|impure|elemental|recursive|non_recursive|module|integer|real|complex|logical|character|double\s+precision|type\s*\([^)]*\)|class\s*\([^)]*\))(?:\s*\([^)]*\))?\s+)*(?:function|subroutine)\s+([A-Za-z_]\w*)|module\s+(?:procedure\b|([A-Za-z_]\w*))|(?:submodule\s*\([^)]*\)|program|interface)\s+([A-Za-z_]\w*)|type(?:\s*,\s*(?:extends\s*\([^)]*\)|abstract|public|private|bind\s*\([^)]*\)))*\s*::\s*([A-Za-z_]\w*))",
+        // so `end function foo` never matches. `module procedure` names nothing. `type` needs `::`
+        // (with optional attributes) or the name alone, so variables like `type(item) :: first` give nothing.
+        pattern: r"(?i)^\s*(?:(?:(?:pure|impure|elemental|recursive|non_recursive|module|integer|real|complex|logical|character|double\s+precision|type\s*\([^)]*\)|class\s*\([^)]*\))(?:\s*\([^)]*\))?\s+)*(?:function|subroutine)\s+([A-Za-z_]\w*)|module\s+(?:procedure\b|([A-Za-z_]\w*))|interface\s+(?:operator|assignment)\s*\(|(?:submodule\s*\([^)]*\)|program|interface)\s+([A-Za-z_]\w*)|type\s+([A-Za-z_]\w*)\s*(?:!.*)?$|type(?:\s*,\s*(?:extends\s*\([^)]*\)|abstract|public|private|bind\s*\([^)]*\)))*\s*::\s*([A-Za-z_]\w*))",
     },
     Rules {
         name: "CMake",
@@ -1140,6 +1140,7 @@ end program main
             names("cart.f90", text),
             ["cart_mod", "item", "gift", "total", "total_items", "Add", "half", "main"]
         );
+        assert_eq!(names("cart.f90", "type size ! short\ninterface operator(+)\ntype is (item)\n"), ["size"]);
         for ext in ["f90", "f95", "f03", "f08"] {
             assert_eq!(language(Path::new(&format!("cart.{ext}"))), Some("Fortran"));
         }
